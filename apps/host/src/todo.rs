@@ -60,7 +60,7 @@ pub struct Task {
     pub id: u64,
     pub title: String,
     pub notes: String,
-    /// Zero means the inbox, which is never stored as a named list.
+    /// Zero means uncategorized. It is never stored as a named list.
     pub list: u64,
     pub star: bool,
     /// All timestamps are local minutes except plan, which is a calendar day.

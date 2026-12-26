@@ -434,9 +434,9 @@ impl Render for Import {
                         .line_height(px(16.))
                         .text_color(rgb(c.warning))
                         .child(pick(
-                            "原清单已删除，已改为收件箱。请确认后创建。",
-                            "List removed. Confirm Inbox or choose another list.",
-                            "原清單已刪除，已改為收件匣。請確認後建立。",
+                            "原清单已删除，已改为未分类。请确认后创建。",
+                            "List removed. Confirm Uncategorized or choose another list.",
+                            "原清單已刪除，已改為未分類。請確認後建立。",
                         )),
                 )
             })

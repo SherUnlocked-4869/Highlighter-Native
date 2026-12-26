@@ -106,7 +106,7 @@ impl Route {
             Route(0, 1) => "快捷功能 其它 其他 桌面工具 Other Desktop tools",
             Route(0, SHORTCUTS_TAB) => "快捷功能 管理快捷键 快捷鍵 热键 熱鍵 hotkeys shortcuts",
             Route(0, _) => "快捷功能 快速功能 quick actions",
-            Route(TODO_PAGE, _) => "待办 任务 接下来 今天 收件箱 前置 提醒 待辦清單 todo to-do tasks inbox",
+            Route(TODO_PAGE, _) => "待办 任务 接下来 今天 未分类 收件箱 前置 提醒 待辦清單 未分類 todo to-do tasks uncategorized inbox",
             Route(2, _) => "剪贴板历史 剪貼簿歷史 clipboard history",
             Route(3, 2) => "截图与录制 截圖與錄製 Capture & recording 固定到屏幕 固定到螢幕 pin to screen",
             Route(3, 1) => "截图与录制 截圖與錄製 Capture & recording 文本识别 文字辨識 text recognition OCR",

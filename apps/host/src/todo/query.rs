@@ -396,12 +396,12 @@ fn bucket<'a>(
             };
         }
         View::Today if !ready() => return (usize::MAX, "仍在等待"),
-        View::Inbox => return (0, "未归类"),
+        View::Inbox => return (0, "未分类"),
         _ => {}
     }
     match sort {
         Sort::Manual => return (0, "手动排序"),
-        Sort::List => return list().unwrap_or((0, "收件箱")),
+        Sort::List => return list().unwrap_or((0, "未分类")),
         Sort::Star => {
             return if t.star {
                 (0, "已标星")

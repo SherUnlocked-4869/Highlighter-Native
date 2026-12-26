@@ -8,7 +8,7 @@ fn caption(dialog: Dialog) -> (&'static str, &'static str) {
         Dialog::Edit(_) => ("编辑待办", "保存"),
         Dialog::List(0) => ("新建清单", "创建清单"),
         Dialog::List(_) => ("编辑清单", "保存"),
-        Dialog::DeleteList(_) => ("删除清单", "移到收件箱并删除清单"),
+        Dialog::DeleteList(_) => ("删除清单", "移到未分类并删除清单"),
         Dialog::Trash(_) => ("解除先后关系？", "解除关系并删除此项"),
         Dialog::Erase(_) => ("永久删除任务？", "永久删除"),
         Dialog::Relation(_) => ("选择前置任务", "保存关系"),
@@ -544,9 +544,9 @@ impl Page {
             Dialog::DeleteList(id) => column()
                 .gap(px(9.))
                 .child(div().child(platform_win::tr_format!(
-                    "删除「{}」后，清单内任务将移到收件箱。",
-                    "Deleting “{}” will move its tasks to the inbox.",
-                    "刪除「{}」後，清單內的任務會移至收件匣。",
+                    "删除「{}」后，清单内任务将移到未分类。",
+                    "Deleting “{}” will move its tasks to Uncategorized.",
+                    "刪除「{}」後，清單內的任務會移至未分類。",
                     list_label(&self.board, id).0
                 )))
                 .child(

@@ -57,7 +57,7 @@ fn destinations(mut lists: Vec<List>, selected: u64) -> (Vec<List>, u64) {
         0,
         List {
             id: 0,
-            name: platform_win::locale::tr("收件箱").into(),
+            name: platform_win::locale::tr("未分类").into(),
             color: 0,
         },
     );

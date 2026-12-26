@@ -149,7 +149,7 @@ impl Board {
             if t.trash.is_some() || !seen.insert(id) {
                 continue;
             }
-            let list = lists.get(&t.list).copied().unwrap_or_else(|| tr("收件箱"));
+            let list = lists.get(&t.list).copied().unwrap_or_else(|| tr("未分类"));
             report_line(&mut out, t, list, status(t, lookup.ready(t), at), csv);
         }
         out
@@ -275,7 +275,7 @@ impl Board {
                 report_line(
                     &mut out,
                     t,
-                    lists.get(&t.list).copied().unwrap_or_else(|| tr("收件箱")),
+                    lists.get(&t.list).copied().unwrap_or_else(|| tr("未分类")),
                     state,
                     false,
                 );

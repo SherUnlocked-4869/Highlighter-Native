@@ -273,7 +273,7 @@ impl Page {
                     }
                     View::Next => "还没有待办",
                     View::Today => "今天暂时没有安排",
-                    View::Inbox => "收件箱已清空",
+                    View::Inbox => "没有未分类的任务",
                     View::All => "没有未完成的任务",
                     View::Wait => "没有等待中的任务",
                     View::Done => "还没有完成记录",

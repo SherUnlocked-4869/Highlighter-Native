@@ -260,7 +260,7 @@ pub(super) fn list_label(board: &Board, id: u64) -> (&str, u8) {
         .lists
         .iter()
         .find(|l| l.id == id)
-        .map_or((tr("收件箱"), 0), |l| (&l.name, l.color))
+        .map_or((tr("未分类"), 0), |l| (&l.name, l.color))
 }
 
 pub(super) fn folder(board: &Board, id: u64) -> Div {
@@ -279,7 +279,7 @@ pub(super) fn view_label(view: View) -> (&'static str, &'static str) {
     let (title, glyph) = match view {
         View::Next => ("接下来", "\u{e76c}"),
         View::Today => ("今天", "\u{e706}"),
-        View::Inbox => ("收件箱", "\u{e896}"),
+        View::Inbox => ("未分类", "\u{e896}"),
         View::All => ("全部", "\u{ea37}"),
         View::Wait => ("等待中", "\u{e823}"),
         View::Done => ("已完成", "\u{e930}"),

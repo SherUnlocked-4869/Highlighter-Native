@@ -12,7 +12,7 @@ pub(super) fn single(text: &str, limit: usize) -> bool {
     !text.trim().is_empty() && !text.chars().any(char::is_control) && text.chars().count() <= limit
 }
 pub(super) fn named(text: &str) -> bool {
-    text != "收件箱" && single(text, 48)
+    single(text, 48)
 }
 
 impl Task {

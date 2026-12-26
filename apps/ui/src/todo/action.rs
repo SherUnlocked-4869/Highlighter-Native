@@ -146,7 +146,7 @@ impl Change {
             }
             Self::RemoveList(id) => {
                 board.remove_list(*id)?;
-                "清单已删除，任务已移入收件箱".into()
+                "清单已删除，任务已移入未分类".into()
             }
             Self::Smart(s) => {
                 r.smart = Some(board.save_smart(s.clone())?);

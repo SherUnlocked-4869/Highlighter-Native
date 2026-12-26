@@ -142,11 +142,35 @@ fn deletion_counts_completed_active_and_trashed_tasks_in_board_order() {
 }
 
 #[test]
+fn old_list_named_uncategorized_does_not_block_loading_or_move_tasks() {
+    let mut b = Board::default();
+    let list = b.add_list("已有清单", 1).unwrap();
+    let task = b
+        .add(Task {
+            title: "保留旧归属".into(),
+            list,
+            ..Task::default()
+        })
+        .unwrap();
+    b.lists[0].name = "未分类".into();
+    b.validate().unwrap();
+    b.rename_list(list, "未分类", 2).unwrap();
+    assert_eq!(b.count(View::Inbox, 0), 0);
+    assert_eq!(b.get(task).unwrap().list, list);
+    b.rename_list(list, "收件箱", 0).unwrap();
+    for name in [" 未分类 ", "未分類", "uncategorized"] {
+        assert!(b.add_list(name, 2).is_err());
+    }
+    b.remove_list(list).unwrap();
+    assert_eq!(b.count(View::Inbox, 0), 1);
+}
+
+#[test]
 fn list_edits_order_saved_filters_and_search_survive_move_to_inbox() {
     let mut b = Board::default();
     let l = b.add_list("产品", 2).unwrap();
     assert!(b.add_list(" 产品 ", 2).is_err());
-    assert!(b.add_list("收件箱", 2).is_err());
+    assert!(b.add_list("未分类", 2).is_err());
     let ids = b
         .import(
             "甲\n乙\n丙",

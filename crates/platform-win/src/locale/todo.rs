@@ -126,7 +126,7 @@ pub(super) fn lookup(key: &str) -> Option<(&'static str, &'static str)> {
         "搜索待办" => ("Search tasks", "搜尋待辦"),
         "搜索标题或备注" => ("Search titles or notes", "搜尋標題或備註"),
         "接下来" => ("Up next", "接下來"),
-        "收件箱" => ("Inbox", "收件匣"),
+        "未分类" => ("Uncategorized", "未分類"),
         "等待中" => ("Waiting", "等待中"),
         "回收站" => ("Trash", "資源回收筒"),
         "我的清单" => ("My lists", "我的清單"),
@@ -158,7 +158,7 @@ pub(super) fn lookup(key: &str) -> Option<(&'static str, &'static str)> {
         "其余任务还在等待" => ("Other tasks are waiting", "其餘任務還在等待"),
         "还没有待办" => ("No tasks yet", "還沒有待辦"),
         "今天暂时没有安排" => ("Nothing planned for today", "今天暫時沒有安排"),
-        "收件箱已清空" => ("Inbox is empty", "收件匣已清空"),
+        "没有未分类的任务" => ("No uncategorized tasks", "沒有未分類的任務"),
         "没有未完成的任务" => ("All caught up", "沒有未完成的任務"),
         "没有等待中的任务" => ("No tasks waiting", "沒有等待中的任務"),
         "还没有完成记录" => ("No completed tasks yet", "還沒有完成記錄"),
@@ -168,7 +168,6 @@ pub(super) fn lookup(key: &str) -> Option<(&'static str, &'static str)> {
         "等待前置" => ("Waiting on tasks", "等待前置任務"),
         "未到可做时间" => ("Not yet available", "未到可做時間"),
         "仍在等待" => ("Still waiting", "仍在等待"),
-        "未归类" => ("Unassigned", "未分類"),
         "已标星" => ("Starred", "已加星號"),
         "其他任务" => ("Other tasks", "其他任務"),
         "今天到期" => ("Due today", "今天到期"),
@@ -272,7 +271,7 @@ pub(super) fn lookup(key: &str) -> Option<(&'static str, &'static str)> {
         "创建清单" => ("Create list", "建立清單"),
         "编辑清单" => ("Edit list", "編輯清單"),
         "删除清单" => ("Delete list", "刪除清單"),
-        "移到收件箱并删除清单" => ("Move tasks to Inbox and delete list", "移到收件匣並刪除清單"),
+        "移到未分类并删除清单" => ("Move tasks to Uncategorized and delete list", "移到未分類並刪除清單"),
         "清单名称" => ("List name", "清單名稱"),
         "清单颜色" => ("List color", "清單顏色"),
         "筛选" => ("Filter", "篩選"),
@@ -369,7 +368,7 @@ pub(super) fn lookup(key: &str) -> Option<(&'static str, &'static str)> {
         "已解除关系" => ("Dependency removed", "已解除關係"),
         "已新建清单" => ("List created", "已新增清單"),
         "已更新清单" => ("List updated", "已更新清單"),
-        "清单已删除，任务已移入收件箱" => ("List deleted. Tasks moved to Inbox.", "清單已刪除，任務已移至收件匣"),
+        "清单已删除，任务已移入未分类" => ("List deleted. Tasks moved to Uncategorized.", "清單已刪除，任務已移至未分類"),
         "请输入筛选名称" => ("Enter a filter name", "請輸入篩選名稱"),
         "这个名称已经用过了" => ("This name is already in use", "此名稱已經使用過"),
         "已保存筛选" => ("Filter saved", "已儲存篩選"),
@@ -432,7 +431,7 @@ pub(super) fn lookup(key: &str) -> Option<(&'static str, &'static str)> {
         "此项仍有后续任务，请确认是否解除关系。" => ("Other tasks still depend on this one. Confirm whether to unlink them.", "此項仍有後續任務，請確認是否解除關係。"),
         "这项任务不在回收站中。" => ("This task is not in Trash.", "此任務不在資源回收筒中。"),
         "只能彻底删除回收站中的任务。" => ("Only tasks in Trash can be deleted permanently.", "只能永久刪除資源回收筒中的任務。"),
-        "请填写 1 至 48 字的清单名称，不能重复或使用「收件箱」。" => ("Choose a unique list name of 1–48 characters. Inbox is reserved.", "請填寫 1 至 48 字的清單名稱，不能重複或使用「收件匣」。"),
+        "请填写 1 至 48 字的清单名称，不能重复或使用「未分类」。" => ("Choose a unique list name of 1–48 characters. Uncategorized is reserved.", "請填寫 1 至 48 字的清單名稱，不能重複或使用「未分類」。"),
         "清单数量已达上限。" => ("List limit reached.", "清單數量已達上限。"),
         "文字超过 32,768 字或包含不支持的字符，请分段处理。" => ("Text exceeds 32,768 characters or contains unsupported characters. Split it into smaller parts.", "文字超過 32,768 字或包含不支援的字元，請分段處理。"),
         "请先填写待办内容。" => ("Enter task details first.", "請先填寫待辦內容。"),
@@ -582,7 +581,7 @@ mod tests {
             "转为待办",
             "接下来",
             "今天",
-            "收件箱",
+            "未分类",
             "全部",
             "等待中",
             "已完成",
@@ -611,13 +610,13 @@ mod tests {
 
     #[test]
     fn only_known_wrappers_change_and_user_chosen_text_is_preserved() {
-        let message_text = "这些任务会互相等待，不能添加。收件箱 → 编辑清单 → 收件箱";
+        let message_text = "这些任务会互相等待，不能添加。未分类 → 编辑清单 → 未分类";
         assert_eq!(message(message_text, Language::Simplified), None);
         for language in [Language::English, Language::Traditional] {
             assert!(
                 message(message_text, language)
                     .unwrap()
-                    .ends_with("收件箱 → 编辑清单 → 收件箱")
+                    .ends_with("未分类 → 编辑清单 → 未分类")
             );
             assert!(
                 message("「我的清单」仍在等待，未完成任何任务", language)

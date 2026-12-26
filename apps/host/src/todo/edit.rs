@@ -224,8 +224,19 @@ impl Board {
     }
 
     fn check_list(&self, name: &str, skip: u64) -> Result<(), String> {
-        if !validate::named(name) || self.lists.iter().any(|l| l.id != skip && l.name == name) {
-            return Err("请填写 1 至 48 字的清单名称，不能重复或使用「收件箱」。".into());
+        // Older libraries may contain a user-created list called “未分类”.
+        // Keep it editable and distinct by ID, without reserving the old label.
+        let reserved =
+            matches!(name, "未分类" | "未分類") || name.eq_ignore_ascii_case("Uncategorized");
+        let unchanged = self.lists.iter().any(|l| l.id == skip && l.name == name);
+        if !validate::named(name)
+            || (reserved && !unchanged)
+            || self
+                .lists
+                .iter()
+                .any(|l| l.id != skip && l.name.trim() == name)
+        {
+            return Err("请填写 1 至 48 字的清单名称，不能重复或使用「未分类」。".into());
         }
         Ok(())
     }
