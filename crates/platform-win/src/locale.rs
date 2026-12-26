@@ -14,6 +14,7 @@ mod experience;
 mod search;
 mod shell;
 mod tray;
+mod todo;
 mod update;
 mod usage;
 
@@ -99,6 +100,9 @@ pub fn search_names(key: &str) -> Option<(&'static str, &'static str)> {
 /// table entries win; the few formatted host messages are rebuilt in the
 /// active language so English and Traditional do not fall back to Chinese.
 pub fn tr_error(key: &str) -> String {
+    if let Some(text) = todo::message(key, current()) {
+        return text;
+    }
     if let Some(rest) = key
         .strip_prefix("无法连接模型服务，请检查 API 地址和网络（")
         .and_then(|s| s.strip_suffix("）"))
@@ -176,6 +180,7 @@ fn common(key: &str) -> Option<(&'static str, &'static str)> {
         .or_else(|| experience::lookup(key))
         .or_else(|| review::lookup(key))
         .or_else(|| update::lookup(key))
+        .or_else(|| todo::lookup(key))
 }
 
 // Short labels take precedence in space-constrained tools. For instance,
