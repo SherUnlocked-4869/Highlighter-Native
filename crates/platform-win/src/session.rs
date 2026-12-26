@@ -28,7 +28,8 @@ pub type ToolbarButton = (Tool, String, usize);
 // Slots 0..12 remain available to custom actions. This wire ID is not a
 // custom answer ID and never carries a user-defined label.
 const IMAGE_BUTTON: u8 = 12;
-const MAX_BUTTONS: u8 = IMAGE_BUTTON + 1;
+const TODO_BUTTON: u8 = IMAGE_BUTTON + 1;
+const MAX_BUTTONS: u8 = TODO_BUTTON + 1;
 mod winc;
 pub use winc::WincMask;
 
@@ -86,6 +87,8 @@ pub enum Offer {
     Dib(Dib),
     // A transient, explicit query. Never insert it into clipboard history.
     Lookup(String),
+    /// A manual request to review a selection. Never forwarded to clipboard history or AI.
+    Todo(String),
     Search(String),
     OpenLink(String),
     Answer(Tool, String, [i32; 4]),
@@ -130,6 +133,7 @@ const CUSTOM: u8 = 9;
 const CUSTOM_LAST: u8 = CUSTOM + 11;
 const IMAGE_TRANSLATION: u8 = CUSTOM_LAST + 1;
 const CLIPBOARD_EXPLAIN: u8 = IMAGE_TRANSLATION + 1;
+const TODO: u8 = CLIPBOARD_EXPLAIN + 1;
 const BOUNDS: usize = 4 * size_of::<i32>();
 const QUERY_UNITS: usize = 256;
 const UNITS: usize = 4096;
@@ -279,6 +283,16 @@ fn inherited() -> io::Result<(File, File, u32)> {
         return Err(io::ErrorKind::PermissionDenied.into());
     }
     Ok((input, output, pid))
+}
+
+/// An import contains private user text. Accept both handles only from the
+/// verified sibling host, never from a shell redirection or mixed pair.
+pub fn todo_channel() -> io::Result<(File, File)> {
+    let (input, output, pid) = inherited()?;
+    if pipe_creator(&input)? != pid {
+        return Err(io::ErrorKind::PermissionDenied.into());
+    }
+    Ok((input, output))
 }
 
 pub struct SelectionAnswer {
@@ -526,10 +540,10 @@ impl Pipe {
         let mut data = vec![fallbacks.header(buttons.len() as u8)];
         let mut seen = 0u16;
         for (tool, label, gap) in buttons {
-            let slot = if *tool == Tool::ImageTranslate && label == tool.label() {
-                IMAGE_BUTTON
-            } else {
-                tool.slot().ok_or_else(invalid)?
+            let slot = match tool {
+                Tool::ImageTranslate if label == tool.label() => IMAGE_BUTTON,
+                Tool::Todo if label == tool.label() => TODO_BUTTON,
+                _ => tool.slot().ok_or_else(invalid)?,
             };
             if !valid_button(label, *gap) || seen & (1 << slot) != 0 {
                 return Err(invalid());
@@ -555,10 +569,10 @@ impl Pipe {
             let mut header = [0u8; 3];
             self.input.read_exact(&mut header)?;
             let [slot, gap, size] = header;
-            let tool = if slot == IMAGE_BUTTON {
-                Tool::ImageTranslate
-            } else {
-                Tool::custom(slot).ok_or_else(invalid)?
+            let tool = match slot {
+                IMAGE_BUTTON => Tool::ImageTranslate,
+                TODO_BUTTON => Tool::Todo,
+                _ => Tool::custom(slot).ok_or_else(invalid)?,
             };
             if size > 64 || seen & (1 << slot) != 0 {
                 return Err(invalid());
@@ -567,7 +581,7 @@ impl Pipe {
             self.input.read_exact(&mut bytes)?;
             let label = String::from_utf8(bytes).map_err(|_| invalid())?;
             if !valid_button(&label, gap as usize)
-                || (tool == Tool::ImageTranslate && label != tool.label())
+                || (tool.slot().is_none() && label != tool.label())
             {
                 return Err(invalid());
             }
@@ -662,6 +676,16 @@ impl Pipe {
             text.as_bytes(),
         )?
         .read()
+    }
+
+    pub fn todo(&mut self, text: &str) -> io::Result<Ack> {
+        if self.kind != Kind::Text || !valid_text(text) {
+            return Err(invalid());
+        }
+        if let Some(pid) = self.toolbar_host {
+            unsafe { AllowSetForegroundWindow(pid) };
+        }
+        self.write_frame(TODO, &[], text.as_bytes())?.read()
     }
 
     /// Request a reviewable crop. Do not forward selected text, approximate
@@ -865,7 +889,7 @@ impl Pipe {
                 };
                 Offer::Answer(tool, text, bounds)
             }
-            tag @ (TEXT | LOOKUP | SEARCH | OPEN_LINK) if self.kind != Kind::Answer => {
+            tag @ (TEXT | LOOKUP | SEARCH | OPEN_LINK | TODO) if self.kind != Kind::Answer => {
                 let units = if tag == LOOKUP { QUERY_UNITS } else { UNITS };
                 if !(1..=units * 3).contains(&len) {
                     return Err(invalid());
@@ -875,6 +899,7 @@ impl Pipe {
                 let text = String::from_utf8(bytes).map_err(|_| invalid())?;
                 match tag {
                     LOOKUP if valid_lookup(&text) => Offer::Lookup(text),
+                    TODO if self.kind == Kind::Text && valid_text(&text) => Offer::Todo(text),
                     TEXT if valid_text(&text) => Offer::Text(text),
                     SEARCH if self.kind == Kind::Text && valid_text(&text) => Offer::Search(text),
                     OPEN_LINK if self.kind == Kind::Text && valid_text(&text) => {
@@ -1040,6 +1065,7 @@ fn image_translation_pipe_transfers_only_review_bounds_and_keeps_all_custom_slot
         .map(|slot| (Tool::custom(slot).unwrap(), format!("extra {slot}"), 4))
         .collect();
     buttons.insert(3, (Tool::ImageTranslate, "图片翻译".into(), 3));
+    buttons.insert(4, (Tool::Todo, "待办".into(), 3));
     let expected = buttons.clone();
     let host = std::thread::spawn(move || {
         let mut host = Pipe::host(from_toolbar, write_reply, Kind::Text).unwrap();
@@ -1047,6 +1073,7 @@ fn image_translation_pipe_transfers_only_review_bounds_and_keeps_all_custom_slot
             host.send_buttons(&[(Tool::ImageTranslate, "other".into(), 3)], flags)
                 .is_err()
         );
+        assert!(host.send_buttons(&[(Tool::Todo, "other".into(), 3)], flags).is_err());
         host.send_buttons(&buttons, flags).unwrap();
         for region in [Some(bounds), None] {
             assert!(matches!(host.receive().unwrap(), Offer::ImageTranslation(b) if b == region));
@@ -1064,6 +1091,25 @@ fn image_translation_pipe_transfers_only_review_bounds_and_keeps_all_custom_slot
     for region in [Some(bounds), None] {
         assert_eq!(toolbar.image_translation(region).unwrap(), Ack::Stored);
     }
+    host.join().unwrap();
+}
+
+#[test]
+fn todo_pipe_only_carries_one_reviewable_selection_and_never_an_answer() {
+    let (from_toolbar, write_offer) = io::pipe().unwrap();
+    let (from_host, write_reply) = io::pipe().unwrap();
+    let text = " 备忘 📝\r\n周五交稿 ";
+    let host = std::thread::spawn(move || {
+        let mut host = Pipe::host(from_toolbar, write_reply, Kind::Text).unwrap();
+        assert!(matches!(host.receive().unwrap(), Offer::Todo(s) if s == text));
+        host.respond(Ack::Stored).unwrap();
+    });
+    let mut bar = Pipe::open(from_host, write_offer, Kind::Text, false).unwrap();
+    assert!(bar.answer(Tool::Todo, text, [1, 2, 3, 4]).is_err());
+    assert!(bar.todo(" \n ").is_err());
+    assert!(bar.todo("a\0b").is_err());
+    assert!(bar.todo(&"📝".repeat(UNITS / 2 + 1)).is_err());
+    assert_eq!(bar.todo(text).unwrap(), Ack::Stored);
     host.join().unwrap();
 }
 

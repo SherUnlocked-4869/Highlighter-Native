@@ -364,6 +364,7 @@ pub enum Tool {
     Custom11,
     // Keep the original eight DWORD IDs and all twelve custom slots stable.
     ImageTranslate,
+    Todo,
 }
 impl Tool {
     pub fn custom(slot: u8) -> Option<Self> {
@@ -399,6 +400,7 @@ impl Tool {
             Self::Collect => "收录",
             Self::Translate => "翻译",
             Self::ImageTranslate => "图片翻译",
+            Self::Todo => "待办",
             Self::Explain => "解释",
             _ => "自定义功能",
         }

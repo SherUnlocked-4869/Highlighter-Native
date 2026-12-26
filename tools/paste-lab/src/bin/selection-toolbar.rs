@@ -385,6 +385,12 @@ fn run() -> Option<()> {
                 _ if tool == Tool::Explain => "未能打开解释窗口",
                 _ => "未能打开自定义功能",
             }
+        } else if choice.action == Action::Todo {
+            match pipe.todo(&selection.text) {
+                Ok(Ack::Stored) => return Some(()),
+                Ok(Ack::Busy) => "请先完成待办转入",
+                _ => "未能打开待办预览",
+            }
         } else if choice.action == Action::Lookup {
             lookup_history(&selection.text, |query| pipe.lookup(query))
         } else {

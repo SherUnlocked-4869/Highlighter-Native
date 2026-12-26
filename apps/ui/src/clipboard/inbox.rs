@@ -22,6 +22,7 @@ impl Arrival {
     fn prepare(offer: Offer) -> Result<Self, &'static str> {
         let (content, open) = match offer {
             Offer::Search(_)
+            | Offer::Todo(_)
             | Offer::OpenLink(_)
             | Offer::Answer(..)
             | Offer::ClipboardExplanation(..)

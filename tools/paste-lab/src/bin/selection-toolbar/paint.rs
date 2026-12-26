@@ -207,6 +207,8 @@ fn glyph(action: Action, x: f32, y: f32) -> f32 {
         Action::Collect => frame(8., 8., 6.5)
             .min(stroke(&[(5., 8.), (11., 8.)]))
             .min(stroke(&[(8., 5.), (8., 11.)])),
+        Action::Todo => ring(8., 8., 7.)
+            .min(stroke(&[(4., 8.), (7., 11.), (12., 5.5)])),
         Action::Close => f32::INFINITY,
     }
 }

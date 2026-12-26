@@ -57,6 +57,7 @@ pub(super) enum Action {
     SingleLine,
     Lookup,
     Collect,
+    Todo,
     Close,
 }
 
@@ -101,6 +102,7 @@ impl Action {
                 | Self::Open
                 | Self::Lookup
                 | Self::Collect
+                | Self::Todo
         )
     }
 
@@ -124,6 +126,7 @@ impl Action {
             | Self::Open
             | Self::Lookup
             | Self::Collect
+            | Self::Todo
             | Self::Close => None,
         }
     }
@@ -294,7 +297,7 @@ impl Layout {
                     .iter()
                     .filter(move |(_, _, index)| *index == gap)
                     .map(|(tool, label, _)| {
-                        let label = if *tool == Tool::ImageTranslate {
+                        let label = if matches!(tool, Tool::ImageTranslate | Tool::Todo) {
                             platform_win::locale::tool_label(tool.label())
                         } else {
                             label.as_str()
@@ -328,6 +331,7 @@ impl Layout {
                     Tool::SingleLine => Action::SingleLine,
                     Tool::Lookup => Action::Lookup,
                     Tool::Collect => Action::Collect,
+                    Tool::Todo => Action::Todo,
                     _ => Action::Custom(tool),
                 };
                 // Fit the 13 dip font without forcing English actions onto
@@ -496,4 +500,13 @@ fn image_translation_requires_review_without_copy_or_text_answer() {
     assert_eq!(action.answer(), None);
     assert_eq!(action.text("never forwarded"), None);
     assert_eq!(Action::Translate.answer(), Some(Tool::Translate));
+}
+
+#[test]
+fn todo_never_falls_back_to_copy_or_model() {
+    assert!(Action::Todo.uses_panel());
+    assert_eq!(Action::Todo.answer(), None);
+    assert_eq!(Action::Todo.text("private"), None);
+    assert!(!Action::Todo.separate_from(Action::Collect));
+    assert!(Action::Todo.separate_from(Action::Explain));
 }
