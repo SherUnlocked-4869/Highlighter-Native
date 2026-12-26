@@ -312,8 +312,13 @@ impl Page {
     }
 
     pub(super) fn undo(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        let then = match self.dialog {
+            Some(Dialog::Compose) if !self.form.changed(self.dialog, cx) => Then::Compose(true),
+            Some(_) => return,
+            None => Then::Stay,
+        };
         if let Some(before) = &self.undo {
-            self.save(Change::Undo(before.clone()), Then::Stay, w, cx);
+            self.save(Change::Undo(before.clone()), then, w, cx);
         }
     }
 

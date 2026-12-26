@@ -183,6 +183,12 @@ impl Page {
                     .child(bold(platform_win::locale::tr(label)).text_size(px(14.))),
             )
             .when(self.surface == Surface::Widget, |d| {
+                let d = d.when(self.undo.is_some(), |d| {
+                    d.child(
+                        small("widget-undo", "撤销上次操作", "\u{e7a7}")
+                            .on_click(cx.listener(|this, _, w, cx| this.undo(w, cx))),
+                    )
+                });
                 d.child(
                     small(
                         "top-todo",
@@ -203,11 +209,15 @@ impl Page {
                 )
             })
             .child(
-                small("close-todo", "关闭", "\u{e711}").on_click(cx.listener(|this, _, w, cx| {
-                    if this.can_leave(Leave::Close, w, cx) {
-                        this.close_tool(w);
-                    }
-                })),
+                small("close-todo", "关闭", "\u{e711}")
+                    .when(self.dialog == Some(Dialog::Compose), |d| {
+                        d.track_focus(&self.dialog_first)
+                    })
+                    .on_click(cx.listener(|this, _, w, cx| {
+                        if this.can_leave(Leave::Close, w, cx) {
+                            this.close_tool(w);
+                        }
+                    })),
             )
     }
 

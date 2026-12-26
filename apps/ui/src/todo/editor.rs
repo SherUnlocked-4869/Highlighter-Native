@@ -180,9 +180,14 @@ pub(super) fn suggestion_label(task: &Task, at: i64) -> String {
 
 impl Page {
     pub(super) fn open_dialog(&mut self, dialog: Dialog, w: &mut Window, cx: &mut Context<Self>) {
-        if self.saving {
+        if self.saving
+            || self.discard.is_some()
+            || self.editor.is_some()
+            || self.source_preview.is_some()
+        {
             return;
         }
+        self.standalone_success = false;
         self.menu = None;
         self.dialog = Some(dialog);
         self.error = None;
@@ -279,7 +284,7 @@ impl Page {
         if let Some(i) = focus {
             f.inputs()[i].update(cx, |input, cx| input.focus_and_select_all(w, cx));
         } else {
-            w.focus(&self.focus, cx);
+            w.focus(&self.dialog_first, cx);
         }
         self.mark(cx);
         cx.notify();

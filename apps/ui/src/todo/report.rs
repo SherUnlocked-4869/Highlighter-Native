@@ -257,6 +257,7 @@ impl Page {
             )
             .child(
                 primary("save-review", "导出 CSV", "\u{e74e}")
+                    .track_focus(&self.dialog_last)
                     .on_click(cx.listener(|this, _, w, cx| this.export(true, w, cx))),
             )
     }

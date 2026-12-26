@@ -612,6 +612,7 @@ impl Page {
                 .child(fill())
                 .child(
                     small("todo-dismiss", "关闭", "\u{e711}")
+                        .track_focus(&self.dialog_first)
                         .on_click(cx.listener(|this, _, w, cx| this.cancel_dialog(w, cx))),
                 )
         };
@@ -628,6 +629,12 @@ impl Page {
             );
         }
         if dialog == Dialog::Compose {
+            if self.undo.is_some() && !self.form.changed(self.dialog, cx) {
+                buttons = buttons.child(
+                    small("compose-undo", "撤销上次操作", "\u{e7a7}")
+                        .on_click(cx.listener(|this, _, w, cx| this.undo(w, cx))),
+                );
+            }
             buttons = buttons.child(
                 button(
                     "todo-continuous",
@@ -652,6 +659,9 @@ impl Page {
                 },
                 "",
             )
+            .when(submit.is_empty() && dialog != Dialog::Review, |d| {
+                d.track_focus(&self.dialog_last)
+            })
             .on_click(cx.listener(|this, _, w, cx| this.cancel_dialog(w, cx))),
         );
         if dialog == Dialog::Review {
@@ -660,6 +670,7 @@ impl Page {
         if !submit.is_empty() {
             buttons = buttons.child(
                 action_button("todo-confirm", submit, "", destructive)
+                    .track_focus(&self.dialog_last)
                     .on_click(cx.listener(|this, _, w, cx| this.submit(false, w, cx))),
             );
         }

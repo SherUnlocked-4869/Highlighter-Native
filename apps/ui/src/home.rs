@@ -1040,7 +1040,11 @@ impl Home {
         self.message = None;
         self.hits.clear();
         input::sync_text(&self.search, "", w, cx);
-        w.focus(&self.focus, cx);
+        if let Some(tasks) = &self.todo {
+            tasks.update(cx, |tasks, cx| tasks.activate(w, cx));
+        } else {
+            w.focus(&self.focus, cx);
+        }
         cx.notify();
     }
     fn save_limit(&mut self, cx: &mut Context<Self>) {

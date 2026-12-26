@@ -127,6 +127,8 @@ pub(crate) struct Page {
     inline_ignore: Option<String>,
     menu: Option<Menu>,
     dialog: Option<Dialog>,
+    dialog_first: FocusHandle,
+    dialog_last: FocusHandle,
     form: Form,
     editor: Option<Entity<Import>>,
     source_preview: Option<Entity<source::Preview>>,
@@ -195,6 +197,8 @@ impl Page {
             inline_ignore: None,
             menu: None,
             dialog: None,
+            dialog_first: cx.focus_handle().tab_index(0).tab_stop(true),
+            dialog_last: cx.focus_handle().tab_index(0).tab_stop(true),
             form,
             editor: None,
             source_preview: None,
@@ -243,6 +247,26 @@ impl Page {
 
     fn handle(&self) -> Option<HWND> {
         (self.hwnd != 0).then_some(self.hwnd as HWND)
+    }
+
+    /// Route requests may arrive while a review, confirmation or IME is active.
+    /// Preserve the current edit, otherwise give keyboard navigation to the list.
+    pub(crate) fn activate(&self, w: &mut Window, cx: &mut App) {
+        if self.focus.contains_focused(w, cx) {
+            return;
+        }
+        if self.discard.is_some() {
+            w.focus(&self.keep_focus, cx);
+        } else if let Some(editor) = &self.editor {
+            editor.update(cx, |editor, cx| editor.focus(w, cx));
+        } else if let Some(preview) = &self.source_preview {
+            let focus = preview.read(cx).focus.clone();
+            w.focus(&focus, cx);
+        } else if self.dialog.is_some() {
+            w.focus(&self.dialog_first, cx);
+        } else {
+            w.focus(&self.focus, cx);
+        }
     }
 
     fn dirty(&self, cx: &App) -> bool {
@@ -541,6 +565,18 @@ impl Page {
             if m.control && key == "k" {
                 return true;
             }
+            if key == "tab" && !m.control && !m.alt && !m.platform {
+                if m.shift && self.dialog_first.is_focused(w) {
+                    w.focus(&self.dialog_last, cx);
+                } else if !m.shift && self.dialog_last.is_focused(w) {
+                    w.focus(&self.dialog_first, cx);
+                } else if m.shift {
+                    w.focus_prev(cx);
+                } else {
+                    w.focus_next(cx);
+                }
+                return true;
+            }
             if key == "enter"
                 && !e.is_held
                 && !m.alt
@@ -593,7 +629,9 @@ impl Page {
         }
         match key {
             "z" if m.control => self.undo(w, cx),
-            "n" if !m.control || self.surface == Surface::Main => {
+            "n" if self.surface != Surface::Import
+                && (!m.control || self.surface == Surface::Main) =>
+            {
                 if self.surface == Surface::Widget {
                     w.focus(&self.inline.focus_handle(cx), cx);
                 } else {

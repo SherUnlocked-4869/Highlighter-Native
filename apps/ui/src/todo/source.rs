@@ -99,7 +99,7 @@ pub(crate) fn locate(reference: &Reference, w: &mut Window, _: &mut App) -> Resu
 
 struct Closed;
 pub(super) struct Preview {
-    focus: FocusHandle,
+    pub(super) focus: FocusHandle,
     zoom_focus: FocusHandle,
     close_focus: FocusHandle,
     title: String,
