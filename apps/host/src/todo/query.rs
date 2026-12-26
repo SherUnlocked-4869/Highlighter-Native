@@ -74,15 +74,30 @@ impl Board {
             [] => {}
             [one] => {
                 if let Some(p) = self.get(*one) {
-                    reasons.push(format!("等待「{}」", p.title));
+                    reasons.push(platform_win::tr_format!(
+                        "等待「{}」",
+                        "Waiting for “{}”",
+                        "等待「{}」",
+                        p.title
+                    ));
                 }
             }
-            ids => reasons.push(format!("等待 {} 项", ids.len())),
+            ids => reasons.push(platform_win::tr_format!(
+                "等待 {} 项",
+                "Waiting for {} tasks",
+                "等待 {} 項",
+                ids.len()
+            )),
         }
         if let Some(s) = t.start.filter(|&s| s > at) {
-            reasons.push(format!("{} 起可做", time_label(s, at)));
+            reasons.push(platform_win::tr_format!(
+                "{} 起可做",
+                "Available from {}",
+                "{} 起可做",
+                time_label(s, at)
+            ));
         }
-        reasons.join("，")
+        reasons.join(platform_win::locale::pick("，", ", ", "，"))
     }
 
     pub fn count(&self, view: View, at: i64) -> usize {

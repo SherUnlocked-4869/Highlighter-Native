@@ -1,6 +1,7 @@
 //! Local calendar arithmetic. A repeated 09:00 stays at 09:00 across clock changes.
 //! Minute values are wall times, not UTC timestamps or elapsed durations.
 use crate::usage::time::{self, TimeZone};
+use platform_win::locale::tr;
 
 pub(super) const DAY: i64 = 1440;
 pub(super) const DAYS: std::ops::RangeInclusive<i64> = -25_567..=2_932_896; // 1900–9999
@@ -29,16 +30,20 @@ pub fn format_time(minute: i64) -> String {
 
 pub fn time_label(minute: i64, at: i64) -> String {
     let mut date = match day(minute) - day(at) {
-        -1 => "昨天".to_owned(),
-        0 => "今天".to_owned(),
-        1 => "明天".to_owned(),
-        2 => "后天".to_owned(),
+        -1 => tr("昨天").to_owned(),
+        0 => tr("今天").to_owned(),
+        1 => tr("明天").to_owned(),
+        2 => tr("后天").to_owned(),
         _ => {
             let (y, m, d) = time::civil_from_days(day(minute));
             if y == time::civil_from_days(day(at)).0 {
-                format!("{m}月{d}日")
+                platform_win::tr_format!("{m}月{d}日", "{m:02}-{d:02}", "{m}月{d}日")
             } else {
-                format!("{y}年{m}月{d}日")
+                platform_win::tr_format!(
+                    "{y}年{m}月{d}日",
+                    "{y}-{m:02}-{d:02}",
+                    "{y}年{m}月{d}日"
+                )
             }
         }
     };
