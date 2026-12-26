@@ -93,7 +93,7 @@ impl Home {
         }
     }
 
-    fn read_settings(&mut self, owner: usize, retry: bool, cx: &mut Context<Self>) {
+    pub(super) fn read_settings(&mut self, owner: usize, retry: bool, cx: &mut Context<Self>) {
         if !self.settings_sync.begin(self.recording.is_some()) {
             return;
         }

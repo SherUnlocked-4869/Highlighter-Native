@@ -47,7 +47,8 @@ pub struct Settings {
 impl Values {
     fn decode(self) -> Option<Settings> {
         if self.states & 64 == 0
-            || self.states >> 26 != 0
+            || self.states >> 28 != 0
+            || (self.states & super::TRAY_PENDING != 0 && self.states & super::TRAY_UNAVAILABLE == 0)
             || self
                 .keys
                 .iter()
@@ -276,7 +277,11 @@ mod tests {
         assert_eq!(values.decode().unwrap().states, values.states);
         values.states |= super::super::TRAY_INSTANT_STATE;
         assert_eq!(values.decode().unwrap().states, values.states);
-        values.states |= 1 << 26;
+        values.states |= super::super::TRAY_PENDING;
+        assert!(values.decode().is_none());
+        values.states |= super::super::TRAY_UNAVAILABLE;
+        assert_eq!(values.decode().unwrap().states, values.states);
+        values.states |= 1 << 28;
         assert!(values.decode().is_none());
     }
 

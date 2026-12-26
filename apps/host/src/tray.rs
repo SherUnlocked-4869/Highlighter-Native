@@ -1,6 +1,9 @@
 use super::*;
 use windows_sys::Win32::Graphics::Gdi::*;
 
+mod recovery;
+pub(super) use recovery::{RECOVER_TIMER, Registration, changed, recover, retry, start, tick, tip_changed};
+
 pub(super) const TIMER: usize = 21;
 const KEY_SELECT: u32 = WM_USER + 1; // NIN_KEYSELECT
 
@@ -111,7 +114,7 @@ fn update_instant(hwnd: HWND, on: bool, persist: impl FnOnce(bool) -> bool) -> b
     true
 }
 
-pub(super) fn install(icon: &NOTIFYICONDATAW) -> bool {
+fn install(icon: &NOTIFYICONDATAW) -> bool {
     unsafe {
         if Shell_NotifyIconW(NIM_ADD, icon) == 0 {
             return false;

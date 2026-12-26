@@ -195,6 +195,7 @@ fn stale_close_and_late_timer_are_ignored() {
 struct Host {
     icon: NOTIFYICONDATAW,
     click: tray::Click,
+    registration: tray::Registration,
     instant_capture: bool,
     game_mode: bool,
     show_tray: bool,
@@ -485,7 +486,7 @@ fn refresh_tip() {
         state.show_tray.then_some(state.icon)
     });
     if let Some(icon) = icon {
-        unsafe { Shell_NotifyIconW(NIM_MODIFY, &icon) };
+        tray::tip_changed(icon.hWnd);
     }
 }
 
@@ -518,6 +519,7 @@ unsafe extern "system" fn callback(hwnd: HWND, msg: u32, wp: usize, lp: isize) -
             WM_MENUSELECT => surface::locate::select(wp, lp),
             TRAY => return tray::event(hwnd, wp, lp),
             WM_TIMER if wp == tray::TIMER => tray::fire(hwnd),
+            WM_TIMER if wp == tray::RECOVER_TIMER => tray::tick(hwnd),
             REOPEN if wp == home::OPEN_MODELS => {
                 home::open_route(hwnd, wp);
             }
@@ -630,9 +632,7 @@ unsafe extern "system" fn callback(hwnd: HWND, msg: u32, wp: usize, lp: isize) -
             WM_DESTROY => PostQuitMessage(0),
             _ if msg >= 0xc000 && STATE.with_borrow(|s| msg == s.restored) => {
                 tools::gesture::system(hwnd, msg, wp);
-                if let Some(icon) = STATE.with_borrow(|s| s.show_tray.then_some(s.icon)) {
-                    tray::install(&icon);
-                }
+                tray::recover(hwnd);
             }
             _ => return DefWindowProcW(hwnd, msg, wp, lp),
         }
@@ -822,6 +822,7 @@ pub fn run(embedded: Option<async_channel::Sender<()>>) {
         STATE.set(Host {
             icon,
             click: tray::Click::default(),
+            registration: tray::Registration::default(),
             instant_capture,
             game_mode: false,
             change: None,
@@ -853,8 +854,7 @@ pub fn run(embedded: Option<async_channel::Sender<()>>) {
             retiring: None,
             bench,
         });
-        let show_tray = STATE.with_borrow(|s| s.show_tray);
-        let installed = show_tray && tray::install(&icon);
+        let installed = tray::start(hwnd);
         if !installed && !real_tray {
             std::process::exit(5)
         }
@@ -884,6 +884,7 @@ pub fn run(embedded: Option<async_channel::Sender<()>>) {
             settings::log("exit");
         }
         recording::close_controls();
+        KillTimer(hwnd, tray::RECOVER_TIMER);
         let mut state = STATE.take();
         if state.tools.is_none() && state.hotkey == Some(true) {
             UnregisterHotKey(hwnd, KEY);

@@ -501,6 +501,9 @@ impl Home {
         if let Some(hwnd) = handle(w) {
             install_capture(hwnd as isize);
             let owner = hwnd as usize;
+            updates::listen(w, TRAY_STATE_CHANGED, cx, move |home, cx| {
+                home.read_settings(owner, false, cx);
+            });
             updates::listen(w, RECORD_STATE_CHANGED, cx, move |home, cx| {
                 if home.shows_recording() {
                     home.sync_quick_recording(owner, None, cx);
@@ -1181,6 +1184,9 @@ impl Render for Home {
                     .when(!editing, |d| d.mr(px(6.)).when(rail_width == 0., |d| d.ml(px(6.)))
                         .rounded(general::workspace_radius()).border_1().border_color(rgb(0xd8e1eb))
                         .overflow_hidden())
+                    .when(self.states & TRAY_UNAVAILABLE != 0, |v| {
+                        v.child(self.tray_warning(cx))
+                    })
                     .when_some(rail, |v, message| {
                         v.child(
                             div().id("home-status").role(Role::Status)

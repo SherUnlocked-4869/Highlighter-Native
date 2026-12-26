@@ -356,9 +356,7 @@ pub(super) fn action(hwnd: HWND, action: usize, previous: Option<Foreground>) {
         if action == AUTO_SELECTION {
             preferences::save();
         }
-        unsafe {
-            Shell_NotifyIconW(NIM_MODIFY, &icon);
-        }
+        tray::tip_changed(icon.hWnd);
     }
 }
 

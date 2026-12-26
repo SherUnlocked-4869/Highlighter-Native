@@ -212,6 +212,35 @@ pub(super) fn label(name: &'static str, detail: &'static str) -> Div {
         .when(!detail.is_empty(), |d| d.child(note(detail)))
 }
 impl Home {
+    pub(super) fn tray_warning(&self, cx: &Context<Self>) -> Div {
+        use platform_win::locale::pick;
+        let pending = self.states & TRAY_PENDING != 0;
+        let message = if pending {
+            pick("正在恢复托盘图标…", "Restoring the tray icon…", "正在恢復系統匣圖示…")
+        } else {
+            pick(
+                "托盘图标不可用。关闭主窗后可再次启动 Highlighter 找回主窗。",
+                "Tray icon unavailable. Launch Highlighter again to reopen this window after closing it.",
+                "系統匣圖示無法使用。關閉主視窗後可再次啟動 Highlighter 找回主視窗。",
+            )
+        };
+        div().mx(px(16.)).px(px(12.)).py(px(6.)).rounded_md()
+            .flex().items_center().gap_3().bg(rgb(0xfff1d2)).text_color(rgb(0x77430b))
+            .child(div().id("tray-warning").role(Role::Status).flex_1().min_w_0().child(message))
+            .when(!pending, |v| v.child(
+                action_button("tray-retry", pick("重试", "Retry", "重試").into(), false, true)
+                    .on_click(cx.listener(|this, _, w, cx| {
+                        let states = Self::request(w, TRAY_RETRY);
+                        if states != 0 {
+                            this.states = states;
+                            this.settings_sync.edited();
+                        }
+                        this.refresh(w, cx);
+                        cx.notify();
+                    })),
+            ))
+    }
+
     fn preference(&mut self, id: OptionId, on: bool, w: &mut Window, cx: &mut Context<Self>) {
         let ok = match id {
             OptionId::Start => prefs::set_auto_start(on),

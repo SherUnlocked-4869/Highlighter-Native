@@ -287,6 +287,10 @@ pub const GAME_OFF: usize = 50;
 pub const TRAY_INSTANT_ON: usize = 76;
 pub const TRAY_INSTANT_OFF: usize = 77;
 pub const TRAY_INSTANT_STATE: usize = 1 << 25;
+pub const TRAY_RETRY: usize = 78;
+pub const TRAY_UNAVAILABLE: usize = 1 << 26;
+pub const TRAY_PENDING: usize = 1 << 27;
+pub const TRAY_STATE_CHANGED: u32 = WM_APP + 146;
 pub const TOGGLE_PINS: usize = 51;
 pub const FULL_SCREEN_DRAW: usize = 52;
 pub const TOGGLE_PROXY: usize = 53;
@@ -487,31 +491,14 @@ pub(super) fn set_game(host: HWND, on: bool) -> bool {
 }
 
 fn set_tray(host: HWND, on: bool) -> bool {
-    let (current, icon) = STATE.with_borrow(|s| (s.show_tray, s.icon));
+    let (current, busy) = STATE.with_borrow(|s| (s.show_tray, s.registration.busy()));
     if current == on {
         return true;
     }
-    if on && !tray::install(&icon) {
+    if busy || !settings::set(settings::TRAY, on) {
         return false;
     }
-    if !settings::set(settings::TRAY, on) {
-        if on {
-            unsafe {
-                Shell_NotifyIconW(NIM_DELETE, &icon);
-            }
-        }
-        return false;
-    }
-    if !on {
-        unsafe {
-            KillTimer(host, tray::TIMER);
-            Shell_NotifyIconW(NIM_DELETE, &icon);
-        }
-    }
-    STATE.with_borrow_mut(|s| {
-        s.click = tray::Click::default();
-        s.show_tray = on;
-    });
+    tray::changed(host, on);
     settings::log(if on { "tray-on" } else { "tray-off" });
     true
 }
@@ -532,12 +519,16 @@ pub(super) fn dispatch(host: HWND, command: usize, window: HWND) -> isize {
             return 1;
         }
         OCR_STATUS => return crate::local_ocr::status() as isize,
-        TRAY_ON | TRAY_OFF | TRAY_INSTANT_ON | TRAY_INSTANT_OFF | GAME_ON | GAME_OFF => {
+        TRAY_ON | TRAY_OFF | TRAY_RETRY | TRAY_INSTANT_ON | TRAY_INSTANT_OFF | GAME_ON | GAME_OFF => {
             if unsafe { GetForegroundWindow() } != window {
                 return 0;
             }
             let ok = match command {
                 TRAY_ON | TRAY_OFF => set_tray(host, command == TRAY_ON),
+                TRAY_RETRY => {
+                    tray::retry(host);
+                    true
+                }
                 TRAY_INSTANT_ON | TRAY_INSTANT_OFF => {
                     tray::set_instant(host, command == TRAY_INSTANT_ON)
                 }
@@ -677,6 +668,7 @@ pub(super) fn dispatch(host: HWND, command: usize, window: HWND) -> isize {
                 | ((clipboard_fallback() as isize) << 21)
                 | ((winc_ocr() as isize) << 24)
                 | ((s.instant_capture as isize) * TRAY_INSTANT_STATE as isize)
+                | s.registration.status(s.show_tray) as isize
                 | (((preferences::get("LongCaptureHorizontal") == Some(1)) as isize) << 22);
             if command == snapshot::COMMAND_ID {
                 snapshot::publish(t, s.game_mode, states as usize)
@@ -740,6 +732,13 @@ pub(super) fn notify_recording() {
     let hwnd = HOME_WINDOW.get();
     if !hwnd.is_null() && owns_window(hwnd) {
         unsafe { PostMessageW(hwnd, RECORD_STATE_CHANGED, 0, 0); }
+    }
+}
+
+pub(super) fn notify_tray() {
+    let hwnd = HOME_WINDOW.get();
+    if !hwnd.is_null() && owns_window(hwnd) {
+        unsafe { PostMessageW(hwnd, TRAY_STATE_CHANGED, 0, 0); }
     }
 }
 
