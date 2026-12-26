@@ -96,6 +96,35 @@ pub(in crate::surface) struct Window {
     pub(in crate::surface) pid: u32,
     pub(in crate::surface) thread: u32,
     pub(in crate::surface) frame: Area,
+    pub(in crate::surface) overlay: bool,
+}
+
+impl Window {
+    pub(in crate::surface) fn covers(self, crop: Area) -> bool {
+        !self.overlay && contains(self.frame, crop)
+    }
+}
+
+// A compositor overlay may fill the entire monitor yet contribute only a
+// cursor or a border. Keep tracking the windows below it. A custom region
+// can also leave holes even when GetWindowRect contains the entire crop.
+fn overlay(styles: u32, region: i32, rect: RECT, frame: Area, crop: Area) -> bool {
+    if styles & (WS_EX_LAYERED | WS_EX_TRANSPARENT) != 0 {
+        return true;
+    }
+    match region {
+        // A normal window without a SetWindowRgn region returns zero.
+        0 => false,
+        SIMPLEREGION => {
+            let local = Area {
+                x: crop.x.saturating_sub(frame.x),
+                y: crop.y.saturating_sub(frame.y),
+                ..crop
+            };
+            !contains(bounds(rect), local)
+        }
+        _ => true,
+    }
 }
 
 pub(in crate::surface) type Watch = Vec<Window>;
@@ -120,11 +149,13 @@ pub(in crate::surface) fn watch_except(crop: Area, ignore: [HWND; 2]) -> Option<
             let scan = &mut *(lp as *mut Scan);
             let mut r = RECT::default();
             let mut cloaked = 0u32;
-            if scan.ignore.contains(&hwnd)
-                || IsWindowVisible(hwnd) == 0
-                || IsIconic(hwnd) != 0
-                || GetWindowRect(hwnd, &mut r) == 0
-                || r.right <= r.left
+            if scan.ignore.contains(&hwnd) || IsWindowVisible(hwnd) == 0 || IsIconic(hwnd) != 0 {
+                return 1;
+            }
+            if GetWindowRect(hwnd, &mut r) == 0 {
+                return 0;
+            }
+            if r.right <= r.left
                 || r.bottom <= r.top
                 || !overlaps(bounds(r), scan.crop)
                 || (DwmGetWindowAttribute(hwnd, DWMWA_CLOAKED as u32, (&raw mut cloaked).cast(), 4)
@@ -143,14 +174,24 @@ pub(in crate::surface) fn watch_except(crop: Area, ignore: [HWND; 2]) -> Option<
             {
                 return 0;
             }
+            use windows_sys::Win32::Foundation::{GetLastError, SetLastError};
+            SetLastError(0);
+            let styles = GetWindowLongW(hwnd, GWL_EXSTYLE) as u32;
+            if styles == 0 && GetLastError() != 0 {
+                return 0;
+            }
             let frame = bounds(r);
-            scan.windows.push(Window {
+            let mut region = RECT::default();
+            let kind = GetWindowRgnBox(hwnd, &mut region);
+            let window = Window {
                 handle: hwnd as usize,
                 pid,
                 thread,
                 frame,
-            });
-            scan.done = contains(frame, scan.crop);
+                overlay: overlay(styles, kind, region, frame, scan.crop),
+            };
+            scan.done = window.covers(scan.crop);
+            scan.windows.push(window);
             (!scan.done) as i32
         }
     }
@@ -162,6 +203,50 @@ pub(in crate::surface) fn watch_except(crop: Area, ignore: [HWND; 2]) -> Option<
     };
     let ok = unsafe { EnumWindows(Some(visit), (&raw mut scan) as LPARAM) };
     (scan.done || ok != 0).then_some(scan.windows)
+}
+
+#[test]
+fn monitor_sized_transparent_windows_and_custom_regions_do_not_hide_the_underlying_source() {
+    let frame = sample_layout()[0].screen;
+    let crop = Area {
+        x: -1000,
+        y: 100,
+        w: 200,
+        h: 100,
+    };
+    let window = |styles, region| Window {
+        handle: 1,
+        pid: 2,
+        thread: 3,
+        frame,
+        overlay: overlay(styles, region, RECT::default(), frame, crop),
+    };
+    assert!(window(WS_EX_TOPMOST, 0).covers(crop));
+    let rect = RECT {
+        left: 920,
+        top: 100,
+        right: 1120,
+        bottom: 200,
+    };
+    assert!(!overlay(0, SIMPLEREGION, rect, frame, crop));
+    assert!(overlay(
+        0,
+        SIMPLEREGION,
+        RECT { left: 921, ..rect },
+        frame,
+        crop
+    ));
+    for candidate in [
+        window(WS_EX_LAYERED, 0),
+        window(WS_EX_TRANSPARENT, 0),
+        window(WS_EX_LAYERED | WS_EX_TOPMOST, 0),
+        window(0, SIMPLEREGION),
+        window(0, COMPLEXREGION),
+        window(0, NULLREGION),
+    ] {
+        assert!(!candidate.covers(crop));
+        assert_ne!(candidate, window(0, 0));
+    }
 }
 
 #[cfg(test)]

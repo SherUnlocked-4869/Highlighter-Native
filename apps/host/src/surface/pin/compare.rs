@@ -19,9 +19,9 @@ impl Origin {
         self.layout == layout
             && layout.iter().any(|d| d.screen == self.screen)
             && identity::contains(self.screen, self.crop)
-            && self.source.is_some_and(|source| {
-                identity::contains(source.frame, self.crop) && windows == [source]
-            })
+            && self
+                .source
+                .is_some_and(|source| source.covers(self.crop) && windows == [source])
     }
 }
 
@@ -46,6 +46,9 @@ pub(in crate::surface) fn remember(hwnd: HWND, crop: Area) -> Option<Box<Origin>
             pid,
             thread,
             frame,
+            // Only allow automatic preselection if a new Z-order walk
+            // verifies this was a single ordinary window.
+            overlay: false,
         })
     });
     Some(Box::new(Origin {
@@ -288,6 +291,7 @@ mod tests {
             pid: 20,
             thread: 30,
             frame: screen,
+            overlay: false,
         };
         let crop = Area {
             x: -1777,
@@ -319,6 +323,10 @@ mod tests {
             .usable(&layout, &[source])
         );
         for other in [
+            Window {
+                overlay: true,
+                ..source
+            },
             Window {
                 handle: 11,
                 ..source

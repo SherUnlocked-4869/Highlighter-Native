@@ -42,7 +42,7 @@ impl Scene {
     }
 
     fn single(&self, area: Area) -> bool {
-        matches!(self.windows.as_slice(), [w] if identity::contains(w.frame, area))
+        matches!(self.windows.as_slice(), [w] if w.covers(area))
     }
 
     fn same_window(&self, other: &Self) -> bool {
@@ -256,6 +256,7 @@ mod tests {
             pid: 44,
             thread: 8,
             frame: area,
+            overlay: false,
         };
         let scene = |windows| Scene {
             layout: identity::sample_layout(),
@@ -263,6 +264,23 @@ mod tests {
         };
         let bound = scene(vec![root]);
         assert!(bound.single(area));
+        let overlay = Window {
+            overlay: true,
+            handle: 8,
+            ..root
+        };
+        assert!(!scene(vec![overlay]).single(area));
+        let mixed = scene(vec![overlay, root]);
+        let replaced = scene(vec![overlay, Window { handle: 10, ..root }]);
+        assert!(
+            checked(
+                || mixed == replaced,
+                || -> Result<(), _> {
+                    panic!("read through an unchanged overlay after the source changed")
+                }
+            )
+            .is_err()
+        );
         let popup = Window {
             handle: 2,
             frame: Area {
