@@ -39,9 +39,13 @@ fn escape(out: &mut String, value: &str) {
 pub(super) fn cell_ref(row: usize, col: usize) -> String {
     format!("{}{}", column(col), row + 1)
 }
-pub(super) fn encode(rows: &[Vec<(usize, String)>], merges: &[super::Merge]) -> Vec<u8> {
-    let mut sheet = String::from(
-        r#"<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetFormatPr defaultColWidth="20" defaultRowHeight="18"/><sheetData>"#,
+pub(super) fn encode(table: &super::Table) -> Vec<u8> {
+    let rows = &table.rows;
+    let merges = &table.merges;
+    // Preserve blank outer rows and columns of a sparse selection.
+    let end = cell_ref(rows.len() - 1, table.columns - 1);
+    let mut sheet = format!(
+        r#"<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><dimension ref="A1:{end}"/><sheetFormatPr defaultColWidth="20" defaultRowHeight="18"/><sheetData>"#,
     );
     for (i, row) in rows.iter().enumerate() {
         let number = i + 1;

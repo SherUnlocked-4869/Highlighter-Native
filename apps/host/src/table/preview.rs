@@ -1,8 +1,11 @@
 //! Native, owned review dialog shared by the capture editor and the clipboard.
 //! Keep the same sparse cells alive until the user closes or chooses a path.
-use super::{Result, Table, file, selection::*, xlsx};
-use platform_win::{locale::tr, wide};
-use std::{cell::RefCell, path::PathBuf, ptr::null_mut, sync::Arc};
+use super::{Result, SaveTarget, Table, file, selection::*, xlsx};
+use platform_win::{
+    locale::{pick, tr},
+    wide,
+};
+use std::{cell::RefCell, ptr::null_mut, sync::Arc};
 use windows_sys::{
     Win32::{
         Foundation::*,
@@ -22,6 +25,7 @@ const GUIDE: i32 = 102;
 const INFO: i32 = 103;
 const SAVE: i32 = 104;
 const COPY: i32 = 105;
+const SAVE_SELECTED: i32 = 106;
 const CLASS: *const u16 = w!("Highlighter.Native.Table.Cells");
 const FAILED: &str = "无法打开表格预览";
 
@@ -35,7 +39,7 @@ struct View {
     start: Pos,
     dragging: bool,
     font: HFONT,
-    path: Option<PathBuf>,
+    export: Option<SaveTarget>,
 }
 
 thread_local! {
@@ -55,7 +59,7 @@ fn edit<R>(hwnd: HWND, f: impl FnOnce(&mut View) -> R) -> Option<R> {
 #[repr(C, align(4))]
 struct Template(DLGTEMPLATE, [u16; 3]);
 
-pub(super) fn open(owner: HWND, table: Arc<Table>, private: bool) -> Result<Option<PathBuf>> {
+pub(super) fn open(owner: HWND, table: Arc<Table>, private: bool) -> Result<Option<SaveTarget>> {
     if owner.is_null() || CURRENT.with_borrow(Option::is_some) {
         return Err(FAILED);
     }
@@ -99,7 +103,7 @@ pub(super) fn open(owner: HWND, table: Arc<Table>, private: bool) -> Result<Opti
             start: Pos::default(),
             dragging: false,
             font: null_mut(),
-            path: None,
+            export: None,
         }));
         let result = DialogBoxIndirectParamW(module, &template.0, owner, Some(dialog), 0);
         let view = CURRENT.take().ok_or(FAILED)?;
@@ -107,7 +111,7 @@ pub(super) fn open(owner: HWND, table: Arc<Table>, private: bool) -> Result<Opti
             DeleteObject(view.font);
         }
         match result {
-            1 => Ok(view.path),
+            1 => view.export.map(Some).ok_or(FAILED),
             0 if !view.dialog.is_null() => Ok(None),
             _ => Err(FAILED),
         }
@@ -189,6 +193,8 @@ fn initialize(hwnd: HWND) -> bool {
             || child(GUIDE, w!("STATIC"), PLAIN, "拖选单元格，点行号或列标整行整列选择。粘贴纯文本时数字或公式可能被重新解释，XLSX 保留文本。").is_null()
             || child(INFO, w!("STATIC"), PLAIN | 0x4000, "").is_null()
             || child(COPY, w!("BUTTON"), WS_TABSTOP, "复制选区 (Ctrl+C)").is_null()
+            || child(SAVE_SELECTED, w!("BUTTON"), WS_TABSTOP,
+                pick("导出选区 XLSX", "Save selection as XLSX", "匯出選取範圍 XLSX")).is_null()
             || child(SAVE, w!("BUTTON"), WS_TABSTOP, "导出整个 XLSX").is_null()
             || child(IDCANCEL, w!("BUTTON"), WS_TABSTOP, "关闭").is_null() {
             return false;
@@ -227,11 +233,36 @@ fn set_font(hwnd: HWND) {
             DeleteObject(font);
             return;
         };
-        for id in [GUIDE, INFO, COPY, SAVE, IDCANCEL] {
+        for id in [GUIDE, INFO, COPY, SAVE_SELECTED, SAVE, IDCANCEL] {
             SendDlgItemMessageW(hwnd, id, WM_SETFONT, font as usize, 1);
         }
         if !old.is_null() {
             DeleteObject(old);
+        }
+    }
+}
+
+// In narrow dialogs put both selection actions together above Save all/Close.
+fn action_layout(width: i32, d: i32) -> (i32, i32) {
+    let gap = scale(10, d);
+    let cols = if width < scale(4 * 166, d) + 3 * gap {
+        2
+    } else {
+        4
+    };
+    let button = ((width - gap * (cols - 1)) / cols).clamp(1, scale(180, d));
+    (cols, button)
+}
+
+#[test]
+fn selection_and_full_export_controls_fit_narrow_and_wide_dialogs() {
+    for d in [96, 120, 144, 168, 192, 240, 480] {
+        for logical in [346, 460, 660, 690, 697, 890, 1600] {
+            let width = scale(logical, d);
+            let (cols, button) = action_layout(width, d);
+            assert_eq!(cols, if logical < 694 { 2 } else { 4 });
+            assert!(button >= scale(164, d));
+            assert!(button * cols + (cols - 1) * scale(10, d) <= width);
         }
     }
 }
@@ -243,13 +274,14 @@ fn layout(hwnd: HWND) {
     unsafe {
         let mut area = RECT::default();
         GetClientRect(hwnd, &mut area);
-        let px = |n| scale(n, dpi(hwnd));
+        let d = dpi(hwnd);
+        let px = |n| scale(n, d);
         let gap = px(10);
         let width = (area.right - gap * 2).max(1);
-        let button = ((width - gap * 2) / 3).clamp(1, px(170));
+        let (cols, button) = action_layout(width, d);
         let bottom = area.bottom - gap - px(34);
         let guide = if width < px(660) { px(68) } else { px(46) };
-        let info = bottom - gap - px(23);
+        let info = bottom - (4 / cols - 1) * (px(34) + gap) - gap - px(23);
         MoveWindow(GetDlgItem(hwnd, GUIDE), gap, gap, width, guide, 1);
         MoveWindow(
             grid,
@@ -260,11 +292,15 @@ fn layout(hwnd: HWND) {
             1,
         );
         MoveWindow(GetDlgItem(hwnd, INFO), gap, info, width, px(23), 1);
-        for (i, id) in [IDCANCEL, SAVE, COPY].into_iter().enumerate() {
+        for (i, id) in [IDCANCEL, SAVE, SAVE_SELECTED, COPY]
+            .into_iter()
+            .enumerate()
+        {
+            let n = i as i32;
             MoveWindow(
                 GetDlgItem(hwnd, id),
-                gap + width - button - (button + gap) * i as i32,
-                bottom,
+                gap + width - button - (button + gap) * (n % cols),
+                bottom - (px(34) + gap) * (n / cols),
                 button,
                 px(34),
                 1,
@@ -316,6 +352,37 @@ fn copy(dialog: HWND, prior: (u32, HWND)) -> Result<()> {
     Ok(())
 }
 
+fn choose(dialog: HWND, selected: bool) -> Result<bool> {
+    // Do not keep a thread-local borrow across the modal file picker.
+    let (table, selection) = edit(dialog, |v| {
+        (
+            v.table.clone(),
+            selected.then(|| v.selection.range(&v.table)),
+        )
+    })
+    .ok_or(FAILED)?;
+    if let Some(rect) = selection {
+        table.check_selection(rect)?;
+    }
+    let Some(path) = file::choose_format(dialog, "xlsx")? else {
+        return Ok(false);
+    };
+    edit(dialog, |v| {
+        if !Arc::ptr_eq(&table, &v.table)
+            || selection.is_some_and(|rect| rect != v.selection.range(&v.table))
+        {
+            return Err("请返回原窗口重新识别表格");
+        }
+        v.export = Some(SaveTarget {
+            path,
+            source: Arc::downgrade(&table),
+            selection,
+        });
+        Ok(true)
+    })
+    .ok_or(FAILED)?
+}
+
 fn command(dialog: HWND, id: i32) {
     unsafe {
         if id == IDCANCEL {
@@ -326,13 +393,12 @@ fn command(dialog: HWND, id: i32) {
             return;
         }
         let result = match id {
-            SAVE => match file::choose_format(dialog, "xlsx") {
-                Ok(Some(path)) => {
-                    edit(dialog, |v| v.path = Some(path));
+            SAVE | SAVE_SELECTED => match choose(dialog, id == SAVE_SELECTED) {
+                Ok(true) => {
                     EndDialog(dialog, 1);
                     return;
                 }
-                Ok(None) => Ok(()),
+                Ok(false) => Ok(()),
                 Err(reason) => Err(reason),
             },
             COPY => {
@@ -358,6 +424,12 @@ unsafe extern "system" fn dialog(hwnd: HWND, msg: u32, wp: usize, lp: isize) -> 
                     EndDialog(hwnd, -1);
                 }
                 return 0;
+            }
+            WM_GETMINMAXINFO if lp != 0 => {
+                let bounds = &mut *(lp as *mut MINMAXINFO);
+                let d = dpi(hwnd);
+                bounds.ptMinTrackSize.x = scale(384, d);
+                bounds.ptMinTrackSize.y = scale(348, d);
             }
             WM_SIZE => layout(hwnd),
             WM_DPICHANGED => {

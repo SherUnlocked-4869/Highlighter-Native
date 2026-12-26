@@ -226,7 +226,13 @@ fn keyboard(grid: HWND, vk: u16) {
         edit(grid, |v| v.pressed = None);
         command(
             unsafe { GetParent(grid) },
-            if vk == VK_C { COPY } else { SAVE },
+            if vk == VK_C {
+                COPY
+            } else if shift {
+                SAVE_SELECTED
+            } else {
+                SAVE
+            },
         );
         return;
     }

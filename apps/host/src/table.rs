@@ -15,6 +15,21 @@ const NONE: &str = "未识别到至少两行两列的表格";
 const LIMIT: &str = "表格过大，请缩小识别范围";
 
 pub struct Workbook(std::sync::Arc<Table>);
+
+/// The dialog binds the requested range to the exact immutable OCR result.
+/// An unavailable selection never means "export everything".
+pub struct SaveTarget {
+    path: PathBuf,
+    source: std::sync::Weak<Table>,
+    selection: Option<selection::Rect>,
+}
+
+impl SaveTarget {
+    pub fn file_name(&self) -> Option<&std::ffi::OsStr> {
+        self.path.file_name()
+    }
+}
+
 impl Workbook {
     pub fn recognize(
         w: u32,
@@ -58,13 +73,22 @@ impl Workbook {
         }
         Ok(Self(std::sync::Arc::new(table)))
     }
-    pub fn preview(&self, hwnd: HWND, private: bool) -> Result<Option<PathBuf>> {
+    pub fn preview(&self, hwnd: HWND, private: bool) -> Result<Option<SaveTarget>> {
         preview::open(hwnd, self.0.clone(), private)
     }
-    pub fn save(self, path: PathBuf) -> Result<()> {
+    fn encode(&self, target: &SaveTarget) -> Result<Vec<u8>> {
+        if !target.source.ptr_eq(&std::sync::Arc::downgrade(&self.0)) {
+            return Err("请返回原窗口重新识别表格");
+        }
+        Ok(match target.selection {
+            Some(rect) => xlsx::encode(&self.0.selected_table(rect)?),
+            None => xlsx::encode(&self.0),
+        })
+    }
+    pub fn save(self, target: SaveTarget) -> Result<()> {
         use std::io::Write;
-        let bytes = xlsx::encode(&self.0.rows, &self.0.merges);
-        file::write_to(path, |mut out| {
+        let bytes = self.encode(&target)?;
+        file::write_to(target.path, |mut out| {
             out.write_all(&bytes)?;
             out.flush()
         })
@@ -344,7 +368,7 @@ mod tests {
             row_span: 1,
             col_span: 2,
         }));
-        let encoded = xlsx::encode(&table.rows, &table.merges);
+        let encoded = xlsx::encode(&table);
         let xml = String::from_utf8_lossy(&encoded);
         assert!(xml.contains(r#"<mergeCells count="1"><mergeCell ref="A1:B1"/></mergeCells>"#));
         let merged_rows = vec![
