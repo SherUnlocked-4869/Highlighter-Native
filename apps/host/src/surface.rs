@@ -349,6 +349,7 @@ impl Canvas {
         } else {
             let action = tr(match self.editor.auto_action {
                 Some(Action::Ocr) => "框选后在本机识字    Esc 取消",
+                Some(Action::Todo) => "框选后在本机识字并预览待办    Esc 取消",
                 Some(Action::Translate) => "框选后发送识别文字和翻译指令    Esc 取消",
                 Some(Action::ImageTranslate) => "拖动框选后发送图片翻译    Esc 取消",
                 Some(Action::Table) => "拖动框选后识别表格    Esc 取消",
@@ -1953,6 +1954,29 @@ fn selection_crop(screen: Area, [left, top, right, bottom]: [i32; 4]) -> Option<
         .then_some(Area { x, y, w, h })
 }
 
+fn prepare_region(editor: &mut Editor, command: usize, quiet: bool) {
+    use crate::home::*;
+    // A task preview does not authorize an OCR clipboard action or a
+    // screenshot record. Keep the temporary pin private as well.
+    editor.skip_history = quiet || command == REGION_TODO;
+    editor.auto_action = match command {
+        REGION_PIN => Some(Action::Pin),
+        REGION_OCR => Some(Action::Ocr),
+        REGION_TODO => Some(Action::Todo),
+        REGION_TRANSLATE => Some(Action::Translate),
+        REGION_IMAGE_TRANSLATE => Some(Action::ImageTranslate),
+        REGION_TABLE => Some(Action::Table),
+        REGION_QR => Some(Action::Qr),
+        REGION_LONG => Some(Action::Long),
+        REGION_COPY => Some(Action::Copy),
+        REGION_FAST | REGION_SAVE_AS => {
+            editor.fast_save = Some(command == REGION_FAST);
+            Some(Action::Save)
+        }
+        _ => None,
+    };
+}
+
 fn capture_with_selection(
     owner: HWND,
     quiet: bool,
@@ -2014,27 +2038,12 @@ fn capture_with_selection(
     if let Some(mut c) = canvas {
         use crate::home::*;
         c.editor.skip_history_locked = !gallery::enabled();
-        c.editor.skip_history = quiet;
+        prepare_region(&mut c.editor, command, quiet);
         c.editor.show_picker = !quiet && !crate::STATE.with_borrow(|host| host.hide_picker);
         if !quiet && !whiteboard {
             c.editor.output = output_style::Style::preferred();
         }
         c.editor.delivery = drafts::Delivery::start(&c.editor);
-        c.editor.auto_action = match command {
-            REGION_PIN => Some(Action::Pin),
-            REGION_OCR => Some(Action::Ocr),
-            REGION_TRANSLATE => Some(Action::Translate),
-            REGION_IMAGE_TRANSLATE => Some(Action::ImageTranslate),
-            REGION_TABLE => Some(Action::Table),
-            REGION_QR => Some(Action::Qr),
-            REGION_LONG => Some(Action::Long),
-            REGION_COPY => Some(Action::Copy),
-            REGION_FAST | REGION_SAVE_AS => {
-                c.editor.fast_save = Some(command == REGION_FAST);
-                Some(Action::Save)
-            }
-            _ => None,
-        };
         if command == REGION_IMAGE_TRANSLATE
             && let Some(crop) = bounds.and_then(|b| selection_crop(a, b))
         {
@@ -2341,6 +2350,24 @@ pub fn smoke(index: usize) {
             GetGuiResources(GetCurrentProcess(), GR_GDIOBJECTS),
             GetGuiResources(GetCurrentProcess(), GR_USEROBJECTS)
         );
+    }
+}
+
+#[test]
+fn todo_region_is_private_and_distinct_from_regular_ocr() {
+    use crate::home::*;
+    for (command, quiet, action, private) in [
+        (REGION_TODO, false, Some(Action::Todo), true),
+        (REGION_OCR, false, Some(Action::Ocr), false),
+        (REGION_TRANSLATE, false, Some(Action::Translate), false),
+        (CAPTURE, false, None, false),
+        (CAPTURE, true, None, true),
+    ] {
+        let mut editor = Editor::default();
+        prepare_region(&mut editor, command, quiet);
+        assert!(editor.auto_action == action);
+        assert_eq!(editor.skip_history, private);
+        assert!(editor.fast_save.is_none());
     }
 }
 
