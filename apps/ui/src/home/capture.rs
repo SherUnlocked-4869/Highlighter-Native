@@ -2,6 +2,7 @@ use platform_win::locale::tr;
 use super::toolbar::{entry, group};
 use super::*;
 use highlighter_host::settings::{self as prefs, PrivacyRules, watermark::Watermark};
+mod pins;
 
 pub(super) const SECTION_COUNT: usize = 3;
 
@@ -13,6 +14,7 @@ pub(super) struct CaptureForm {
     cursor: bool,
     auto_save: bool,
     simple_toolbar: bool,
+    pub(super) pins: prefs::pinned_tools::Slots,
     serial: bool,
     privacy: PrivacyRules,
     pin_step: u32,
@@ -55,6 +57,7 @@ impl CaptureForm {
             cursor: prefs::enabled(prefs::CAPTURE_CURSOR),
             auto_save: prefs::enabled(prefs::AUTO_SAVE_COPY),
             simple_toolbar: prefs::enabled(prefs::SIMPLE_TOOLBAR),
+            pins: prefs::pinned_tools::Slots::load(),
             serial: prefs::enabled(prefs::KEEP_SERIAL),
             privacy: PrivacyRules::load(),
             pin_step: prefs::pin_zoom_step(),
@@ -137,6 +140,7 @@ impl Home {
             _ => {}
         }
         let direction = self.direction(cx);
+        let pinned = self.capture_form.simple_toolbar.then(|| self.pinned_tools(cx));
         let toggle = |name: &'static str, detail: &'static str, on: bool, last: bool| {
             self.spot(name, entry(last))
                 .child(general::label(name, detail))
@@ -216,6 +220,7 @@ impl Home {
                     self.capture_form.simple_toolbar,
                     false,
                 ))
+                .children(pinned)
                 .child(toggle(
                     "截图工具栏显示取色",
                     "在选区工具栏中显示取色工具。",

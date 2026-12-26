@@ -112,6 +112,39 @@ fn simple_document_menu_distinguishes_preview_from_two_confirmed_sends() {
 }
 
 #[test]
+fn two_positions_rebuild_hit_targets_without_changing_full_toolbar_or_selection() {
+    use crate::settings::pinned_tools::Extra;
+    let mut c = canvas();
+    let pins = Slots::default().replace(0, Some(Extra::Table)).unwrap()
+        .replace(1, Some(Extra::Mosaic)).unwrap();
+    for dpi in [96, 120, 144, 168, 192] {
+        c.editor.strip_dpi = dpi;
+        c.editor.simple_toolbar = false;
+        let full = c.strip();
+        c.editor.pinned_tools = pins;
+        assert!(Rc::ptr_eq(&full, &c.strip()));
+        c.editor.simple_toolbar = true;
+        let pinned = c.strip();
+        for tool in [Action::Table, Action::Pick(Tool::Mosaic), Action::More] {
+            let r = pinned.items.iter().find(|v| v.0 == tool).unwrap().2;
+            assert!(c.button(((r.left + r.right) / 2, (r.top + r.bottom) / 2)) == Some(tool));
+            assert!(!pinned.overflow.iter().any(|v| v.0 == tool));
+        }
+        c.editor.pinned_tools = Slots::default();
+        let reset = c.strip();
+        assert!(!Rc::ptr_eq(&pinned, &reset));
+        assert!(reset.overflow.iter().any(|v| v.0 == Action::Table));
+    }
+    c.editor.pinned_tools = pins;
+    c.editor.new_selection();
+    assert_eq!(c.editor.pinned_tools, pins);
+    let missing = Extra::CHOICES.iter().filter_map(|&(_, title)| {
+        platform_win::locale::search_names(title).is_none().then_some(title)
+    }).collect::<Vec<_>>();
+    assert!(missing.is_empty(), "{missing:?}");
+}
+
+#[test]
 fn simple_layout_is_complete_unique_and_uses_the_visible_menu_anchor() {
     let mut c = canvas();
     let mut seen = 0;

@@ -596,6 +596,7 @@ impl Home {
             if w.is_window_active() {
                 this.refresh(w, cx);
                 this.desktop_status(w, cx);
+                this.capture_form.pins = highlighter_host::settings::pinned_tools::Slots::load();
                 if this.page == 3 && this.tab == 0 {
                     this.folders[Folder::Export as usize].refresh_destination(w, cx);
                 }

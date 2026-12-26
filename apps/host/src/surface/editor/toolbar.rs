@@ -2,6 +2,8 @@ use super::*;
 use platform_win::appearance::colorref;
 mod history;
 mod mode;
+mod pins;
+use crate::settings::pinned_tools::Slots;
 use mode::Mode;
 mod icons;
 mod text;
@@ -120,7 +122,7 @@ fn separator(a: Action) -> bool {
 }
 
 pub(super) struct CachedStrip {
-    key: (Area, Area, bool, Tool, i32, i32, bool, Mode),
+    key: (Area, Area, bool, Tool, i32, i32, Option<Slots>, Mode),
     layout: Rc<Strip>,
 }
 
@@ -156,7 +158,8 @@ fn output_width(rows: usize, side: i32) -> i32 {
     columns * (side + GAP) - GAP + DIVIDER
 }
 
-fn strip(area: Area, screen: Area, picker: bool, tool: Tool, side: i32, simple: bool, mode: Mode) -> Strip {
+fn strip(area: Area, screen: Area, picker: bool, tool: Tool, side: i32, slots: Option<Slots>, mode: Mode) -> Strip {
+    let simple = slots.is_some();
     let available = (screen.w - HORIZONTAL_INSET).max(side);
     let max_rows = ((screen.h - VERTICAL_INSET + GAP) / (side + GAP)).max(1) as usize;
     let mut overflow = Vec::new();
@@ -164,17 +167,25 @@ fn strip(area: Area, screen: Area, picker: bool, tool: Tool, side: i32, simple: 
     let simple_output;
     let output;
     let mut tools;
-    if simple {
+    if let Some(slots) = slots {
         let direct = |action: &Action| {
             TOOLS.iter().chain(all_output).find(|(a, _)| a == action).copied()
         };
         tools = SIMPLE_TOOLS.iter().filter_map(direct).collect::<Vec<_>>();
+        for extra in slots.tools() {
+            let action = pins::action(extra);
+            if mode.available(action) && (picker || action != Action::Sample)
+                && let Some((_, label)) = direct(&action)
+            {
+                tools.push((action, if action == Action::ConvertMenu { extra.label() } else { label }));
+            }
+        }
         simple_output = mode.simple_output().iter().filter_map(direct).collect::<Vec<_>>();
         output = simple_output.as_slice();
         overflow.extend(TOOLS.iter().chain(all_output).copied().filter(|(a, _)| {
             mode.available(*a) && (picker || *a != Action::Sample)
                 && *a != Action::Document
-                && !SIMPLE_TOOLS.contains(a) && !mode.simple_output().contains(a)
+                && !tools.iter().any(|(tool, _)| tool == a) && !mode.simple_output().contains(a)
         }).map(|(a, label)| {
             (a, if a == Action::ConvertMenu { "文档 · 预览或快速转换…" } else { label })
         }));
@@ -661,6 +672,10 @@ impl Editor {
 }
 
 fn popup(hwnd: HWND, choices: &[(Action, &str)]) {
+    popup_with_pins(hwnd, choices, false);
+}
+
+fn popup_with_pins(hwnd: HWND, choices: &[(Action, &str)], more: bool) {
     if !session::foreground(hwnd) {
         return;
     }
@@ -669,8 +684,12 @@ fn popup(hwnd: HWND, choices: &[(Action, &str)]) {
         if m.is_null() {
             return;
         }
+        let mut slots = None;
         let token = CANVASES.with_borrow(|all| {
             let c = all.get(&hwnd)?;
+            if more && c.editor.simple_toolbar && c.editor.privacy.is_none() {
+                slots = Some((c.editor.pinned_tools, Mode::from_editor(&c.editor), c.editor.show_picker));
+            }
             for (i, &(action, label)) in choices.iter().enumerate() {
                 let flags = if c.editor.disabled(action) {
                     MF_GRAYED
@@ -683,6 +702,9 @@ fn popup(hwnd: HWND, choices: &[(Action, &str)]) {
             }
             Some((c.bmp, reannotate::epoch(c)))
         });
+        if let Some((pins, mode, picker)) = slots {
+            pins::append(m, pins, mode, picker);
+        }
         let mut p = POINT::default();
         GetCursorPos(&mut p);
         SetCursor(LoadCursorW(null_mut(), IDC_ARROW));
@@ -702,9 +724,12 @@ fn popup(hwnd: HWND, choices: &[(Action, &str)]) {
                 all.get(&hwnd)
                     .is_some_and(|c| !c.pinned && Some((c.bmp, reannotate::epoch(c))) == token)
             })
-            && let Some(&(action, _)) = choices.get(choice as usize - 1)
         {
-            execute(hwnd, action);
+            if let Some(&(action, _)) = choices.get(choice as usize - 1) {
+                execute(hwnd, action);
+            } else if let Some((pins, mode, picker)) = slots {
+                pins::apply(hwnd, choice as usize, pins, mode, picker);
+            }
         }
         resize::cursor(hwnd, true);
     }
@@ -747,7 +772,7 @@ pub(in crate::surface) fn menu(hwnd: HWND, action: Action) {
             let overflow =
                 CANVASES.with_borrow(|all| all.get(&hwnd).map(|c| c.strip().overflow.clone()));
             if let Some(items) = overflow {
-                popup(hwnd, &items);
+                popup_with_pins(hwnd, &items, true);
             }
         }
         _ => {}
@@ -801,7 +826,7 @@ impl Canvas {
             tool,
             dpi,
             self.toolbar_side(),
-            self.editor.simple_toolbar,
+            self.editor.simple_toolbar.then_some(self.editor.pinned_tools),
             Mode::from_editor(&self.editor),
         );
         let mut cache = self.editor.strip_cache.borrow_mut();
