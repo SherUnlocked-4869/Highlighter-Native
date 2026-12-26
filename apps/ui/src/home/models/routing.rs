@@ -16,7 +16,9 @@ fn review_routes(
     let mut prior = before.assignments.clone();
     let mut next = after.assignments.clone();
     for (id, _) in labels {
-        if !(id == "chat" || id.starts_with("custom:")) || prior.iter().any(|a| a.feature == *id) {
+        if !(id == "chat" || id == ai::todo::FEATURE || id.starts_with("custom:"))
+            || prior.iter().any(|a| a.feature == *id)
+        {
             continue;
         }
         let old = features::display_row(&before.providers, &before.assignments, id);
@@ -191,7 +193,7 @@ fn changing_service_requires_review_but_display_renaming_does_not() {
 fn inherited_routes_are_reviewed_and_cannot_follow_a_later_reassignment() {
     let mut original = ModelSettings::default();
     original.providers[0].models[0].capabilities.vision = Some(true);
-    original.assignments.retain(|a| a.feature != "chat");
+    original.assignments.retain(|a| a.feature != "chat" && a.feature != ai::todo::FEATURE);
     let mut labels = features::builtins();
     labels.push((
         "custom:abc".into(),
@@ -212,7 +214,7 @@ fn inherited_routes_are_reviewed_and_cannot_follow_a_later_reassignment() {
     deleted.providers.push(other.clone());
     features::repair(&deleted.providers, &mut deleted.assignments);
     let changes = review_routes(&original, &mut deleted, &labels);
-    assert_eq!(changes.len(), original.assignments.len() + 2);
+    assert_eq!(changes.len(), original.assignments.len() + 3);
     for id in ["translation", "toolbar:explain"] {
         let row = deleted
             .assignments
@@ -222,7 +224,7 @@ fn inherited_routes_are_reviewed_and_cannot_follow_a_later_reassignment() {
         row.provider_id.clone_from(&other.id);
         row.model.clone_from(&other.models[0].id);
     }
-    for id in ["chat", "custom:abc"] {
+    for id in ["chat", "custom:abc", ai::todo::FEATURE] {
         assert!(changes.iter().any(|(key, _)| key == id));
         assert!(
             features::display_row(&deleted.providers, &deleted.assignments, id)

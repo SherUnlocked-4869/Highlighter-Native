@@ -5,6 +5,15 @@ use super::Language;
 #[rustfmt::skip]
 pub(super) fn lookup(key: &str) -> Option<(&'static str, &'static str)> {
     Some(match key {
+        "待办分析" => ("Task extraction", "待辦分析"),
+        "在“转为待办”中点击 AI 分析，提取任务、截止日期和前置关系。" => ("Use Analyze with AI in Convert to tasks to extract tasks, deadlines and prerequisites.", "在「轉為待辦」中按一下 AI 分析，擷取任務、截止日期和前置關係。"),
+        "请在「模型 → 功能模型」为待办分析选择可用的文本模型。" => ("Choose a text model for Task extraction in Models → Feature models.", "請在「模型 → 功能模型」為待辦分析選擇可用的文字模型。"),
+        "待办分析模型已变更，请核对新模型后再分析。" => ("The model changed. Check the new model before analyzing again.", "待辦分析模型已變更，請核對新模型後再分析。"),
+        "AI 返回的待办格式不完整，请重新分析或手动整理。" => ("The model returned an invalid task list. Retry or edit manually.", "AI 傳回的待辦格式不完整，請重新分析或手動整理。"),
+        "AI 返回了无效截止日期，请重新分析或手动整理。" => ("The model returned an invalid deadline. Retry or edit manually.", "AI 傳回了無效截止日期，請重新分析或手動整理。"),
+        "没有识别出可执行的待办，可修改文字或手动整理。" => ("No actionable tasks found. Edit the text or add tasks manually.", "沒有辨識出可執行的待辦，可修改文字或手動整理。"),
+        "请输入 1 至 32,768 字的待办内容。" => ("Enter 1 to 32,768 characters.", "請輸入 1 至 32,768 字的待辦內容。"),
+        "每次请创建 1 至 500 项待办。" => ("Create 1 to 500 tasks at a time.", "每次請建立 1 至 500 項待辦。"),
         "日历" => ("Calendar", "日曆"),
         "列表" => ("List", "列表"),
         "周历" => ("Week", "週曆"),

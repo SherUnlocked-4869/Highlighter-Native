@@ -1,7 +1,7 @@
 use super::*;
 use crate::ai::image_translate as image;
 
-const FEATURES: [(&str, &str, &str); 5] = [
+const FEATURES: [(&str, &str, &str); 6] = [
     (
         "chat",
         "文档识别与快速转文档",
@@ -15,6 +15,11 @@ const FEATURES: [(&str, &str, &str); 5] = [
     ("ocr-translate", "截图 OCR 翻译", "截图识别文字后调用翻译"),
     ("toolbar:translate", "划词翻译", "划词工具栏“翻译”按钮"),
     ("toolbar:explain", "划词解释", "划词工具栏“解释”按钮"),
+    (
+        ai::todo::FEATURE,
+        "待办分析",
+        "在“转为待办”中点击 AI 分析，提取任务、截止日期和前置关系。",
+    ),
 ];
 
 pub(super) struct Features {
@@ -66,7 +71,7 @@ pub(super) fn display_row(
         .iter()
         .find(|a| a.feature == feature)
         .or_else(|| {
-            let legacy = if feature.starts_with("custom:") {
+            let legacy = if feature == ai::todo::FEATURE || feature.starts_with("custom:") {
                 "toolbar:explain"
             } else if feature == "chat" {
                 "translation"
@@ -562,7 +567,7 @@ impl Features {
 #[test]
 fn editor_does_not_fill_an_unassigned_row_from_the_first_provider() {
     let mut saved = ModelSettings::default();
-    for feature in ["chat", "custom:a"] {
+    for feature in ["chat", "custom:a", ai::todo::FEATURE] {
         let mut row = Assignment {
             feature: feature.into(),
             ..Default::default()

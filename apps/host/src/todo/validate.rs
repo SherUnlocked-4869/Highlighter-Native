@@ -86,7 +86,7 @@ impl Task {
 }
 
 /// Validate in linear time without recursion, including an arbitrarily long chain.
-fn check_graph(tasks: &[Task], lists: &HashSet<u64>) -> Result<(), String> {
+pub(super) fn check_graph(tasks: &[Task], lists: &HashSet<u64>) -> Result<(), String> {
     let mut nodes = HashMap::with_capacity(tasks.len());
     for (i, t) in tasks.iter().enumerate() {
         if t.id == 0 || nodes.insert(t.id, i).is_some() {

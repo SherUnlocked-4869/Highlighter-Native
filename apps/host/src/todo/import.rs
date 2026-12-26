@@ -4,7 +4,64 @@ use super::validate::{self, LIMIT, TEXT, TITLE};
 use super::{Board, ImportMode, Task, Template};
 use std::collections::{HashMap, HashSet};
 
+/// Draft IDs are scoped to a single review. Never resolve them against
+/// existing tasks, even when a draft ID happens to match a real one.
+pub(crate) fn validate_drafts(rows: &[Task]) -> Result<(), String> {
+    if rows.is_empty() || rows.len() > LIMIT {
+        return Err("每次请创建 1 至 500 项待办。".into());
+    }
+    validate::check_graph(rows, &HashSet::new())
+}
+
 impl Board {
+    /// Only the five reviewed fields can come from the extraction. Metadata
+    /// and any external prerequisites are supplied by the local editor.
+    pub fn import_drafts(&mut self, rows: &[Task], base: &Task) -> Result<Vec<u64>, String> {
+        validate_drafts(rows)?;
+        for &id in &base.deps {
+            self.live(id)?;
+        }
+        let first = self.next_id()?;
+        let mut ids = HashMap::with_capacity(rows.len());
+        for (i, row) in rows.iter().enumerate() {
+            let id = first.checked_add(i as u64).ok_or("待办编号已满。")?;
+            ids.insert(row.id, id);
+        }
+        let created = Some(super::now());
+        let tasks = rows
+            .iter()
+            .map(|row| {
+                // As with manual chains, initial prerequisites gate each root.
+                let deps = if row.deps.is_empty() {
+                    base.deps.clone()
+                } else {
+                    row.deps.iter().map(|d| ids[d]).collect()
+                };
+                let notes = [row.notes.trim(), base.notes.trim()]
+                    .into_iter()
+                    .filter(|text| !text.is_empty())
+                    .collect::<Vec<_>>()
+                    .join("\n\n");
+                Task {
+                    id: ids[&row.id],
+                    title: row.title.trim().to_owned(),
+                    notes,
+                    due: row.due,
+                    deps,
+                    created,
+                    list: base.list,
+                    star: base.star,
+                    plan: base.plan,
+                    tags: base.tags.clone(),
+                    source: base.source.clone(),
+                    reference: base.reference.clone(),
+                    ..Task::default()
+                }
+            })
+            .collect();
+        self.append_tasks(tasks)
+    }
+
     pub fn import(&mut self, text: &str, mode: ImportMode, base: Task) -> Result<Vec<u64>, String> {
         if text.chars().count() > TEXT || text.contains('\0') {
             return Err("文字超过 32,768 字或包含不支持的字符，请分段处理。".into());
@@ -138,5 +195,86 @@ impl Board {
             }
         }
         self.append_tasks(tasks)
+    }
+}
+
+#[cfg(test)]
+mod draft_tests {
+    use super::*;
+
+    fn row(id: u64, deps: &[u64]) -> Task {
+        Task {
+            id,
+            title: format!("任务{id}"),
+            deps: deps.to_vec(),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn reviewed_batch_remaps_forward_diamond_and_preserves_local_metadata() {
+        let mut board = Board::default();
+        let before = board.add(row(9, &[])).unwrap();
+        let list = board.add_list("测试", 2).unwrap();
+        let base = Task {
+            list,
+            deps: vec![before],
+            tags: vec!["核对".into()],
+            plan: Some(1),
+            star: true,
+            source: "划词".into(),
+            notes: "共用备注".into(),
+            original: "原文不保存".into(),
+            ..Default::default()
+        };
+        let mut rows = vec![row(4, &[2, 3]), row(3, &[1]), row(2, &[1]), row(1, &[])];
+        rows[1].due = Some(31415);
+        rows[1].notes = "确认".into();
+        rows[1].source = "外部".into();
+        rows[1].done = Some(1234);
+        let ids = board.import_drafts(&rows, &base).unwrap();
+        assert_eq!(board.get(ids[0]).unwrap().deps, [ids[2], ids[1]]);
+        assert_eq!(board.get(ids[1]).unwrap().deps, [ids[3]]);
+        assert_eq!(board.get(ids[2]).unwrap().deps, [ids[3]]);
+        assert_eq!(board.get(ids[3]).unwrap().deps, [before]);
+        let t = board.get(ids[1]).unwrap();
+        assert_eq!(t.notes, "确认\n\n共用备注");
+        assert!(t.active() && t.created.is_some() && t.original.is_empty());
+        assert_eq!(t.due, Some(31415));
+        assert_eq!(t.source, "划词");
+        assert_eq!(t.tags, ["核对"]);
+        assert!(t.star && t.list == list && t.plan == Some(1));
+        board.validate().unwrap();
+    }
+
+    #[test]
+    fn invalid_review_never_writes_a_prefix_or_binds_a_draft_id_to_existing_tasks() {
+        let mut board = Board::default();
+        board.add(row(3, &[])).unwrap();
+        let before = board.clone();
+        for rows in [
+            vec![],
+            vec![row(9, &[1])],
+            vec![row(1, &[1])],
+            vec![row(1, &[2]), row(2, &[1])],
+            vec![row(1, &[]), row(1, &[])],
+            vec![row(7, &[4, 4]), row(4, &[])],
+            vec![
+                row(7, &[]),
+                Task {
+                    id: 8,
+                    ..Default::default()
+                },
+            ],
+        ] {
+            assert!(board.import_drafts(&rows, &Task::default()).is_err());
+            assert_eq!(board, before);
+        }
+        let bad_base = Task {
+            list: 999,
+            ..Default::default()
+        };
+        assert!(board.import_drafts(&[row(1, &[])], &bad_base).is_err());
+        assert_eq!(board, before);
     }
 }

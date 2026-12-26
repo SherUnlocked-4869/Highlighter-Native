@@ -9,6 +9,7 @@ mod clock;
 mod edit;
 mod export;
 mod import;
+pub(crate) use import::validate_drafts;
 pub mod ingress;
 mod query;
 pub use query::TaskStatus;

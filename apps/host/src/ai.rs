@@ -12,6 +12,7 @@ pub(crate) use ocr::sample_ocr_requests;
 mod store;
 mod stream;
 mod toolbar_buttons;
+pub mod todo;
 pub mod transcript;
 pub mod vision;
 use platform_win::selection::Tool;
@@ -93,12 +94,13 @@ pub struct ModelSettings {
     pub providers: Vec<Provider>,
     pub assignments: Vec<Assignment>,
 }
-const FEATURES: [&str; 5] = [
+const FEATURES: [&str; 6] = [
     "chat",
     "translation",
     "ocr-translate",
     "toolbar:translate",
     "toolbar:explain",
+    todo::FEATURE,
 ];
 impl Default for ModelSettings {
     fn default() -> Self {
@@ -662,7 +664,7 @@ impl ModelSettings {
             .iter()
             .find(|item| item.feature == feature)
             .or_else(|| {
-                if feature.starts_with("custom:") {
+                if feature == todo::FEATURE || feature.starts_with("custom:") {
                     self.assignments
                         .iter()
                         .find(|a| a.feature == "toolbar:explain")
@@ -677,6 +679,10 @@ impl ModelSettings {
 }
 impl Model {
     pub fn supports(&self, feature: &str) -> bool {
+        if feature == todo::FEATURE {
+            return !self.translation_only()
+                && (self.supports("chat") || self.supports("toolbar:explain"));
+        }
         let task = match feature {
             "translation" | "ocr-translate" | "toolbar:translate" => "translation",
             "toolbar:explain" => "explain",
