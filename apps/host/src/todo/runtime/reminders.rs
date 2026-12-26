@@ -1,0 +1,335 @@
+//! The tray owns one deadline, not a per-second scan or one thread per task.
+//! A change or resume only requests a fresh read. Posted messages can never
+//! supply a title, force delivery of a future reminder or mark a task done.
+use super::*;
+use crate::home;
+use plan::{Plan, Receipt};
+use std::{
+    cell::Cell,
+    collections::HashSet,
+    sync::mpsc::{self, TryRecvError},
+    thread::JoinHandle,
+    time::{Duration, Instant},
+};
+
+mod notice;
+mod plan;
+pub(crate) use notice::{TEMP_EVENT, TEMP_TIMER, remove, temporary};
+
+pub(crate) const CHECKED: u32 = WM_APP + 159;
+pub(crate) const TIMER: usize = 0x5444;
+pub(crate) const MENU: usize = 206;
+const COALESCE: Duration = Duration::from_millis(100);
+const RETRY: [u64; 3] = [3, 30, 300];
+
+struct Job {
+    result: mpsc::Receiver<Result<Plan, ()>>,
+    thread: JoinHandle<()>,
+}
+
+#[derive(Default)]
+struct Owner {
+    started: bool,
+    deadline: Option<Instant>,
+    job: Option<Job>,
+    changed: bool,
+    // Keep receipts in memory until the protected store acknowledges them.
+    // A busy writer cannot cause the notification to be submitted twice.
+    sent: Vec<Receipt>,
+    latest: Vec<Receipt>,
+    shown: Option<Instant>,
+    outstanding: Vec<Receipt>,
+    failures: usize,
+}
+
+thread_local! {
+    static OWNER: RefCell<Owner> = RefCell::new(Owner::default());
+    static RECEIPT_WRITE: Cell<bool> = const { Cell::new(false) };
+}
+
+pub(super) fn acknowledging() -> bool {
+    RECEIPT_WRITE.get()
+}
+
+fn enabled() -> bool {
+    STATE.with(|s| {
+        s.try_borrow().is_ok_and(|s| {
+            !s.game_mode && s.setup_guard.is_none() && s.change.is_none() && s.tools.is_some()
+        })
+    })
+}
+
+impl Owner {
+    fn cancel(&mut self, hwnd: HWND) {
+        if self.deadline.take().is_some() {
+            unsafe { KillTimer(hwnd, TIMER) };
+        }
+    }
+
+    fn arm(&mut self, hwnd: HWND, wait: Duration) {
+        let at = Instant::now() + wait;
+        if self.deadline.is_some_and(|t| t <= at) {
+            return;
+        }
+        let delay = wait.as_millis().clamp(1, i32::MAX as u128) as u32;
+        if unsafe { SetTimer(hwnd, TIMER, delay, None) } != 0 {
+            self.deadline = Some(at);
+        } else {
+            self.failures = self.failures.saturating_add(1);
+        }
+    }
+
+    fn retry(&mut self, hwnd: HWND) {
+        if let Some(&delay) = RETRY.get(self.failures) {
+            self.arm(hwnd, Duration::from_secs(delay));
+        }
+        self.failures = self.failures.saturating_add(1);
+    }
+
+    fn begin(&mut self, hwnd: HWND) {
+        if !self.started || self.job.is_some() {
+            return;
+        }
+        self.cancel(hwnd);
+        let sent = self.sent.clone();
+        if sent.is_empty() && !enabled() {
+            return;
+        }
+        self.changed = false;
+        let (sender, result) = mpsc::sync_channel(1);
+        let owner = hwnd as usize;
+        let thread = std::thread::Builder::new()
+            .name("todo-reminders".into())
+            .spawn(move || {
+                RECEIPT_WRITE.set(!sent.is_empty());
+                let plan = plan::read(&sent);
+                if sender.send(plan).is_ok() {
+                    unsafe { PostMessageW(owner as HWND, CHECKED, 0, 0) };
+                }
+            });
+        match thread {
+            Ok(thread) => {
+                self.job = Some(Job { result, thread });
+                // A lost posted message or a worker failure must not disable
+                // the scheduler for the remaining lifetime of the tray.
+                self.arm(hwnd, Duration::from_secs(60));
+            }
+            Err(_) => self.retry(hwnd),
+        }
+    }
+
+    fn result(&mut self, hwnd: HWND) -> Option<Plan> {
+        let outcome = match self.job.as_ref()?.result.try_recv() {
+            Ok(result) => result,
+            Err(TryRecvError::Empty) => return None,
+            Err(TryRecvError::Disconnected) => Err(()),
+        };
+        self.job = None;
+        self.cancel(hwnd);
+        let Ok(plan) = outcome else {
+            self.retry(hwnd);
+            return None;
+        };
+        self.sent.clear();
+        if !enabled() {
+            return None;
+        }
+        if self.changed {
+            // A newer edit may have removed the reminder or hidden its title.
+            self.arm(hwnd, COALESCE);
+            return None;
+        }
+        Some(plan)
+    }
+
+    fn replace(&mut self, mut plan: Plan) -> Option<Plan> {
+        self.outstanding = std::mem::take(&mut plan.all);
+        if !self.latest.is_empty() {
+            let outstanding = self.outstanding.iter().copied().collect::<HashSet<_>>();
+            self.latest.retain(|item| outstanding.contains(item));
+        }
+        (!plan.due.is_empty()).then_some(plan)
+    }
+
+    fn delivered(&mut self, due: Vec<Receipt>, now: Instant) {
+        // The shell identifies the tray icon, not the individual balloon.
+        // Two close deliveries can overlap. Keep both reachable from either
+        // callback, with the most recent, still-valid targets at the front.
+        let mut latest = due.clone();
+        if self
+            .shown
+            .is_some_and(|at| now.saturating_duration_since(at) < Duration::from_secs(60))
+        {
+            let incoming = due.iter().copied().collect::<HashSet<_>>();
+            latest.extend(
+                self.latest
+                    .iter()
+                    .copied()
+                    .filter(|item| !incoming.contains(item)),
+            );
+        }
+        self.shown = Some(now);
+        self.latest = latest;
+        self.sent = due;
+        self.failures = 0;
+    }
+}
+
+pub(crate) fn start(hwnd: HWND) {
+    OWNER.with_borrow_mut(|s| s.started = true);
+    refresh(hwnd);
+}
+
+pub(crate) fn refresh(hwnd: HWND) {
+    OWNER.with_borrow_mut(|s| {
+        if !s.started {
+            return;
+        }
+        if s.job.is_some() {
+            s.changed = true;
+        } else if enabled() || !s.sent.is_empty() {
+            s.arm(hwnd, COALESCE);
+        } else {
+            s.cancel(hwnd);
+        }
+    });
+}
+
+pub(crate) fn tick(hwnd: HWND) {
+    let check = OWNER.with_borrow_mut(|s| {
+        let Some(at) = s.deadline else { return false };
+        s.cancel(hwnd);
+        if let Some(wait) = at.checked_duration_since(Instant::now()) {
+            s.arm(hwnd, wait);
+            return false;
+        }
+        if s.job.is_some() {
+            s.arm(hwnd, Duration::from_secs(60));
+            true
+        } else {
+            s.begin(hwnd);
+            false
+        }
+    });
+    if check {
+        checked(hwnd);
+    }
+}
+
+pub(crate) fn checked(hwnd: HWND) {
+    let plan = OWNER.with_borrow_mut(|s| {
+        let plan = s.result(hwnd)?;
+        let next = plan.next;
+        let pending = s.replace(plan);
+        if pending.is_none() {
+            s.failures = 0;
+            if let Some(time) = next {
+                s.arm(hwnd, plan::delay(time));
+            }
+        }
+        pending
+    });
+    let Some(plan) = plan else { return };
+    let sent = notice::show(hwnd, &plan.text());
+    OWNER.with_borrow_mut(|s| {
+        if sent {
+            s.delivered(plan.due, Instant::now());
+            s.begin(hwnd);
+        } else {
+            s.retry(hwnd);
+        }
+    });
+}
+
+pub(crate) fn stop(hwnd: HWND) {
+    let mut owner = OWNER.take();
+    owner.cancel(hwnd);
+    notice::remove(hwnd);
+    if let Some(job) = owner.job.take() {
+        // A worker never waits for a window message. Finish any pending
+        // receipt before closing the data root for migration or shutdown.
+        let _ = job.thread.join();
+    }
+}
+
+pub(crate) fn append(menu: HMENU) -> bool {
+    let (count, error) = OWNER.with_borrow(|s| (s.outstanding.len(), s.failures != 0));
+    let label = if count > 0 {
+        platform_win::tr_format!(
+            "查看待办提醒（{count}）",
+            "Review task reminders ({count})",
+            "查看待辦提醒（{count}）"
+        )
+    } else if error {
+        platform_win::locale::pick("重试待办提醒", "Retry task reminders", "重試待辦提醒")
+            .to_owned()
+    } else {
+        return true;
+    };
+    unsafe { AppendMenuW(menu, MF_STRING, MENU, platform_win::wide(&label).as_ptr()) != 0 }
+}
+
+pub(crate) fn open(hwnd: HWND, clicked: bool) {
+    let (items, retry) = OWNER.with_borrow_mut(|s| {
+        s.shown = None;
+        let items = if clicked { &s.latest } else { &s.outstanding };
+        (
+            items.iter().map(|&(id, _)| id).collect::<Vec<_>>(),
+            s.failures != 0,
+        )
+    });
+    if !items.is_empty() {
+        exchange::open(hwnd, home::OPEN_TODO, items);
+    }
+    if retry {
+        refresh(hwnd);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn overlapping_notifications_remain_addressable_and_expire_as_a_group() {
+        let mut owner = Owner::default();
+        let now = Instant::now();
+        owner.delivered(vec![(10, 8)], now);
+        owner.delivered(vec![(11, 9), (12, 9)], now + Duration::from_secs(15));
+        assert_eq!(owner.latest, [(11, 9), (12, 9), (10, 8)]);
+        assert_eq!(owner.sent, [(11, 9), (12, 9)]);
+        owner.delivered(vec![(14, 12)], now + Duration::from_secs(90));
+        assert_eq!(owner.latest, [(14, 12)]);
+    }
+
+    #[test]
+    fn completed_or_moved_schedules_are_not_targets_of_an_old_notification() {
+        let mut owner = Owner::default();
+        owner.delivered(vec![(2, 1), (3, 2), (4, 2)], Instant::now());
+        let board = crate::todo::Board {
+            tasks: vec![
+                crate::todo::Task {
+                    id: 2,
+                    remind: Some(1),
+                    notified: Some(1),
+                    ..Default::default()
+                },
+                crate::todo::Task {
+                    id: 3,
+                    remind: Some(9),
+                    ..Default::default()
+                },
+                crate::todo::Task {
+                    id: 4,
+                    remind: Some(2),
+                    done: Some(3),
+                    ..Default::default()
+                },
+            ],
+            ..Default::default()
+        };
+        assert!(owner.replace(Plan::inspect(&board, 4)).is_none());
+        assert_eq!(owner.latest, [(2, 1)]);
+        assert_eq!(owner.outstanding, [(2, 1)]);
+    }
+}

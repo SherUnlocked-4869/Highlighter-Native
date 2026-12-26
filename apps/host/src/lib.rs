@@ -40,6 +40,7 @@ use std::{
     time::{Duration, Instant},
 };
 use ui_process::UiChild;
+use todo::runtime::reminders;
 use windows_sys::{
     Win32::{
         Foundation::*,
@@ -348,6 +349,7 @@ fn menu(hwnd: HWND, anchor: Option<POINT>) -> isize {
                 TODO_QUICK_MENU,
                 wide(locale::pick("快记待办", "Quick add task", "快記待辦")).as_ptr(),
             ) != 0
+            && reminders::append(m)
             && pauses.append(m)
             && match recording.phase {
                 crate::recording::PHASE_STARTING => {
@@ -444,6 +446,7 @@ fn menu(hwnd: HWND, anchor: Option<POINT>) -> isize {
             TODO_QUICK_MENU if !game => {
                 todo::runtime::open_quick(target);
             }
+            reminders::MENU => reminders::open(hwnd, false),
             RECORDING_STOP_MENU => crate::recording::stop(),
             RECORDING_PAUSE_MENU => crate::recording::toggle_pause(),
             RECORDING_SHOW_BAR_MENU => {
@@ -514,6 +517,11 @@ unsafe extern "system" fn callback(hwnd: HWND, msg: u32, wp: usize, lp: isize) -
                 return todo::runtime::receive(hwnd, wp as HWND, msg, lp as usize);
             }
             todo::runtime::FAILED => tools::surface_notice("待办窗口启动失败，请重试"),
+            todo::runtime::CHANGED | WM_TIMECHANGE => reminders::refresh(hwnd),
+            reminders::CHECKED => reminders::checked(hwnd),
+            reminders::TEMP_EVENT => reminders::temporary(hwnd, wp, lp),
+            WM_TIMER if wp == reminders::TIMER => reminders::tick(hwnd),
+            WM_TIMER if wp == reminders::TEMP_TIMER => reminders::remove(hwnd),
             image_pin::file::READY => image_pin::file::finish(hwnd, wp as u32),
             surface::modes::FAILURE => surface::modes::failed(wp),
             image_pin::REQUEST | image_pin::EDIT_REQUEST | image_pin::OCR_REQUEST => {
@@ -612,9 +620,17 @@ unsafe extern "system" fn callback(hwnd: HWND, msg: u32, wp: usize, lp: isize) -
             tools::RECEIPT => tools::poll(hwnd),
             tools::GESTURE => tools::gesture_event(hwnd),
             WM_TIMER if wp == tools::gesture::RETRY => tools::gesture::system(hwnd, msg, wp),
-            WM_WTSSESSION_CHANGE => tools::gesture::system(hwnd, msg, wp),
+            WM_WTSSESSION_CHANGE => {
+                tools::gesture::system(hwnd, msg, wp);
+                if matches!(wp, 5 | 8) {
+                    reminders::refresh(hwnd);
+                }
+            }
             WM_POWERBROADCAST => {
                 tools::gesture::system(hwnd, msg, wp);
+                if matches!(wp as u32, PBT_APMRESUMEAUTOMATIC | PBT_APMRESUMECRITICAL | PBT_APMRESUMESUSPEND) {
+                    reminders::refresh(hwnd);
+                }
                 return 1;
             }
             selection::TOOLBAR_READY => tools::toolbar_ready(wp as HWND),
@@ -648,6 +664,7 @@ unsafe extern "system" fn callback(hwnd: HWND, msg: u32, wp: usize, lp: isize) -
             _ if msg >= 0xc000 && STATE.with_borrow(|s| msg == s.restored) => {
                 tools::gesture::system(hwnd, msg, wp);
                 tray::recover(hwnd);
+                reminders::refresh(hwnd);
             }
             _ => return DefWindowProcW(hwnd, msg, wp, lp),
         }
@@ -880,6 +897,7 @@ pub fn run(embedded: Option<async_channel::Sender<()>>) {
             if settings::enabled(settings::GAME) {
                 tools::game_mode(hwnd, true);
             }
+            reminders::start(hwnd);
             settings::log("start");
         }
         if show_home || (real_tray && !installed) {
@@ -895,6 +913,7 @@ pub fn run(embedded: Option<async_channel::Sender<()>>) {
         }
         surface::cancel_region_probe();
         if real_tray {
+            reminders::stop(hwnd);
             proxy::shutdown();
             settings::log("exit");
         }

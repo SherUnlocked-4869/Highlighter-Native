@@ -194,6 +194,7 @@ pub(super) fn event(hwnd: HWND, wp: usize, lp: isize) -> isize {
     // Version 4 delivers both mouse notifications and WM_CONTEXTMENU.
     // Legacy callbacks have no coordinates and only deliver WM_RBUTTONUP.
     match message {
+        NIN_BALLOONUSERCLICK => reminders::open(hwnd, true),
         WM_LBUTTONDOWN => STATE.with_borrow_mut(|s| s.click.after_double = false),
         WM_LBUTTONDBLCLK => {
             unsafe {

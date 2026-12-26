@@ -13,6 +13,7 @@ use windows_sys::Win32::{Foundation::*, UI::WindowsAndMessaging::*};
 use zeroize::Zeroizing;
 
 mod exchange;
+pub(crate) mod reminders;
 mod watch;
 pub(crate) use exchange::{REQUEST, TAKE, claim, receive};
 pub use exchange::{locate, panel_import, quick, take_reminders, widget};
@@ -224,6 +225,10 @@ pub(crate) fn shutdown() {
 
 /// A wake is a hint only. The host always reads its own store and clock.
 pub fn changed() {
+    if reminders::acknowledging() {
+        // The receipt transaction already returns the next deadline.
+        return;
+    }
     #[cfg(not(test))]
     unsafe {
         let host = FindWindowW(platform_win::HOST, null_mut());

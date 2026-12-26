@@ -499,6 +499,7 @@ pub(super) fn set_game(host: HWND, on: bool) -> bool {
         return false;
     }
     tools::game_mode(host, on);
+    crate::todo::runtime::reminders::refresh(host);
     settings::log(if on { "game-mode-on" } else { "game-mode-off" });
     true
 }

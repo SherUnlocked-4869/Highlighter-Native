@@ -1,0 +1,227 @@
+//! A scan sees one complete board. Only active IDs/times and a single
+//! explicitly visible title may outlive it in the tray process.
+use crate::{
+    todo::{self, Board, Task},
+    usage::time,
+};
+use platform_win::locale::pick;
+use std::{collections::HashMap, time::Duration};
+use windows_sys::Win32::{Foundation::SYSTEMTIME, System::Time::TzSpecificLocalTimeToSystemTime};
+
+pub(super) type Receipt = (u64, i64);
+
+pub(super) struct Plan {
+    pub all: Vec<Receipt>,
+    pub due: Vec<Receipt>,
+    pub next: Option<i64>,
+    title: Option<String>,
+    waiting: bool,
+}
+
+impl Plan {
+    pub(super) fn inspect(board: &Board, now: i64) -> Self {
+        let mut all = Vec::new();
+        let mut due = Vec::new();
+        let mut first: Option<&Task> = None;
+        let mut next: Option<i64> = None;
+        for task in board.tasks.iter().filter(|task| task.active()) {
+            let Some(time) = task.remind else { continue };
+            if time <= now {
+                all.push((task.id, time));
+                if task.notified != Some(time) {
+                    first.get_or_insert(task);
+                    due.push((task.id, time));
+                }
+            } else if task.notified != Some(time) {
+                next = Some(next.map_or(time, |n| n.min(time)));
+            }
+        }
+        all.sort_by_key(|&(_, time)| std::cmp::Reverse(time));
+        due.sort_by_key(|&(_, time)| time);
+        let one = first.filter(|_| due.len() == 1);
+        let title = one.filter(|_| !board.hide_title).map(|task| {
+            // Reserve room for the action or waiting hint in szInfo.
+            let mut chars = task.title.chars();
+            let mut title = chars.by_ref().take(72).collect::<String>();
+            if chars.next().is_some() {
+                title.push('…');
+            }
+            title
+        });
+        let waiting = one.is_some_and(|task| !board.ready(task.id, now));
+        Self {
+            all,
+            due,
+            next,
+            title,
+            waiting,
+        }
+    }
+
+    pub fn text(&self) -> String {
+        let count = self.due.len();
+        if count > 1 {
+            return platform_win::tr_format!(
+                "{count} 项待办到了提醒时间，点击查看",
+                "{count} task reminders. Click to review.",
+                "有 {count} 項待辦到了提醒時間，點選查看"
+            );
+        }
+        let hint = if self.waiting {
+            pick(
+                "仍在等待，点击查看原因",
+                "Waiting. Click to see why.",
+                "仍在等待，點選查看原因",
+            )
+        } else {
+            pick(
+                "点击查看、完成或稍后提醒",
+                "Click to view, complete or snooze.",
+                "點選查看、完成或稍後提醒",
+            )
+        };
+        match &self.title {
+            Some(title) => format!("{title}\n{hint}"),
+            None => hint.to_owned(),
+        }
+    }
+}
+
+/// The notification was handed to the shell before this transaction. Do
+/// not acknowledge a new schedule or reactivate a concurrently removed item.
+fn acknowledge(board: &mut Board, sent: &[Receipt]) {
+    let times = sent.iter().copied().collect::<HashMap<_, _>>();
+    for task in board.tasks.iter_mut().filter(|task| task.active()) {
+        if times.get(&task.id).is_some_and(|&t| task.remind == Some(t)) {
+            task.notified = task.remind;
+        }
+    }
+}
+
+pub(super) fn read(sent: &[Receipt]) -> Result<Plan, ()> {
+    if sent.is_empty() {
+        let board = todo::load().map_err(|_| ())?;
+        return Ok(Plan::inspect(&board, todo::now()));
+    }
+    todo::update(|board| {
+        acknowledge(board, sent);
+        Ok(Plan::inspect(board, todo::now()))
+    })
+    .map_err(|_| ())
+}
+
+/// Windows accepts timers of at most USER_TIMER_MAXIMUM milliseconds.
+/// Bound wall-clock waits by the corresponding system-time deadline, so a
+/// spring time change does not delay a valid local reminder by one hour.
+pub(super) fn delay(minute: i64) -> Duration {
+    let epoch = time::now_epoch();
+    let (y, m, d, h, min, s) = time::zoned_parts(epoch, time::TimeZone::Local);
+    let now = time::days_from_civil(y, m, d).unwrap_or_default() * 1440
+        + i64::from(h) * 60
+        + i64::from(min);
+    let (y, m, d) = time::civil_from_days(minute.div_euclid(1440));
+    let local = SYSTEMTIME {
+        wYear: y as u16,
+        wMonth: m as u16,
+        wDay: d as u16,
+        wHour: (minute.rem_euclid(1440) / 60) as u16,
+        wMinute: minute.rem_euclid(60) as u16,
+        ..Default::default()
+    };
+    let mut utc = SYSTEMTIME::default();
+    let gap = (unsafe { TzSpecificLocalTimeToSystemTime(std::ptr::null(), &local, &mut utc) } != 0)
+        .then(|| time::days_from_civil(utc.wYear.into(), utc.wMonth.into(), utc.wDay.into()))
+        .flatten()
+        .map(|day| {
+            day * 86_400 + i64::from(utc.wHour) * 3600 + i64::from(utc.wMinute) * 60 - epoch
+        });
+    bounded_delay(minute - now, s, gap)
+}
+
+fn bounded_delay(minutes: i64, second: u16, gap: Option<i64>) -> Duration {
+    let local = minutes.saturating_mul(60).saturating_sub(second.into());
+    let seconds = gap.filter(|&v| v > 0).map_or(local, |s| s.min(local));
+    Duration::from_millis(seconds.saturating_mul(1000).clamp(1, i32::MAX.into()) as u64)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn item(id: u64, at: i64) -> Task {
+        Task {
+            id,
+            title: format!("私密任务{id}"),
+            remind: Some(at),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn catch_up_sends_one_summary_and_keeps_only_the_nearest_future_wake() {
+        let mut b = Board::default();
+        b.tasks = vec![
+            item(1, 100),
+            item(2, 110),
+            item(3, 80),
+            item(4, 90),
+            item(5, 106),
+            item(6, 95),
+        ];
+        b.tasks[3].done = Some(99);
+        b.tasks[5].trash = Some(99);
+        let plan = Plan::inspect(&b, 100);
+        assert_eq!(plan.due, [(3, 80), (1, 100)]);
+        assert_eq!(plan.next, Some(106));
+        assert!(!plan.text().contains("私密任务"));
+        assert!(plan.text().contains('2'));
+        acknowledge(&mut b, &plan.due);
+        let restarted = Plan::inspect(&b, 105);
+        assert!(restarted.due.is_empty());
+        assert_eq!(restarted.all, [(1, 100), (3, 80)]);
+        assert_eq!(restarted.next, Some(106));
+    }
+
+    #[test]
+    fn waiting_notice_never_discloses_a_predecessor_and_respects_hidden_titles() {
+        let mut b = Board::default();
+        b.tasks.push(item(1, 100));
+        b.tasks.push(item(2, 200));
+        b.tasks[0].deps.push(2);
+        let visible = Plan::inspect(&b, 100);
+        assert!(visible.waiting);
+        assert!(visible.text().contains("私密任务1"));
+        assert!(!visible.text().contains("私密任务2"));
+        b.hide_title = true;
+        let private = Plan::inspect(&b, 100);
+        assert!(private.waiting && private.title.is_none());
+        assert!(!private.text().contains("私密"));
+    }
+
+    #[test]
+    fn a_delayed_receipt_does_not_silence_a_snooze_or_change_a_closed_task() {
+        let mut b = Board::default();
+        b.tasks = vec![item(1, 100), item(2, 100), item(3, 100)];
+        let delivered = Plan::inspect(&b, 100).due;
+        b.tasks[0].remind = Some(110);
+        b.tasks[1].done = Some(101);
+        acknowledge(&mut b, &delivered);
+        assert_eq!(b.tasks[0].notified, None);
+        assert_eq!(b.tasks[1].notified, None);
+        assert_eq!(b.tasks[2].notified, Some(100));
+        assert_eq!(Plan::inspect(&b, 110).due, [(1, 110)]);
+    }
+
+    #[test]
+    fn nearest_minute_alignment_survives_wake_and_clock_discontinuities() {
+        assert_eq!(bounded_delay(1, 59, None), Duration::from_secs(1));
+        assert_eq!(bounded_delay(5, 15, None), Duration::from_secs(285));
+        assert_eq!(bounded_delay(-2, 0, Some(10)), Duration::from_millis(1));
+        assert_eq!(bounded_delay(90, 0, Some(1800)), Duration::from_secs(1800));
+        assert_eq!(bounded_delay(30, 0, Some(5400)), Duration::from_secs(1800));
+        assert_eq!(
+            bounded_delay(i64::MAX, 0, None).as_millis(),
+            i32::MAX as u128
+        );
+    }
+}
