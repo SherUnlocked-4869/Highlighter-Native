@@ -194,9 +194,10 @@ pub fn recognize(text: &str, at: i64) -> Option<Task> {
         tags: tags.into_iter().rev().map(str::to_owned).collect(),
         ..Task::default()
     };
-    if let Some((due, remind, title)) = schedule(raw, at) {
-        task.due = Some(due);
-        task.remind = remind.then_some(due);
+    if let Some((when, remind, title)) = schedule(raw, at) {
+        // “提醒我” requests a notification, not an extra deadline.
+        task.due = (!remind).then_some(when);
+        task.remind = remind.then_some(when);
         task.title = title.to_owned();
     } else if !task.tags.is_empty() {
         task.title = raw.to_owned();
@@ -235,6 +236,7 @@ mod tests {
         }
         let task = recognize("半小时后提醒我检查 #工作 #急", base).unwrap();
         assert_eq!(task.remind, Some(base + 30));
+        assert_eq!(task.due, None);
         assert_eq!(task.title, "检查");
         assert_eq!(task.tags, ["工作", "急"]);
         let task = recognize("明天下午三点一对一", base).unwrap();
@@ -243,10 +245,9 @@ mod tests {
         let task = recognize("明天9点到10点开会 #工作", base).unwrap();
         assert_eq!(task.title, "明天9点到10点开会");
         assert_eq!(task.due, None);
-        assert_eq!(
-            recognize("提醒我明天10:20交稿", base).unwrap().remind,
-            Some(t("2026-12-27 10:20"))
-        );
+        let task = recognize("提醒我明天10:20交稿", base).unwrap();
+        assert_eq!(task.remind, Some(t("2026-12-27 10:20")));
+        assert_eq!(task.due, None);
     }
     #[test]
     fn prose_urls_issue_numbers_and_invalid_times_are_not_converted() {
