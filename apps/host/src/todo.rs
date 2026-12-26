@@ -3,9 +3,15 @@
 use serde::{Deserialize, Serialize};
 
 mod clock;
+mod edit;
+mod import;
+pub mod ingress;
 mod query;
+mod repeat;
 pub mod runtime;
 mod store;
+#[cfg(test)]
+mod tests;
 mod validate;
 pub use clock::{day, format_day, format_time, now, parse_time, time_label};
 pub use store::{CONFLICT, load, path, save, update, watch_root};
@@ -154,7 +160,23 @@ impl Board {
     pub fn undo_from(&mut self, snapshot: &Board) {
         let floor = self.high_water.max(snapshot.high_water);
         let revision = self.revision;
+        let claims: std::collections::HashMap<_, _> = self
+            .tasks
+            .iter()
+            .filter_map(|t| {
+                t.notified
+                    .filter(|&m| t.remind == Some(m))
+                    .map(|m| (t.id, m))
+            })
+            .collect();
         *self = snapshot.clone();
+        for task in &mut self.tasks {
+            if let Some(&m) = claims.get(&task.id)
+                && task.remind == Some(m)
+            {
+                task.notified = Some(m);
+            }
+        }
         self.high_water = floor;
         self.revision = revision;
     }

@@ -1,0 +1,284 @@
+use super::*;
+
+fn minute(text: &str) -> i64 {
+    parse_time(text, true).unwrap().unwrap()
+}
+fn task(name: &str) -> Task {
+    Task {
+        title: name.to_owned(),
+        ..Task::default()
+    }
+}
+fn chain(b: &mut Board) -> [u64; 3] {
+    b.import(
+        "设计\n\n  开发  \r\n验收",
+        ImportMode::Chain,
+        Task::default(),
+    )
+    .unwrap()
+    .try_into()
+    .unwrap()
+}
+
+#[test]
+fn chain_waiting_deadline_reopen_undo_and_bulk_rollback() {
+    let mut b = Board::default();
+    let original = b.clone();
+    let [a, c, d] = chain(&mut b);
+    let at = minute("2026-12-25 09:30");
+    b.get_mut(d).unwrap().due = Some(at);
+    let filter = Filter::default();
+    assert_eq!(b.ids(View::Next, Sort::Manual, &filter, at), vec![a]);
+    assert!(b.today(d, at));
+    assert!(b.overdue(d, at + 1));
+    assert_eq!(b.waiting(d, at), "等待「开发」");
+    assert!(b.complete(c, at).is_err());
+    assert_eq!(b.complete(a, at).unwrap(), vec![c]);
+    let completed = b.clone();
+    b.reopen(a).unwrap();
+    assert!(!b.ready(c, at));
+    b.undo_from(&completed);
+    assert!(b.ready(c, at));
+    assert_eq!(b.complete(c, at).unwrap(), vec![d]);
+    b.reopen(a).unwrap();
+    assert_eq!(b.get(c).unwrap().done, Some(at));
+    assert!(b.ready(d, at));
+    b.undo_from(&original);
+    assert!(b.tasks.is_empty());
+    assert!(b.add(task("新建")).unwrap() > d);
+}
+
+#[test]
+fn preconditions_release_only_after_all_sources_and_time() {
+    let mut b = Board::default();
+    let ids = b
+        .import("资料\n图标\n发布\n文档", ImportMode::Split, Task::default())
+        .unwrap();
+    let (a, p, r, d) = (ids[0], ids[1], ids[2], ids[3]);
+    b.link(r, a).unwrap();
+    b.link(r, p).unwrap();
+    b.link(d, r).unwrap();
+    b.get_mut(d).unwrap().start = Some(160);
+    assert!(b.link(a, a).is_err());
+    assert!(b.link(r, p).is_err());
+    assert_eq!(b.cycle(a, d), Some(vec![a, d, r, a]));
+    let baseline = b.clone();
+    let err = b.link(a, d).unwrap_err();
+    assert!(err.contains("资料 → 文档 → 发布 → 资料"));
+    assert_eq!(b, baseline);
+    assert!(b.complete(p, 100).unwrap().is_empty());
+    assert_eq!(b.complete(a, 100).unwrap(), vec![r]);
+    assert!(b.complete(r, 100).unwrap().is_empty());
+    assert!(!b.ready(d, 159));
+    assert!(b.ready(d, 160));
+    assert_eq!(b.before(r), vec![a, p]);
+    b.unlink(r, a).unwrap();
+    assert_eq!(b.before(r), vec![p]);
+}
+
+#[test]
+fn deletion_protects_children_and_restoring_never_drops_unrelated_predecessors() {
+    let mut b = Board::default();
+    let [a, c, d] = chain(&mut b);
+    let snapshot = b.clone();
+    assert!(b.trash(c, 10, false).is_err());
+    assert_eq!(b, snapshot);
+    assert!(b.erase(a).is_err());
+    b.trash(c, 10, true).unwrap();
+    assert!(b.ready(d, 10));
+    assert!(!b.ready(c, 10));
+    assert!(b.link(d, c).is_err());
+    assert!(b.complete(c, 10).is_err());
+    b.restore(c).unwrap();
+    assert_eq!(b.blocked_by(c), vec![a]);
+    assert_eq!(b.after(c), Vec::<u64>::new());
+    b.undo_from(&snapshot);
+    assert_eq!(b.after(c), vec![d]);
+    b.trash(d, 15, false).unwrap();
+    b.erase(d).unwrap();
+    assert!(b.get(d).is_none());
+    b.validate().unwrap();
+}
+
+#[test]
+fn list_edits_order_saved_filters_and_search_survive_move_to_inbox() {
+    let mut b = Board::default();
+    let l = b.add_list("产品", 2).unwrap();
+    assert!(b.add_list(" 产品 ", 2).is_err());
+    assert!(b.add_list("收件箱", 2).is_err());
+    let ids = b
+        .import(
+            "甲\n乙\n丙",
+            ImportMode::Split,
+            Task {
+                list: l,
+                notes: "Screen".into(),
+                tags: vec!["工作".into()],
+                ..Task::default()
+            },
+        )
+        .unwrap();
+    b.rename_list(l, "设计", 1).unwrap();
+    b.reorder(ids[2], ids[0], false).unwrap();
+    let f = Filter {
+        list: Some(l),
+        name: "组合".into(),
+        tag: "工作".into(),
+        query: "sCReen".into(),
+        ..Filter::default()
+    };
+    assert_eq!(
+        b.ids(View::All, Sort::Manual, &f, 100),
+        vec![ids[2], ids[0], ids[1]]
+    );
+    b.reorder(ids[2], ids[1], true).unwrap();
+    assert_eq!(b.ids(View::All, Sort::Manual, &f, 100), ids);
+    b.filters.push(f);
+    b.remove_list(l).unwrap();
+    assert_eq!(b.filters[0].list, Some(0));
+    assert_eq!(b.count(View::Inbox, 100), 3);
+    b.validate().unwrap();
+}
+
+#[test]
+fn import_never_silently_discards_body_or_keeps_other_lines() {
+    let mut b = Board::default();
+    let mut base = Task {
+        source: "截图识字".into(),
+        original: "确认的三行文字".into(),
+        notes: "补充".into(),
+        ..Task::default()
+    };
+    let ids = b.import(" A\n\nB ", ImportMode::One, base.clone()).unwrap();
+    let item = b.get(ids[0]).unwrap();
+    assert_eq!(item.title, "A");
+    assert_eq!(item.notes, "B\n\n补充");
+    let ids = b
+        .import("一\n二\n三", ImportMode::Split, base.clone())
+        .unwrap();
+    assert_eq!(b.get(ids[1]).unwrap().original, "二");
+    assert_eq!(b.count(View::Next, 0), 4);
+    base.original.clear();
+    let body = "字".repeat(181);
+    let ids = b.import(&body, ImportMode::One, base.clone()).unwrap();
+    let long = b.get(ids[0]).unwrap();
+    assert_eq!(long.title.chars().count(), 180);
+    assert_eq!(long.notes, format!("{body}\n\n补充"));
+    assert_eq!(long.original, "");
+    let before = b.clone();
+    for text in [
+        "任务\n".repeat(501),
+        "\t\n".into(),
+        "A".repeat(32_769),
+        "OK\nBAD\0".into(),
+    ] {
+        assert!(b.import(&text, ImportMode::Chain, base.clone()).is_err());
+        assert_eq!(b, before);
+    }
+}
+
+#[test]
+fn template_detaches_old_times_claims_and_external_dependencies() {
+    let mut b = Board::default();
+    let [a, c, d] = chain(&mut b);
+    let orig = b.get_mut(c).unwrap();
+    orig.remind = Some(200);
+    orig.source = "选文".into();
+    orig.original = "原文".into();
+    orig.steps.push(Step {
+        title: "第一步".into(),
+        done: true,
+    });
+    b.complete(a, 100).unwrap();
+    b.complete(c, 100).unwrap();
+    let template = b.make_template("日常", &[d, c]).unwrap();
+    let made = b.use_template(template).unwrap();
+    let first = b.get(made[1]).unwrap();
+    assert!(first.active() && first.deps.is_empty());
+    assert!(first.original.is_empty() && first.source.is_empty() && first.remind.is_none());
+    assert!(!first.steps[0].done);
+    assert_eq!(b.blocked_by(made[0]), vec![made[1]]);
+    assert!(b.get(c).unwrap().steps[0].done);
+}
+
+#[test]
+fn recurring_monthly_maintains_calendar_anchor_and_reopen_does_not_duplicate() {
+    let mut b = Board::default();
+    let at = minute("2028-01-31 14:00");
+    let id = b
+        .add(Task {
+            repeat: Some(Repeat::Monthly),
+            due: Some(at),
+            remind: Some(at - 15),
+            ..task("月末核对")
+        })
+        .unwrap();
+    b.complete(id, at).unwrap();
+    let child = b.tasks[0].id;
+    assert_eq!(b.get(child).unwrap().due, Some(minute("2028-02-29 14:00")));
+    assert_eq!(
+        b.get(child).unwrap().remind,
+        Some(minute("2028-02-29 13:45"))
+    );
+    assert!(!b.ready(child, at));
+    b.reopen(id).unwrap();
+    assert_eq!(b.tasks.len(), 1);
+    b.complete(id, at).unwrap();
+    let child = b.tasks[0].id;
+    b.get_mut(child).unwrap().title = "用户已修改".into();
+    b.reopen(id).unwrap();
+    assert_eq!(b.get(child).unwrap().title, "用户已修改");
+    b.complete(id, at).unwrap();
+    assert_eq!(b.tasks.len(), 2);
+    b.skip(child, minute("2028-02-29 12:00")).unwrap();
+    assert_eq!(b.tasks[0].due, Some(minute("2028-03-31 14:00")));
+    assert!(b.get(child).unwrap().skipped);
+    b.tasks[0].repeat = None;
+    b.complete(b.tasks[0].id, minute("2028-03-31 14:00"))
+        .unwrap();
+    assert_eq!(b.tasks.len(), 3);
+}
+
+#[test]
+fn weekday_gap_fixed_weekly_and_after_completion_are_distinct() {
+    let anchor = minute("2026-12-25 10:00"); // Friday
+    let at = minute("2027-01-02 12:40"); // Saturday
+    for (rule, expected) in [
+        (Repeat::Daily, "2027-01-03 10:00"),
+        (Repeat::Weekdays, "2027-01-04 10:00"),
+        (Repeat::Weekly, "2027-01-08 10:00"),
+        (Repeat::After(2), "2027-01-04 12:40"),
+    ] {
+        let mut b = Board::default();
+        let id = b
+            .add(Task {
+                repeat: Some(rule),
+                due: Some(anchor),
+                ..task("核对")
+            })
+            .unwrap();
+        b.complete(id, at).unwrap();
+        assert_eq!(b.tasks[0].due, Some(minute(expected)));
+        assert_eq!(b.tasks.len(), 2);
+    }
+}
+
+#[test]
+fn undo_keeps_claim_of_same_reminder_and_rescheduling_clears_it() {
+    let mut b = Board::default();
+    let id = b
+        .add(Task {
+            remind: Some(42),
+            ..task("提醒")
+        })
+        .unwrap();
+    let snapshot = b.clone();
+    b.get_mut(id).unwrap().notified = Some(42);
+    b.get_mut(id).unwrap().star = true;
+    b.undo_from(&snapshot);
+    assert!(b.due_reminders(60).is_empty());
+    let mut changed = b.get(id).unwrap().clone();
+    changed.remind = Some(43);
+    b.replace(changed).unwrap();
+    assert_eq!(b.due_reminders(60), vec![id]);
+}
