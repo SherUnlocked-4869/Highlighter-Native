@@ -383,13 +383,13 @@ fn layers(c: &Canvas, document: &gallery::Edit) -> Result<Option<Vec<u8>>, &'sta
     }
 }
 
-pub(super) fn pending(c: &Canvas) -> (bool, bool) {
+pub(super) fn pending(c: &Canvas, current: u64) -> (bool, bool) {
     let Some(session) = c.editor.reedit.as_ref() else {
         return (false, false);
     };
     let saving = session.prompting || session.saving.is_some();
     let dirty = saving || c.editor.busy() || c.editor.composing
-        || session.clean != c.editor.content_key();
+        || session.clean != current;
     (dirty, saving)
 }
 

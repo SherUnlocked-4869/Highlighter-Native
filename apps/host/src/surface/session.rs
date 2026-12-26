@@ -32,6 +32,7 @@ enum Phase {
 struct Session {
     serial: usize,
     phase: Phase,
+    delivery: Option<drafts::Output>,
 }
 
 impl Session {
@@ -46,6 +47,7 @@ impl Session {
         }
         let token = self.serial.checked_add(1).ok_or("收录次数已达上限")?;
         self.serial = token;
+        self.delivery = None;
         self.phase = Phase::Waiting {
             window,
             token,
@@ -86,6 +88,7 @@ impl Session {
         if let Phase::Waiting { window, .. } | Phase::Suspended(window) = self.phase
             && window == hwnd
         {
+            self.delivery = None;
             self.phase = Phase::Idle;
         }
     }
@@ -106,6 +109,10 @@ pub(super) fn detach(hwnd: HWND) {
 
 pub(super) fn waiting() -> bool {
     SESSION.with_borrow(|s| matches!(s.phase, Phase::Waiting { .. }))
+}
+
+pub(super) fn collecting() -> Option<bool> {
+    SESSION.with(|s| Some(s.try_borrow().ok()?.delivery.is_some()))
 }
 
 pub(super) fn hidden(hwnd: HWND) -> bool {
@@ -155,10 +162,12 @@ fn submit(hwnd: HWND, action: ImageAction) {
     if keep_source {
         changed(hwnd);
     }
-    let image = CANVASES.with_borrow(|all| {
-        let canvas = all.get(&hwnd)?;
+    let image = CANVASES.with_borrow_mut(|all| {
+        let canvas = all.get_mut(&hwnd)?;
         if action == ImageAction::Collect {
-            Snapshot::finished(canvas).map(Snapshot::opaque)
+            let image = Snapshot::finished(canvas)?.opaque();
+            SESSION.with_borrow_mut(|s| s.delivery = drafts::Output::submit(canvas));
+            Some(image)
         } else {
             Snapshot::render(canvas)
         }
@@ -187,7 +196,9 @@ pub(super) fn complete(
     result: Result<(), &'static str>,
     allow_suspend: bool,
 ) -> bool {
-    let Some(may_suspend) = SESSION.with_borrow_mut(|s| s.finish(hwnd, token, allow_suspend))
+    let Some((may_suspend, delivery)) = SESSION.with_borrow_mut(|s| {
+        Some((s.finish(hwnd, token, allow_suspend)?, s.delivery.take()))
+    })
     else {
         return false;
     };
@@ -200,6 +211,9 @@ pub(super) fn complete(
     if let Err(reason) = result {
         feedback(hwnd, reason);
         return false;
+    }
+    if let Some(ticket) = delivery {
+        ticket.complete(hwnd);
     }
     if !may_suspend || !ready || !foreground(hwnd) {
         feedback(hwnd, RETAINED);

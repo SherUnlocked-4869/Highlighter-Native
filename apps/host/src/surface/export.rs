@@ -26,6 +26,7 @@ struct Job {
     window: HWND,
     success: &'static str,
     close_on_success: bool,
+    delivery: Option<drafts::Output>,
     table_cancel: Option<Arc<AtomicBool>>,
     worker: Worker,
 }
@@ -128,6 +129,14 @@ pub(super) fn needs_feedback(hwnd: HWND) -> bool {
         })
 }
 
+pub(super) fn writing() -> Option<bool> {
+    ACTIVE.with(|slot| {
+        Some(slot.try_borrow().ok()?.as_ref().is_some_and(|job| {
+            job.table_cancel.is_none() && (!job.window.is_null() || !job.worker.handle.is_finished())
+        }))
+    })
+}
+
 fn feedback(hwnd: HWND, result: Outcome, message: &'static str) {
     update(hwnd, |c| {
         c.notices.save_error = result.err();
@@ -146,8 +155,11 @@ fn begin(hwnd: HWND, path: Option<std::path::PathBuf>, pdf: bool) -> Outcome {
     }) {
         return Err("正在保存上一张截图");
     }
-    let image = CANVASES
-        .with_borrow(|all| all.get(&hwnd).and_then(Snapshot::finished))
+    let (image, delivery) = CANVASES
+        .with_borrow_mut(|all| {
+            let c = all.get_mut(&hwnd)?;
+            Some((Snapshot::finished(c)?, drafts::Output::submit(c)))
+        })
         .ok_or("未保存，无法生成图片")?;
     if unsafe { SetTimer(hwnd, TIMER, 100, None) } == 0 {
         return Err("无法跟踪保存结果，未保存");
@@ -200,6 +212,7 @@ fn begin(hwnd: HWND, path: Option<std::path::PathBuf>, pdf: bool) -> Outcome {
         Ok(worker) => {
             ACTIVE.set(Some(Job {
                 window: hwnd,
+                delivery,
                 table_cancel: None,
                 success,
                 close_on_success: close && session::foreground(hwnd),
@@ -297,6 +310,7 @@ fn schedule(
         Ok(worker) => {
             ACTIVE.set(Some(Job {
                 window: hwnd,
+                delivery: None,
                 table_cancel,
                 success,
                 close_on_success: false,
@@ -441,6 +455,7 @@ pub(super) fn progress(hwnd: HWND, token: Option<usize>) {
         };
         let close_editor = reannotate::saved(hwnd, result.is_ok(), target);
         if result.is_ok()
+            && job.delivery.is_none_or(|ticket| ticket.complete(hwnd))
             && (job.close_on_success || close_editor)
             && session::foreground(hwnd)
             && placement::current(hwnd).is_some_and(|(_, pin)| !pin)

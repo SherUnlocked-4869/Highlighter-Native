@@ -1931,6 +1931,7 @@ fn capture_with_selection(
         if !quiet && !whiteboard {
             c.editor.output = output_style::Style::preferred();
         }
+        c.editor.delivery = drafts::Delivery::start(&c.editor);
         c.editor.auto_action = match command {
             REGION_PIN => Some(Action::Pin),
             REGION_OCR => Some(Action::Ocr),

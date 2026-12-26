@@ -72,6 +72,7 @@ mod tests {
             worker,
             window,
             success: "ok",
+            delivery: None,
             table_cancel: None,
             close_on_success: true,
         }));
@@ -92,11 +93,13 @@ mod tests {
         )
         .unwrap();
         install(worker, owner);
+        assert_eq!(writing(), Some(true));
         let token = rx.recv_timeout(Duration::from_secs(5)).unwrap();
         assert!(take(owner, Some(token + 1)).is_none());
         assert!(take(999usize as HWND, Some(token)).is_none());
         changed(owner);
         let (job, result) = take(owner, Some(token)).unwrap();
+        assert_eq!(writing(), Some(false));
         assert!(matches!(result, Ok(Completed::File)));
         assert!(!job.close_on_success);
         assert!(!job.worker.handle.is_finished());

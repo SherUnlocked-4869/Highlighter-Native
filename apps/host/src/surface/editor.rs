@@ -216,6 +216,7 @@ pub(super) struct Editor {
     pub show_picker: bool,
     pub simple_toolbar: bool,
     pub output: output_style::Style,
+    pub(super) delivery: drafts::Delivery,
     pub document: Option<reannotate::Document>,
     pub reedit: Option<reannotate::Session>,
 }
@@ -269,6 +270,7 @@ impl Editor {
             strip_dpi: self.strip_dpi,
             toolbar_theme: self.toolbar_theme,
             output: self.output,
+            delivery: self.delivery,
             auto_action: self.auto_action,
             fast_save: self.fast_save,
             skip_history: self.skip_history,

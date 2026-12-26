@@ -57,6 +57,7 @@ struct State {
     status: String,
     confidence: u8,
     count: usize,
+    revision: u64,
     width: usize,
     height: usize,
     preview: Option<Preview>,
@@ -68,6 +69,31 @@ thread_local! {static ACTIVE:RefCell<Option<State>>=const{RefCell::new(None)};}
 fn copyable(w: usize, h: usize) -> bool {
     w > 0 && h > 0 && w.max(h) <= 65535 && w * h <= 80_000_000
 }
+
+// Successful output closes the controller. Until then a non-empty roll is
+// the only copy the user may have, even while sampling is paused.
+pub(super) fn pending() -> Option<(Option<u64>, bool)> {
+    ACTIVE.with(|slot| {
+        let state = slot.try_borrow().ok()?;
+        let (revision, busy) = state.as_ref().map_or((None, false), |s| {
+            pending_roll(s.revision, s.count, s.sampling, s.busy)
+        });
+        Some((revision, saving() || busy))
+    })
+}
+
+fn pending_roll(revision: u64, count: usize, sampling: bool, busy: bool) -> (Option<u64>, bool) {
+    ((count != 0 || sampling).then_some(revision), busy)
+}
+
+#[test]
+fn paused_capture_and_in_flight_first_frame_are_not_empty() {
+    assert_eq!(pending_roll(1, 0, false, false), (None, false));
+    assert_eq!(pending_roll(1, 0, true, false), (Some(1), false));
+    assert_eq!(pending_roll(2, 1, false, false), (Some(2), false));
+    assert_eq!(pending_roll(3, 4, false, true), (Some(3), true));
+}
+
 impl State {
     fn enabled(&self, b: Button) -> bool {
         match b {
@@ -321,6 +347,9 @@ fn ready(hwnd: HWND) {
         } => {
             let changes = change(hwnd, |s| {
                 let changed = s.count != count || preview.is_some();
+                if changed {
+                    s.revision = drafts::next_id();
+                }
                 s.width = width;
                 s.height = height;
                 s.count = count;
@@ -687,6 +716,7 @@ fn open(area: Area, source: HWND, skip_history: bool) -> Result<(), &'static str
                 status: "准备就绪".into(),
                 confidence: 0,
                 count: 0,
+                revision: drafts::next_id(),
                 width: 0,
                 height: 0,
                 preview: None,
