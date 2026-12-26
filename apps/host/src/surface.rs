@@ -1759,6 +1759,7 @@ unsafe extern "system" fn callback(hwnd: HWND, msg: u32, wp: usize, lp: isize) -
                 return 1;
             }
             WM_SETTINGCHANGE if wp == SPI_SETWORKAREA as usize => {
+                pin::group::cancel_move();
                 // A taskbar move changes the available work area without
                 // changing the physical capture coordinates.
                 if !reannotate::reflow::request(hwnd, None) {
@@ -1766,8 +1767,13 @@ unsafe extern "system" fn callback(hwnd: HWND, msg: u32, wp: usize, lp: isize) -
                 }
             }
             WM_DPICHANGED | WM_DISPLAYCHANGE => {
-                if msg == WM_DPICHANGED && (zoom::sizing(hwnd) || pin::motion::active(hwnd)) {
-                    // Explicit zoom and pin nudges already chose physical bounds.
+                if msg == WM_DISPLAYCHANGE {
+                    pin::group::cancel_move();
+                } else if zoom::sizing(hwnd)
+                    || pin::motion::active(hwnd)
+                    || pin::group::leading(hwnd)
+                {
+                    // Explicit zoom and linked moves already chose physical bounds.
                     return 0;
                 }
                 session::changed(hwnd);
@@ -1810,6 +1816,7 @@ unsafe extern "system" fn callback(hwnd: HWND, msg: u32, wp: usize, lp: isize) -
                     });
                 }
                 if position.flags & SWP_NOMOVE == 0 {
+                    pin::group::moved(hwnd, (position.x, position.y));
                     pin::move_badge(hwnd);
                 }
                 return DefWindowProcW(hwnd, msg, wp, lp);

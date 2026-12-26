@@ -3,6 +3,7 @@ use super::*;
 mod badge;
 pub(super) mod compare;
 mod frame;
+pub(super) mod group;
 pub(crate) mod locate;
 pub(super) mod motion;
 pub(super) mod recovery;
@@ -12,6 +13,7 @@ pub(super) use frame::{paint_frame, shape};
 #[derive(Default)]
 pub(super) struct Info {
     pub(super) id: u64,
+    group: Option<u64>,
     pub(super) long: Option<Box<long_view::View>>,
     pub(super) origin: Option<Box<compare::Origin>>,
     opacity: u8,
@@ -242,6 +244,7 @@ pub(super) fn menu(hwnd: HWND, id: u64, (x, y): Pt) {
         }
         item(3, "收录识字\tCtrl+Shift+O");
         item(4, "恢复原始大小\tCtrl+0");
+        let grouping = group::menu(hwnd, menu);
         let opacity_menu = CreatePopupMenu();
         if !opacity_menu.is_null() {
             for n in [100, 75, 50, 25] {
@@ -293,6 +296,11 @@ pub(super) fn menu(hwnd: HWND, id: u64, (x, y): Pt) {
         }
         if let Some(request) = pass_command(command) {
             return change(hwnd, request);
+        }
+        if let Some(grouping) = grouping
+            && grouping.accept(hwnd, command)
+        {
+            return;
         }
         match command {
             24 => compare::start(hwnd, id),

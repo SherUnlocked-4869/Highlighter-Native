@@ -40,12 +40,14 @@ fn shifted(area: Area, key: u16, shift: bool) -> Option<Area> {
 }
 
 pub(super) fn move_to(hwnd: HWND, id: u64, target: Area) -> bool {
-    if !MOVING.get().is_null() || interactive_id(hwnd) != Some(id) {
+    if interactive_id(hwnd) != Some(id) {
         return false;
     }
     // WM_WINDOWPOSCHANGING applies the same reachable work-area constraint
     // as dragging. WM_WINDOWPOSCHANGED publishes the actual physical origin.
-    MOVING.set(hwnd);
+    // A keyboard step can synchronously move followers before User32
+    // returns from positioning the leader. Keep the outer DPI guard.
+    let outer = MOVING.replace(hwnd);
     let ok = unsafe {
         SetWindowPos(
             hwnd,
@@ -57,7 +59,7 @@ pub(super) fn move_to(hwnd: HWND, id: u64, target: Area) -> bool {
             SWP_NOSIZE | SWP_NOZORDER | SWP_NOOWNERZORDER | SWP_NOACTIVATE,
         ) != 0
     };
-    MOVING.set(null_mut());
+    MOVING.set(outer);
     ok
 }
 
@@ -69,7 +71,8 @@ pub(in crate::surface) fn nudge(hwnd: HWND, key: u16) -> bool {
         return false;
     };
     let shift = unsafe {
-        if !focused(hwnd)
+        if !MOVING.get().is_null()
+            || !focused(hwnd)
             || !GetCapture().is_null()
             || [VK_CONTROL, VK_MENU, VK_LWIN, VK_RWIN]
                 .into_iter()
@@ -86,6 +89,7 @@ pub(in crate::surface) fn nudge(hwnd: HWND, key: u16) -> bool {
         return false;
     };
     session::changed(hwnd);
+    let _link = group::link(hwnd);
     move_to(hwnd, id, target);
     true
 }

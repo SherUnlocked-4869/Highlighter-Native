@@ -113,6 +113,7 @@ pub(super) fn drag(hwnd: HWND, (x, y): Pt) {
         let (Ok(sx), Ok(sy)) = (i16::try_from(point.x), i16::try_from(point.y)) else {
             return;
         };
+        let _link = pin::group::link(hwnd);
         if !pin::begin(hwnd, (x, y), pin::Gesture::Move) {
             return;
         }
@@ -215,7 +216,7 @@ fn lock_pixels(a: Area, pinned: bool, pos: &mut WINDOWPOS) -> Area {
 
 // Retain a draggable patch in a real work area, not merely somewhere inside
 // the virtual desktop's bounding rectangle. Small pins can still straddle a seam.
-fn reachable(a: Area, work: RECT) -> Option<Area> {
+pub(super) fn reachable(a: Area, work: RECT) -> Option<Area> {
     let axis = |start: i32, length: i32, near: i32, far: i32| {
         if near >= far || length <= 0 {
             return None;
@@ -230,7 +231,7 @@ fn reachable(a: Area, work: RECT) -> Option<Area> {
     })
 }
 
-fn pin_target(a: Area) -> Option<Area> {
+pub(super) fn pin_target(a: Area) -> Option<Area> {
     // The DPI suggestion can be much larger than the current view.
     // Choose a monitor using the actual physical extent after lock_pixels.
     let r = RECT {
@@ -262,6 +263,7 @@ pub(super) fn constrain(hwnd: HWND, a: Area, pinned: bool, pos: &mut WINDOWPOS) 
         // including selections over the taskbar, and only bound actual moves.
         if proposed != a {
             if let Some(target) = pin_target(proposed) {
+                let target = pin::group::constrain(hwnd, target);
                 pos.x = target.x;
                 pos.y = target.y;
             } else {

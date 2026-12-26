@@ -815,6 +815,7 @@ pub(super) fn detach(hwnd: HWND) {
             target.reveal();
         }
     } else if c.pinned {
+        pin::group::retire(&c.editor.pin);
         let editing = CANVASES.with_borrow(|all| {
             all.iter().find_map(|(&h, other)| {
                 let target = other.editor.reedit.as_ref()?.target?;
@@ -1002,6 +1003,7 @@ pub(super) fn confirm(
             failure("无法调整贴图位置，原图已保留");
             return true;
         }
+        pin::group::retire(&previous.editor.pin);
         live::remove(target.hwnd);
         ocr::detach(target.hwnd);
         update(hwnd, |c| c.editor.reedit = None);
