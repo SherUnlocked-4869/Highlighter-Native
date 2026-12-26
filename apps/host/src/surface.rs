@@ -13,6 +13,7 @@ mod live;
 pub(super) mod long;
 mod long_view;
 mod mask;
+mod monitor_choice;
 pub(super) mod modes;
 mod ocr;
 mod output_style;
@@ -149,6 +150,14 @@ impl Canvas {
         } else {
             crate::home::hide_for_capture()?
         };
+        Self::frozen(area, quiet, hidden)
+    }
+
+    fn frozen(
+        area: Area,
+        quiet: bool,
+        hidden: Option<crate::home::HiddenHome>,
+    ) -> Result<Self, &'static str> {
         if !quiet && !placement::full_display(area) {
             return Err("显示器配置已变化，请重新截图");
         }
@@ -315,6 +324,10 @@ impl Canvas {
     }
 
     fn draw_guide(&self, dc: HDC, a: Area) {
+        let screens = monitor_choice::visible(self);
+        if screens.is_some_and(|choice| choice.paint(dc, self.screen, self.editor.strip_dpi)) {
+            return;
+        }
         let label = if self.editing {
             let adjust = if self.editor.tool == Tool::Select && self.editor.marked() {
                 pick("拖动标注或手柄调整    Delete 删除", "Drag marks or handles    Delete to remove", "拖曳標註或控點調整    Delete 刪除")
@@ -357,7 +370,16 @@ impl Canvas {
                     "Click to select    Wheel to change region",
                     "按一下選取    滾輪切換區域",
                 );
-                wide(&format!("{snap}    {action}"))
+                if let Some(choice) = screens {
+                    let keys = pick(
+                        "Tab 切屏    Esc 退出",
+                        "Tab Switch display    Esc Exit",
+                        "Tab 切換螢幕    Esc 退出",
+                    );
+                    wide(&format!("{}    {keys}    {snap}    {action}", choice.label()))
+                } else {
+                    wide(&format!("{snap}    {action}"))
+                }
             } else {
                 wide(action)
             }
@@ -1065,7 +1087,7 @@ unsafe extern "system" fn callback(hwnd: HWND, msg: u32, wp: usize, lp: isize) -
     {
         return 0;
     }
-    if live::event(hwnd, msg, wp, lp, p) {
+    if monitor_choice::event(hwnd, msg, wp, lp) || live::event(hwnd, msg, wp, lp, p) {
         return 0;
     }
     if editor::palette::event(hwnd, msg, wp, p) || output_style::event(hwnd, msg, wp, p) {
@@ -2201,7 +2223,9 @@ fn show(owner: HWND, quiet: bool, mut c: Canvas) -> HWND {
             }
         }
         if opening_mask {
-            c.smart = Some(smart::Regions::new(hwnd, a, c.editor.strip_dpi));
+            let mut regions = smart::Regions::new(hwnd, a, c.editor.strip_dpi);
+            regions.monitors = monitor_choice::Choice::load(&c);
+            c.smart = Some(regions);
         }
         CANVASES.with_borrow_mut(|m| m.insert(hwnd, c));
         if !reannotate::shape(hwnd) {

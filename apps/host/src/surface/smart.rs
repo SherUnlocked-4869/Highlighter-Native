@@ -144,6 +144,7 @@ impl Worker {
 }
 
 pub(super) struct Regions {
+    pub(super) monitors: Option<monitor_choice::Choice>,
     screen: Area,
     windows: Vec<Target>,
     point: Option<Pt>,
@@ -169,6 +170,7 @@ impl Regions {
             (snap.windows.len() < 256) as _
         }
         let mut regions = Box::new(Self {
+            monitors: None,
             screen,
             windows: Vec::new(),
             point: None,
