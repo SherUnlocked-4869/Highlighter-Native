@@ -149,6 +149,41 @@ fn version(path: &Path, n: usize) -> PathBuf {
 }
 
 #[test]
+fn todo_reference_tracks_the_chosen_version_and_rejects_a_replaced_file() {
+    use crate::todo::{Board, ImportMode, Task, ingress};
+    let sample = Sample::new();
+    let original = sample.add(1);
+    let mut catalog = catalog::Catalog::default();
+    let row = catalog.list(directory(false).unwrap(), true).unwrap().remove(0);
+    let draft = ingress::capture(&row).unwrap();
+    assert!(draft.original.is_empty());
+    assert!(!draft.text.contains("HN1-"));
+    let reference = draft.reference.unwrap();
+    assert_eq!(reference.kind, "截图历史");
+    assert!(!reference.target.contains(['\\', '/', ':']));
+    let mut board = Board::default();
+    let ids = board.import("自定义标题", ImportMode::One, Task {
+        source: draft.source, reference: Some(reference.clone()), ..Default::default()
+    }).unwrap();
+    fs::write(version(&original, 2), &sample.1).unwrap();
+    let newer = catalog.list(directory(false).unwrap(), true).unwrap().remove(0);
+    assert_eq!(newer.version, 2);
+    let linked = newer.reference_preview(&reference.target).unwrap();
+    assert_eq!(linked.version, 1);
+    assert!(linked.same_file(&row));
+    assert_eq!(linked.preview_overview(64, || false).unwrap().2, [1,2,3,255]);
+    // Same filename, dimensions and bytes, but a distinct file identity.
+    fs::rename(&original, sample.0.join("detached.png")).unwrap();
+    fs::write(&original, &sample.1).unwrap();
+    let changed = catalog.list(directory(false).unwrap(), true).unwrap().remove(0);
+    assert!(changed.reference_preview(&reference.target).is_none());
+    assert!(ingress::capture(&row).is_err());
+    let task = board.get(ids[0]).unwrap();
+    assert_eq!(task.title, "自定义标题");
+    assert_eq!(task.reference.as_ref(), Some(&reference));
+}
+
+#[test]
 fn gallery_matches_full_scan_after_changes_and_pruning() {
     for n in [10, 500, 1000] {
         let sample = Sample::new();

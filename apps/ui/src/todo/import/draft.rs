@@ -260,4 +260,50 @@ mod tests {
         d.select_all(true);
         assert!(d.confirmed(One).is_err());
     }
+
+    #[test]
+    fn edited_rows_are_the_entire_chain_and_undo_is_atomic() {
+        use highlighter_host::todo::{Board, Task};
+        let mut d = Draft::new("第一步\n移除这行\n修证\n回归\n验证".into());
+        d.edit(1, Check).unwrap();
+        d.sync("第一步\n移除这行\n修正\n回归\n验证");
+        d.edit(4, JoinPrevious).unwrap();
+        let accepted = d.confirmed(Chain).unwrap();
+        let mut board = Board::default();
+        let snapshot = board.clone();
+        let ids = board
+            .import(
+                &accepted,
+                Chain,
+                Task {
+                    source: "截图识字".into(),
+                    ..Task::default()
+                },
+            )
+            .unwrap();
+        assert_eq!(d.count(Chain), ids.len());
+        assert_eq!(
+            board
+                .tasks
+                .iter()
+                .map(|t| t.title.as_str())
+                .collect::<Vec<_>>(),
+            ["第一步", "修正", "回归 验证"]
+        );
+        assert!(
+            board
+                .tasks
+                .iter()
+                .all(|t| t.notes.is_empty() && t.original.is_empty() && t.reference.is_none())
+        );
+        assert!(board.ready(ids[0], 100));
+        assert!(!board.ready(ids[1], 100));
+        board.complete(ids[0], 100).unwrap();
+        assert!(board.ready(ids[1], 100));
+        assert!(!board.ready(ids[2], 100));
+        board.undo_from(&snapshot);
+        assert!(board.tasks.is_empty());
+        let others = board.import(&accepted, Split, Task::default()).unwrap();
+        assert!(others.iter().all(|id| board.ready(*id, 100)));
+    }
 }
