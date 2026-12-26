@@ -8,6 +8,7 @@ pub(super) enum Change {
     Create(Task),
     Import(String, ImportMode, Task),
     Edit(Task),
+    Stars(std::collections::HashMap<u64, bool>),
     Duplicate(u64),
     Complete(u64),
     Repeat(u64, Option<Repeat>),
@@ -59,6 +60,16 @@ impl Change {
             Self::Import(text, mode, task) => {
                 r.created = board.import(text, *mode, task.clone())?;
                 format!("已创建 {} 项待办", r.created.len())
+            }
+            Self::Stars(values) => {
+                for (&id, &star) in values {
+                    let task = board
+                        .get_mut(id)
+                        .filter(|t| t.trash.is_none())
+                        .ok_or("任务已发生变化，请刷新后重试")?;
+                    task.star = star;
+                }
+                String::new()
             }
             Self::Edit(task) => {
                 board.replace(task.clone())?;

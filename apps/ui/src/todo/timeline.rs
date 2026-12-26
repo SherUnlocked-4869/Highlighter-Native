@@ -180,6 +180,20 @@ pub(super) fn click<F: Fn(&mut Page, &mut Window, &mut Context<Page>) + 'static>
 }
 
 impl Page {
+    pub(super) fn refresh_stars(&mut self, cx: &mut Context<Self>) {
+        if self.sort == Sort::Star || self.filter.star || self.smart.is_some() || self.at != now() {
+            self.refresh(true, cx);
+            return;
+        }
+        // Stars alone cannot change readiness, row geometry, or the current
+        // order here. Keep measured heights and the exact viewport intact.
+        self.rows.snapshot = Arc::downgrade(&self.board);
+        if !self.board.smart_lists.is_empty() {
+            self.rows.smart = self.board.smart_index(self.at, &self.rows.status);
+        }
+        cx.notify();
+    }
+
     pub(super) fn refresh(&mut self, keep_position: bool, cx: &mut Context<Self>) {
         self.at = now();
         let board = &self.board;
@@ -479,12 +493,13 @@ impl Page {
             )
             .child(body)
             .when(!mini && t.trash.is_none(), |d| {
-                d.child(
-                    star_button(("task-star", i), t.star)
-                        .on_click(click(owner, move |this, w, cx| {
-                            this.edit(id, |t| t.star = !t.star, w, cx)
-                        })),
-                )
+                d.child(star_button(("task-star", i), self.starred(t)).on_click({
+                    let owner = owner.clone();
+                    move |_, w, cx| {
+                        cx.stop_propagation();
+                        let _ = owner.update(cx, |this, cx| this.toggle_star(id, w, cx));
+                    }
+                }))
             });
         div().w_full().child(content).when(!selected, |d| {
             d.child(

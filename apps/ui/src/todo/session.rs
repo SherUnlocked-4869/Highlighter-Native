@@ -360,6 +360,40 @@ impl Page {
         }
     }
 
+    pub(super) fn blocking_save(&self) -> bool {
+        self.saving && self.pending_stars.is_empty()
+    }
+
+    pub(super) fn starred(&self, task: &Task) -> bool {
+        self.pending_stars
+            .get(&task.id)
+            .copied()
+            .unwrap_or(task.star)
+    }
+
+    // Keep the latest click for each task while a write is in flight. Do not
+    // mutate the acknowledged snapshot or replay an edit over a conflict.
+    pub(super) fn toggle_star(&mut self, id: u64, w: &mut Window, cx: &mut Context<Self>) {
+        if self.blocking_save() || self.modal() || !self.loaded {
+            return;
+        }
+        let Some(task) = self
+            .rows
+            .task(&self.board, id)
+            .filter(|t| t.trash.is_none())
+        else {
+            return;
+        };
+        self.pending_stars.insert(id, !self.starred(task));
+        if self.saving {
+            cx.notify();
+        } else {
+            self.toast = None;
+            self.message = None;
+            self.save(Change::Stars(self.pending_stars.clone()), Then::Stay, w, cx);
+        }
+    }
+
     pub(super) fn save(
         &mut self,
         change: Change,
@@ -382,6 +416,7 @@ impl Page {
         let base = self.board.clone();
         let undoable = !matches!(change, Change::Undo(_) | Change::Erase(_));
         let reordering = matches!(change, Change::Reorder(..));
+        let starring = matches!(change, Change::Stars(_));
         let removing = matches!(
             change,
             Change::Trash(..)
@@ -409,9 +444,25 @@ impl Page {
                 this.saving = false;
                 match result {
                     Err(e) => {
+                        this.pending_stars.clear();
                         this.fail(e, cx);
                         // A conflicting revision cannot be blindly replayed over a newer task.
                         this.reload_pending = true;
+                    }
+                    Ok((board, _, previous)) if starring => {
+                        this.undo = Some(previous);
+                        this.board = board;
+                        this.refresh_stars(cx);
+                        this.pending_stars.retain(|&id, wanted| {
+                            this.rows
+                                .task(&this.board, id)
+                                .is_some_and(|t| t.star != *wanted)
+                        });
+                        if !this.pending_stars.is_empty() {
+                            this.save(Change::Stars(this.pending_stars.clone()), Then::Stay, w, cx);
+                            return;
+                        }
+                        this.show_request(w, cx);
                     }
                     Ok((board, r, previous)) => {
                         let from_review = this.editor.is_some();

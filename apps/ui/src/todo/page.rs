@@ -255,6 +255,7 @@ impl Page {
             .when(self.undo.is_some(), |d| {
                 d.child(
                     small("todo-undo", "撤销上次操作", "\u{e7a7}")
+                        .size(px(27.))
                         .on_click(cx.listener(|this, _, w, cx| this.undo(w, cx))),
                 )
             })
@@ -511,7 +512,7 @@ impl Render for Page {
         if self.discard.is_some() {
             root = root.child(self.discard_box(cx));
         }
-        if self.saving {
+        if self.blocking_save() {
             root = root.child(
                 veil()
                     .bg(gpui::rgba(0x11223308))

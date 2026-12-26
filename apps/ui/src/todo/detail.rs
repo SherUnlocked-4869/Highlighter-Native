@@ -500,11 +500,11 @@ impl Page {
                             }),
                     )
                     .when(editable, |d| {
-                        d.child(timeline::star_button("task-star-detail", t.star).on_click(
-                            cx.listener(move |this, _, w, cx| {
-                                this.edit(id, |t| t.star = !t.star, w, cx)
-                            }),
-                        ))
+                        d.child(
+                            timeline::star_button("task-star-detail", self.starred(t)).on_click(
+                                cx.listener(move |this, _, w, cx| this.toggle_star(id, w, cx)),
+                            ),
+                        )
                     }),
             )
             .child(creation_stamp(t.created).pl(px(5.)))
