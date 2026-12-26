@@ -107,10 +107,12 @@ pub(super) fn card() -> Div {
 }
 
 fn tap_base(id: impl Into<gpui::ElementId>, label: impl Into<String>) -> Button {
+    let label = label.into();
     row()
         .id(id)
+        .debug_selector(|| label.clone())
         .role(Role::Button)
-        .aria_label(label.into())
+        .aria_label(label)
         .tab_index(0)
         .h(px(if compact() { 28. } else { 32. }))
         .gap(px(6.))

@@ -6,6 +6,10 @@ edition.workspace = true
 publish.workspace = true
 license-file.workspace = true
 
+[lints.rust]
+# Enabled only by tools/test-todo-ui.ps1 in its own GPUI test workspace.
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(todo_view_tests)'] }
+
 [features]
 frame-probe = ["gpui/profiler"]
 input-probe = ["windows-sys/Win32_UI_Controls", "dep:windows-future", "highlighter-host/session-probe"]

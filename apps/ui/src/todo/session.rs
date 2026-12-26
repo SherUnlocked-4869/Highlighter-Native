@@ -84,6 +84,9 @@ impl Page {
     }
 
     pub(super) fn schedule(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        if TEST_PLATFORM {
+            return;
+        }
         let at = now();
         let wait = next_change(&self.board, at) - at;
         let sec = std::time::SystemTime::now()
@@ -116,7 +119,7 @@ impl Page {
         self.reload_pending = false;
         let requested = Arc::clone(&self.board);
         cx.spawn_in(w, async move |owner, cx| {
-            let result = cx.background_spawn(async { model::load() }).await;
+            let result = cx.background_spawn(async { repository::load() }).await;
             let _ = owner.update_in(cx, |this, w, cx| {
                 this.loading = false;
                 if this.saving {
@@ -391,7 +394,7 @@ impl Page {
             let result = cx
                 .background_spawn(async move {
                     let (mut changed, receipt) = change.apply(&base, now())?;
-                    let previous = model::save_from(&base, &mut changed)?;
+                    let previous = repository::save_from(&base, &mut changed)?;
                     Ok::<_, String>((Arc::new(changed), receipt, Arc::new(previous)))
                 })
                 .await;

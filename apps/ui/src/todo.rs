@@ -20,6 +20,8 @@ mod desktop;
 mod detail;
 mod dialogs;
 mod editor;
+#[cfg(all(test, todo_view_tests))]
+mod fixture;
 pub(crate) mod import;
 mod menus;
 mod page;
@@ -35,6 +37,14 @@ use editor::Form;
 use import::{Import, ImportEvent};
 use model::Bulk;
 use timeline::Timeline;
+
+// GPUI's test platform is an optional test target only. A product build
+// always uses the encrypted store and the host's real window lifecycle.
+const TEST_PLATFORM: bool = cfg!(all(test, todo_view_tests));
+#[cfg(all(test, todo_view_tests))]
+use fixture as repository;
+#[cfg(not(all(test, todo_view_tests)))]
+use model as repository;
 
 type Input = Entity<input::TextInput>;
 
@@ -159,7 +169,11 @@ impl Page {
         w: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let hwnd = home::handle(w).map_or(0, |h| h as usize);
+        let hwnd = if TEST_PLATFORM {
+            0
+        } else {
+            home::handle(w).map_or(0, |h| h as usize)
+        };
         let focus = cx.focus_handle();
         let inline = field("快速添加任务", "快速添加任务", 1, w, cx);
         inline.update(cx, |f, _| f.preserve_pasted_lines(true));
@@ -223,21 +237,26 @@ impl Page {
             pinned: false,
             standalone_success: false,
         };
-        if surface != Surface::Main {
+        if TEST_PLATFORM {
+            w.focus(&page.focus, cx);
+        } else if surface != Surface::Main {
             page.install_tool(w, cx);
         }
         if matches!(surface, Surface::Quick(_)) {
             page.open_dialog(Dialog::Compose, w, cx);
         }
         page.mark(cx);
-        page.watch(w, cx);
         page.load(w, cx);
-        page.schedule(w, cx);
         if let Some(transfer) = incoming {
             // The editor is constructed after reading available list names.
             page.form.incoming = Some(transfer);
             page.mark(cx);
         }
+        if TEST_PLATFORM {
+            return page;
+        }
+        page.watch(w, cx);
+        page.schedule(w, cx);
         cx.observe_window_activation(w, |this, w, cx| {
             if w.is_window_active() {
                 if this.surface != Surface::Main {
