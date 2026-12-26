@@ -26,7 +26,7 @@ use windows_sys::Win32::{
     Storage::FileSystem::FileTimeToLocalFileTime,
     System::Time::FileTimeToSystemTime,
     UI::WindowsAndMessaging::{
-        GetForegroundWindow, HWND_TOP, IsIconic, RemovePropW, SW_HIDE, SW_RESTORE, SWP_NOACTIVATE,
+        GetForegroundWindow, HWND_TOP, RemovePropW, SW_HIDE, SWP_NOACTIVATE,
         SWP_NOMOVE, SWP_NOOWNERZORDER, SWP_NOSIZE, SWP_SHOWWINDOW, SetForegroundWindow,
         SetPropW, SetWindowPos, ShowWindow,
     },
@@ -141,8 +141,7 @@ pub(super) struct Search {
 // Keep it in the normal z-order so switching away still dismisses it.
 fn present(hwnd: HWND) {
     unsafe {
-        placement::fit_hidden(hwnd);
-        if IsIconic(hwnd) != 0 { ShowWindow(hwnd, SW_RESTORE); }
+        placement::fit_on_open(hwnd);
         SetWindowPos(hwnd, HWND_TOP, 0, 0, 0, 0,
             SWP_NOMOVE | SWP_NOSIZE | SWP_NOOWNERZORDER | SWP_SHOWWINDOW | SWP_NOACTIVATE);
         if GetForegroundWindow() != hwnd {

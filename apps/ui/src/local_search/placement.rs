@@ -1,5 +1,5 @@
 //! Both cold and warm opens use the display picked at invocation. Refit only
-//! while hidden, outside a GPUI entity borrow, so DPI messages can re-enter.
+//! when hidden or minimized, outside a GPUI borrow, so DPI messages can re-enter.
 use super::*;
 use std::cell::Cell;
 use windows_sys::Win32::{
@@ -71,12 +71,33 @@ fn layout(work: RECT, dpi: u32, size: (u16, u16)) -> Option<(i32, i32, i32, i32)
     ))
 }
 
-pub(super) fn fit_hidden(hwnd: HWND) {
+fn correction(work: RECT, actual: RECT, (x, y, w, h): (i32, i32, i32, i32)) -> Option<u32> {
+    if (actual.left, actual.top, actual.right, actual.bottom) == (x, y, x + w, y + h) {
+        return None;
+    }
+    // On a smaller, high-DPI display the old GPUI minimum track size can
+    // exceed the *whole* work area. Bypass that validation only on this one
+    // programmatic correction. A subsequent user resize still has its minimum.
+    let too_large = actual.right.saturating_sub(actual.left) > work.right.saturating_sub(work.left)
+        || actual.bottom.saturating_sub(actual.top) > work.bottom.saturating_sub(work.top);
+    Some(if too_large {
+        SWP_NOSENDCHANGING | SWP_NOCOPYBITS
+    } else {
+        0
+    })
+}
+
+pub(super) fn fit_on_open(hwnd: HWND) {
     unsafe {
-        if IsWindowVisible(hwnd) != 0 {
+        let minimized = IsIconic(hwnd) != 0;
+        if !minimized && IsWindowVisible(hwnd) != 0 {
             return;
         }
         let monitor = invocation();
+        // Restoring after the move would reinstate the old monitor's rect.
+        if minimized || IsZoomed(hwnd) != 0 {
+            ShowWindow(hwnd, SW_RESTORE);
+        }
         let mut info = MONITORINFO {
             cbSize: size_of::<MONITORINFO>() as u32,
             ..Default::default()
@@ -95,9 +116,9 @@ pub(super) fn fit_hidden(hwnd: HWND) {
         // rectangle on a different scale. Correct it at most once.
         let mut actual = RECT::default();
         if GetWindowRect(hwnd, &mut actual) != 0
-            && (actual.left, actual.top, actual.right, actual.bottom) != (x, y, x + w, y + h)
+            && let Some(extra) = correction(info.rcWork, actual, (x, y, w, h))
         {
-            SetWindowPos(hwnd, std::ptr::null_mut(), x, y, w, h, flags);
+            SetWindowPos(hwnd, std::ptr::null_mut(), x, y, w, h, flags | extra);
         }
     }
 }
@@ -123,6 +144,34 @@ mod tests {
         assert_eq!(layout(main, 144, DEFAULT), Some((330, 40, 1260, 930)));
         assert_eq!(layout(left, 96, DEFAULT), Some((-1220, -27, 840, 620)));
         assert_eq!(layout(left, 120, (960, 600)), Some((-1400, -70, 1200, 750)));
+    }
+
+    #[test]
+    fn oversized_minimum_is_relaxed_for_one_correction_only() {
+        let work = RECT {
+            left: -700,
+            top: 36,
+            right: -20,
+            bottom: 510,
+        };
+        let target = layout(work, 144, DEFAULT).unwrap();
+        let too_large = RECT {
+            right: 230,
+            bottom: 666,
+            ..work
+        };
+        assert_eq!(
+            correction(work, too_large, target),
+            Some(SWP_NOSENDCHANGING | SWP_NOCOPYBITS)
+        );
+        assert_eq!(correction(work, work, target), None);
+        let shifted = RECT {
+            left: 0,
+            top: 0,
+            right: 680,
+            bottom: 474,
+        };
+        assert_eq!(correction(work, shifted, target), Some(0));
     }
 
     #[test]
