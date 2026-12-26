@@ -1,0 +1,227 @@
+//! Explicit conversion only. No source record, excluded OCR lines or original
+//! text is sent back to the board. Cancel drops the whole transient editor.
+use super::*;
+use draft::{Draft, Edit};
+use gpui::{EventEmitter, ScrollStrategy, UniformListScrollHandle};
+use model::{ImportMode, List, Reference, runtime::Transfer};
+
+mod draft;
+mod view;
+
+/// The originating foreground panel is authenticated by the host. Nothing
+/// is written to the clipboard or passed as a process argument.
+pub(crate) fn present(w: &Window, transfer: Transfer) -> Result<(), &'static str> {
+    let panel = home::handle(w).ok_or("无法定位当前窗口")?;
+    runtime::panel_import(panel, transfer)
+}
+
+pub(crate) enum ImportEvent {
+    Cancel,
+    Submit {
+        text: String,
+        mode: ImportMode,
+        base: Task,
+    },
+}
+
+pub(crate) struct Import {
+    source: String,
+    reference: Option<Reference>,
+    attach: bool,
+    editor: Input,
+    date: Input,
+    draft: Draft,
+    mode: ImportMode,
+    lists: Vec<List>,
+    list: u64,
+    list_open: bool,
+    star: bool,
+    plan: bool,
+    standalone: bool,
+    busy: bool,
+    error: Option<String>,
+    rows_scroll: UniformListScrollHandle,
+    body_scroll: ScrollHandle,
+    version: u64,
+}
+
+impl EventEmitter<ImportEvent> for Import {}
+
+impl Import {
+    pub(crate) fn new(
+        transfer: Transfer,
+        mut lists: Vec<List>,
+        list: u64,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let raw = transfer.text.replace("\r\n", "\n").replace('\r', "\n");
+        let editor = input::field(
+            cx,
+            w,
+            "核对并编辑文字",
+            "填写待办，或粘贴多行文字…",
+            0,
+            raw.clone(),
+        );
+        editor.update(cx, |field, _| field.multiline(3));
+        let date = field("截止日期", "YYYY-MM-DD", 1, w, cx);
+        cx.observe(&editor, |this, editor, cx| {
+            let field = editor.read(cx);
+            if !field.composing() && this.draft.sync(field.query()) {
+                this.changed(cx);
+            }
+        })
+        .detach();
+        cx.observe(&date, |this, _, cx| {
+            if this.error.take().is_some() {
+                cx.notify();
+            }
+        })
+        .detach();
+        lists.insert(
+            0,
+            List {
+                id: 0,
+                name: platform_win::locale::tr("收件箱").into(),
+                color: 0,
+            },
+        );
+        let list = if lists.iter().any(|l| l.id == list) {
+            list
+        } else {
+            0
+        };
+        Self {
+            source: transfer.source,
+            attach: transfer.reference.is_some(),
+            reference: transfer.reference,
+            editor,
+            date,
+            draft: Draft::new(raw),
+            mode: ImportMode::One,
+            lists,
+            list,
+            list_open: false,
+            star: false,
+            plan: false,
+            standalone: false,
+            busy: false,
+            error: None,
+            rows_scroll: UniformListScrollHandle::new(),
+            body_scroll: ScrollHandle::new(),
+            version: 0,
+        }
+    }
+
+    pub(crate) fn standalone(mut self) -> Self {
+        self.standalone = true;
+        self
+    }
+
+    pub(crate) fn focus(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        w.focus(&self.editor.focus_handle(cx), cx);
+    }
+
+    pub(crate) fn failed(&mut self, message: String, cx: &mut Context<Self>) {
+        self.busy = false;
+        self.error = Some(platform_win::locale::tr_error(&message));
+        cx.notify();
+    }
+
+    fn changed(&mut self, cx: &mut Context<Self>) {
+        self.version = self.version.wrapping_add(1);
+        self.error = None;
+        cx.notify();
+    }
+
+    fn cancel(&mut self, cx: &mut Context<Self>) {
+        if !self.busy {
+            cx.emit(ImportEvent::Cancel);
+        }
+    }
+
+    fn editing(&self, cx: &App) -> bool {
+        [&self.editor, &self.date].iter().any(|input| {
+            let field = input.read(cx);
+            field.composing() || field.selecting()
+        })
+    }
+
+    fn submit(&mut self, cx: &mut Context<Self>) {
+        if self.busy || self.editing(cx) {
+            return;
+        }
+        if self.draft.sync(self.editor.read(cx).query()) {
+            self.changed(cx);
+            return;
+        }
+        let text = match self.draft.confirmed(self.mode) {
+            Ok(value) => value,
+            Err(message) => return self.failed(message, cx),
+        };
+        let due = match parse_time(self.date.read(cx).query(), true) {
+            Ok(value) => value,
+            Err(message) => return self.failed(message, cx),
+        };
+        let base = Task {
+            source: self.source.clone(),
+            reference: if self.attach {
+                self.reference.clone()
+            } else {
+                None
+            },
+            list: self.list,
+            due,
+            plan: self.plan.then(|| day(now())),
+            star: self.star,
+            ..Task::default()
+        };
+        self.busy = true;
+        cx.emit(ImportEvent::Submit {
+            text,
+            mode: self.mode,
+            base,
+        });
+        cx.notify();
+    }
+
+    fn edit(&mut self, row: usize, op: Option<Edit>, w: &mut Window, cx: &mut Context<Self>) {
+        if self.busy || self.editing(cx) || self.editor.read(cx).query() != self.draft.raw() {
+            return;
+        }
+        if let Some(op) = op {
+            match self.draft.edit(row, op) {
+                Ok(dest) => {
+                    if !matches!(op, Edit::Check) {
+                        input::sync_text(&self.editor, self.draft.raw(), w, cx);
+                        self.rows_scroll
+                            .scroll_to_item(dest, ScrollStrategy::Nearest);
+                    }
+                    self.changed(cx);
+                }
+                Err(message) => self.failed(message.into(), cx),
+            }
+        } else if let Some((_, _, range)) = self.draft.row(row) {
+            self.body_scroll.set_offset(gpui::point(px(0.), px(0.)));
+            self.editor
+                .update(cx, |field, cx| field.focus_range(range, w, cx));
+        }
+    }
+
+    fn key(&mut self, e: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
+        cx.stop_propagation();
+        if self.busy || self.editing(cx) || e.is_held {
+            return;
+        }
+        match e.keystroke.key.as_str() {
+            "escape" if self.list_open => {
+                self.list_open = false;
+                cx.notify();
+            }
+            "escape" => self.cancel(cx),
+            "enter" if e.keystroke.modifiers.control => self.submit(cx),
+            _ => (),
+        }
+    }
+}
