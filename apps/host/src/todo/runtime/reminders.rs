@@ -14,13 +14,12 @@ use std::{
 
 mod notice;
 mod plan;
-pub(crate) use notice::{TEMP_EVENT, TEMP_TIMER, remove, temporary};
+pub(crate) use notice::{TEMP_EVENT, TEMP_TIMER, expire, temporary};
 
 pub(crate) const CHECKED: u32 = WM_APP + 159;
 pub(crate) const TIMER: usize = 0x5444;
 pub(crate) const MENU: usize = 206;
 const COALESCE: Duration = Duration::from_millis(100);
-const RETRY: [u64; 3] = [3, 30, 300];
 
 struct Job {
     result: mpsc::Receiver<Result<Plan, ()>>,
@@ -79,11 +78,23 @@ impl Owner {
         }
     }
 
-    fn retry(&mut self, hwnd: HWND) {
-        if let Some(&delay) = RETRY.get(self.failures) {
-            self.arm(hwnd, Duration::from_secs(delay));
-        }
+    fn backoff(&mut self) -> Duration {
+        // A large backup can keep the data-operation lock for much longer
+        // than the first retries. Never lose the pending receipt or stop
+        // scheduling future tasks for the rest of the tray's lifetime.
+        let delay = match self.failures {
+            0 => 3,
+            1 => 30,
+            2 => 300,
+            _ => 900,
+        };
         self.failures = self.failures.saturating_add(1);
+        Duration::from_secs(delay)
+    }
+
+    fn retry(&mut self, hwnd: HWND) {
+        let wait = self.backoff();
+        self.arm(hwnd, wait);
     }
 
     fn begin(&mut self, hwnd: HWND) {
@@ -289,6 +300,20 @@ pub(crate) fn open(hwnd: HWND, clicked: bool) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn long_data_locks_do_not_end_retry_or_discard_pending_receipts() {
+        let mut owner = Owner::default();
+        owner.delivered(vec![(7, 5)], Instant::now());
+        for delay in [3, 30, 300, 900, 900, 900] {
+            assert_eq!(owner.backoff(), Duration::from_secs(delay));
+            assert_eq!(owner.sent, [(7, 5)]);
+        }
+        owner.failures = usize::MAX;
+        assert_eq!(owner.backoff(), Duration::from_secs(900));
+        owner.delivered(vec![(8, 6)], Instant::now());
+        assert_eq!(owner.backoff(), Duration::from_secs(3));
+    }
 
     #[test]
     fn overlapping_notifications_remain_addressable_and_expire_as_a_group() {

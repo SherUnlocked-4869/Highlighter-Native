@@ -521,7 +521,7 @@ unsafe extern "system" fn callback(hwnd: HWND, msg: u32, wp: usize, lp: isize) -
             reminders::CHECKED => reminders::checked(hwnd),
             reminders::TEMP_EVENT => reminders::temporary(hwnd, wp, lp),
             WM_TIMER if wp == reminders::TIMER => reminders::tick(hwnd),
-            WM_TIMER if wp == reminders::TEMP_TIMER => reminders::remove(hwnd),
+            WM_TIMER if wp == reminders::TEMP_TIMER => reminders::expire(hwnd),
             image_pin::file::READY => image_pin::file::finish(hwnd, wp as u32),
             surface::modes::FAILURE => surface::modes::failed(wp),
             image_pin::REQUEST | image_pin::EDIT_REQUEST | image_pin::OCR_REQUEST => {

@@ -8,8 +8,32 @@ use windows_sys::Win32::UI::Shell::*;
 pub(crate) const TEMP_EVENT: u32 = WM_APP + 160;
 pub(crate) const TEMP_TIMER: usize = 0x5443;
 const TEMP_ID: u32 = 2;
+const LIFETIME: Duration = Duration::from_secs(60);
+
+#[derive(Clone, Copy)]
+struct Temporary {
+    deadline: Instant,
+    overlap: bool,
+}
+
+impl Temporary {
+    fn new(now: Instant, previous: Option<Self>) -> Self {
+        Self {
+            deadline: now + LIFETIME,
+            overlap: previous.is_some(),
+        }
+    }
+
+    fn remaining(self, now: Instant) -> u32 {
+        self.deadline
+            .saturating_duration_since(now)
+            .as_millis()
+            .min(LIFETIME.as_millis()) as u32
+    }
+}
+
 thread_local! {
-    static TEMP: Cell<bool> = const { Cell::new(false) };
+    static TEMP: Cell<Option<Temporary>> = const { Cell::new(None) };
 }
 
 fn put(buffer: &mut [u16], text: &str) {
@@ -48,22 +72,25 @@ pub(super) fn show(hwnd: HWND, text: &str) -> bool {
     data.uCallbackMessage = TEMP_EVENT;
     data.uFlags |= NIF_ICON | NIF_MESSAGE | NIF_TIP;
     put(&mut data.szTip, caption);
+    // Ensure the temporary icon can be reaped before asking the shell to
+    // deliver anything. A successful shell delivery must not be retried.
+    if unsafe { SetTimer(hwnd, TEMP_TIMER, LIFETIME.as_millis() as u32, None) } == 0 {
+        return false;
+    }
+    let previous = TEMP.get();
+    TEMP.set(Some(Temporary::new(Instant::now(), previous)));
     let sent = unsafe {
-        (TEMP.get() && Shell_NotifyIconW(NIM_MODIFY, &data) != 0)
+        (previous.is_some() && Shell_NotifyIconW(NIM_MODIFY, &data) != 0)
             || Shell_NotifyIconW(NIM_ADD, &data) != 0
     };
-    if sent {
-        TEMP.set(true);
-        if unsafe { SetTimer(hwnd, TEMP_TIMER, 60_000, None) } == 0 {
-            remove(hwnd);
-            return false;
-        }
+    if !sent {
+        remove(hwnd);
     }
     sent
 }
 
-pub(crate) fn remove(hwnd: HWND) {
-    if TEMP.replace(false) {
+pub(super) fn remove(hwnd: HWND) {
+    if TEMP.take().is_some() {
         unsafe {
             KillTimer(hwnd, TEMP_TIMER);
             Shell_NotifyIconW(
@@ -79,8 +106,18 @@ pub(crate) fn remove(hwnd: HWND) {
     }
 }
 
+pub(crate) fn expire(hwnd: HWND) {
+    let Some(icon) = TEMP.get() else { return };
+    // KillTimer cannot retract a queued WM_TIMER from an earlier delivery.
+    let left = icon.remaining(Instant::now());
+    if left == 0 || unsafe { SetTimer(hwnd, TEMP_TIMER, left, None) } == 0 {
+        remove(hwnd);
+    }
+}
+
 pub(crate) fn temporary(hwnd: HWND, wp: usize, lp: isize) {
-    if wp != TEMP_ID as usize || !TEMP.get() {
+    let Some(icon) = TEMP.get() else { return };
+    if wp != TEMP_ID as usize {
         return;
     }
     match lp as u32 {
@@ -88,7 +125,9 @@ pub(crate) fn temporary(hwnd: HWND, wp: usize, lp: isize) {
             remove(hwnd);
             super::open(hwnd, true);
         }
-        NIN_BALLOONHIDE | NIN_BALLOONTIMEOUT => remove(hwnd),
+        // The shell identifies the icon, not the balloon. A hide for the
+        // previous delivery must never retract a newer one.
+        NIN_BALLOONHIDE | NIN_BALLOONTIMEOUT if !icon.overlap => remove(hwnd),
         _ => {}
     }
 }
@@ -96,6 +135,18 @@ pub(crate) fn temporary(hwnd: HWND, wp: usize, lp: isize) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn replacing_a_temporary_icon_ignores_the_old_hide_and_timeout() {
+        let now = Instant::now();
+        let first = Temporary::new(now, None);
+        assert!(!first.overlap);
+        let later = Temporary::new(now + Duration::from_secs(54), Some(first));
+        assert!(later.overlap);
+        assert_eq!(later.remaining(first.deadline), 54_000);
+        assert_eq!(later.remaining(later.deadline), 0);
+        assert_eq!(later.remaining(later.deadline + LIFETIME), 0);
+    }
 
     #[test]
     fn shell_text_always_has_a_terminator_and_never_splits_surrogate_pairs() {
