@@ -27,8 +27,9 @@ impl Page {
                     }),
                 ),
         );
-        for (i, list) in self.board.lists.iter().enumerate() {
+        for list in &self.board.lists {
             let id = list.id;
+            let i = id as usize;
             let on = self.filter.list == Some(id);
             let go = weak.clone();
             let edit = weak.clone();
@@ -322,15 +323,27 @@ impl Page {
             .py(px(4.))
             .gap(px(3.))
             .child(
-                check_button("task-select-all", "全选", n > 0 && self.rows.ids.len() == n)
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        if this.rows.ids.len() == this.checked.len() {
-                            this.checked.clear();
-                        } else {
-                            this.checked.extend(this.rows.ids.iter().copied());
-                        }
-                        cx.notify();
-                    })),
+                check_button(
+                    "task-select-all",
+                    if self.rows.folded.is_empty() {
+                        "全选"
+                    } else {
+                        platform_win::locale::pick(
+                            "全选（含折叠）",
+                            "All incl. collapsed",
+                            "全選（含摺疊）",
+                        )
+                    },
+                    n > 0 && self.rows.ids.len() == n,
+                )
+                .on_click(cx.listener(|this, _, _, cx| {
+                    if this.rows.ids.len() == this.checked.len() {
+                        this.checked.clear();
+                    } else {
+                        this.checked.extend(this.rows.ids.iter().copied());
+                    }
+                    cx.notify();
+                })),
             )
             .child(muted(platform_win::tr_format!(
                 "已选 {n} 项",
@@ -407,7 +420,7 @@ impl Page {
 
     fn main_page(&self, w: &Window, cx: &mut Context<Self>) -> Div {
         let l = layout(w);
-        let selected = self.selected.and_then(|id| self.board.get(id));
+        let selected = self.selected.and_then(|id| self.rows.task(&self.board, id));
         let mut tasks = card().flex_1().h_full().px(px(9.));
         if self.multi {
             tasks = tasks.child(self.multi_bar(cx));
@@ -525,6 +538,7 @@ impl Page {
 impl Render for Page {
     fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let c = colors();
+        self.rows.prepare_links(&self.board, self.selected);
         let standalone = self.surface != Surface::Main;
         let mut root = column()
             .id("todo")

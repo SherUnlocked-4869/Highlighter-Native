@@ -71,7 +71,7 @@ impl Page {
                     .is_some_and(|p| p.trash.is_none())
             })
             .collect::<Vec<_>>();
-        let after = self.board.after(id);
+        let after = self.rows.following(&self.board, id);
         let done = prev
             .iter()
             .filter(|&&p| {
@@ -98,7 +98,7 @@ impl Page {
         if prev.is_empty() && after.is_empty() {
             return links.child(muted(tr("可直接开始，或为任务指定前置")).pl(px(3.)));
         }
-        for (pre, ids) in [(true, prev), (false, after)] {
+        for (pre, ids) in [(true, Arc::<[u64]>::from(prev)), (false, after)] {
             if ids.is_empty() {
                 continue;
             }
@@ -118,69 +118,96 @@ impl Page {
                 )
             };
             links = links.child(muted(label).mt(px(3.)));
-            let mut list = column()
+            let owner = cx.weak_entity();
+            let n = ids.len();
+            let key = if pre {
+                "todo-prerequisites"
+            } else {
+                "todo-following"
+            };
+            let list = div()
                 .ml(px(6.))
                 .pl(px(6.))
                 .border_l_1()
-                .border_color(rgb(c.divider));
-            for (index, other) in ids.into_iter().enumerate() {
-                let Some(target) = self.rows.task(&self.board, other) else {
-                    continue;
-                };
-                let finished = target.done.is_some();
-                let mark = if finished {
-                    "\u{e930}"
-                } else if self.rows.status(other).ready {
-                    "\u{ea3b}"
-                } else {
-                    "\u{e72e}"
-                };
-                let (task, dependency) = if pre { (id, other) } else { (other, id) };
-                list =
-                    list.child(
-                        row()
-                            .w_full()
-                            .child(
-                                tap(
-                                    (if pre { "todo-pre" } else { "todo-post" }, index),
-                                    target.title.clone(),
-                                )
-                                .flex_1()
-                                .px(px(4.))
-                                .gap(px(7.))
-                                .h(px(28.))
-                                .child(glyph(
-                                    mark,
-                                    12.,
-                                    rgb(if finished { c.success } else { c.secondary }),
-                                ))
-                                .child(text(target.title.clone()).when(finished, |d| {
-                                    d.line_through().text_color(rgb(c.secondary))
-                                }))
-                                .on_click(
-                                    cx.listener(move |this, _, w, cx| this.open_task(other, w, cx)),
-                                ),
-                            )
-                            .child(
-                                small(
-                                    (if pre { "remove-pre" } else { "remove-post" }, index),
-                                    "解除关系",
-                                    "\u{e711}",
-                                )
-                                .size(px(24.))
-                                .on_click(cx.listener(
-                                    move |this, _, w, cx| {
-                                        this.save(
-                                            Change::Relate(task, dependency, false),
-                                            Then::Stay,
-                                            w,
-                                            cx,
+                .border_color(rgb(c.divider))
+                .child(
+                    gpui::uniform_list((key, id as usize), n, move |range, _, cx| {
+                        let Some(page) = owner.upgrade() else {
+                            return Vec::new();
+                        };
+                        let page = page.read(cx);
+                        range
+                            .map(|index| {
+                                let other = ids[index];
+                                let Some(target) = page.rows.task(&page.board, other) else {
+                                    return div().h(px(28.));
+                                };
+                                let finished = target.done.is_some();
+                                let mark = if finished {
+                                    "\u{e930}"
+                                } else if page.rows.status(other).ready {
+                                    "\u{ea3b}"
+                                } else {
+                                    "\u{e72e}"
+                                };
+                                let (task, dependency) =
+                                    if pre { (id, other) } else { (other, id) };
+                                row()
+                                    .w_full()
+                                    .h(px(28.))
+                                    .child(
+                                        tap(
+                                            (
+                                                if pre { "todo-pre" } else { "todo-post" },
+                                                other as usize,
+                                            ),
+                                            target.title.clone(),
                                         )
-                                    },
-                                )),
-                            ),
-                    );
-            }
+                                        .flex_1()
+                                        .px(px(4.))
+                                        .gap(px(7.))
+                                        .h(px(28.))
+                                        .child(glyph(
+                                            mark,
+                                            12.,
+                                            rgb(if finished { c.success } else { c.secondary }),
+                                        ))
+                                        .child(text(target.title.clone()).when(finished, |d| {
+                                            d.line_through().text_color(rgb(c.secondary))
+                                        }))
+                                        .on_click(
+                                            timeline::click(&owner, move |this, w, cx| {
+                                                this.open_task(other, w, cx)
+                                            }),
+                                        ),
+                                    )
+                                    .child(
+                                        small(
+                                            (
+                                                if pre { "remove-pre" } else { "remove-post" },
+                                                other as usize,
+                                            ),
+                                            "解除关系",
+                                            "\u{e711}",
+                                        )
+                                        .size(px(24.))
+                                        .on_click(
+                                            timeline::click(&owner, move |this, w, cx| {
+                                                this.save(
+                                                    Change::Relate(task, dependency, false),
+                                                    Then::Stay,
+                                                    w,
+                                                    cx,
+                                                );
+                                            }),
+                                        ),
+                                    )
+                            })
+                            .collect::<Vec<_>>()
+                    })
+                    .w_full()
+                    .h(px(n.min(7) as f32 * 28.)),
+                );
             links = links.child(list);
         }
         links

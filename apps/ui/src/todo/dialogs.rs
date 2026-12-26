@@ -207,7 +207,7 @@ impl Page {
                                 let id = t.id;
                                 let active = selected.contains(&id);
                                 let owner = owner.clone();
-                                choice(("todo-precursor", i), t.title.clone(), active)
+                                choice(("todo-precursor", id as usize), t.title.clone(), active)
                                     .h(px(33.))
                                     .when(t.done.is_some(), |d| {
                                         d.child(muted(tr("已完成")).text_color(rgb(c.success)))
@@ -335,7 +335,8 @@ impl Page {
     }
 
     fn task_preview(&self, ids: Vec<u64>) -> Div {
-        let n = ids.len();
+        let positions = self.rows.positions(ids);
+        let n = positions.len();
         let board = self.board.clone();
         column()
             .gap(px(6.))
@@ -348,15 +349,7 @@ impl Page {
                 d.child(
                     gpui::uniform_list("todo-targets", n, move |range, _, _| {
                         range
-                            .map(|i| {
-                                text(
-                                    board
-                                        .get(ids[i])
-                                        .map(|t| t.title.clone())
-                                        .unwrap_or_default(),
-                                )
-                                .h(px(25.))
-                            })
+                            .map(|i| text(board.tasks[positions[i]].title.clone()).h(px(25.)))
                             .collect::<Vec<_>>()
                     })
                     .w_full()

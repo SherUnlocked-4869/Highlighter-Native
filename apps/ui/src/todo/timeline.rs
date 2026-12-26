@@ -20,6 +20,7 @@ pub(super) struct Timeline {
     lines: Vec<Line>,
     index: HashMap<u64, usize>,
     status: HashMap<u64, model::TaskStatus>,
+    following: Option<(u64, Arc<[u64]>)>,
     snapshot: std::sync::Weak<Board>,
     minute: i64,
     state: ListState,
@@ -46,6 +47,7 @@ impl Timeline {
             return;
         }
         self.snapshot = Arc::downgrade(board);
+        self.following = None;
         self.minute = at;
         self.status = board.statuses(at);
         self.counts = board.counts(at);
@@ -69,6 +71,27 @@ impl Timeline {
             .and_then(|&i| board.tasks.get(i))
             .filter(|t| t.id == id)
     }
+
+    pub fn positions(&self, ids: Vec<u64>) -> Vec<usize> {
+        ids.into_iter()
+            .filter_map(|id| self.index.get(&id).copied())
+            .collect()
+    }
+
+    /// Cache just the current inspector's reverse links. Do not build another
+    /// copy of the entire dependency graph for every open window.
+    pub fn prepare_links(&mut self, board: &Board, selected: Option<u64>) {
+        if self.following.as_ref().map(|p| p.0) != selected {
+            self.following = selected.map(|id| (id, board.after(id).into()));
+        }
+    }
+
+    pub fn following(&self, board: &Board, id: u64) -> Arc<[u64]> {
+        match &self.following {
+            Some((task, ids)) if *task == id => ids.clone(),
+            _ => board.after(id).into(),
+        }
+    }
     pub fn new() -> Self {
         Self {
             ids: vec![],
@@ -79,6 +102,7 @@ impl Timeline {
             lines: vec![],
             index: HashMap::new(),
             status: HashMap::new(),
+            following: None,
             snapshot: Default::default(),
             minute: 0,
             state: ListState::new(0, ListAlignment::Top, px(110.)),
@@ -137,7 +161,7 @@ impl Render for Drag {
     }
 }
 
-fn click<F: Fn(&mut Page, &mut Window, &mut Context<Page>) + 'static>(
+pub(super) fn click<F: Fn(&mut Page, &mut Window, &mut Context<Page>) + 'static>(
     owner: &WeakEntity<Page>,
     act: F,
 ) -> impl Fn(&ClickEvent, &mut Window, &mut App) + use<F> {

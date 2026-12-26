@@ -31,14 +31,6 @@ pub(super) enum Change {
     Undo(Arc<Board>),
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum Bulk {
-    Move(u64),
-    Due(Option<i64>),
-    Finish,
-    Plan,
-}
-
 #[derive(Debug, Default)]
 pub(super) struct Receipt {
     pub message: String,
@@ -50,47 +42,6 @@ pub(super) fn item(board: &Board, id: u64) -> Result<&Task, String> {
     board
         .get(id)
         .ok_or_else(|| "任务已发生变化，请刷新后重试".into())
-}
-
-fn batch(board: &mut Board, ids: &[u64], action: Bulk, at: i64) -> Result<String, String> {
-    if ids.is_empty() {
-        return Err("请先选择任务".into());
-    }
-    // Validate against the preview. Selecting a blocked task together with
-    // its prerequisites must not silently bypass the waiting rule.
-    for &id in ids {
-        let task = item(board, id)?;
-        if !task.active() {
-            return Err("只能整理未完成的任务".into());
-        }
-        if action == Bulk::Finish && !board.ready(id, at) {
-            return Err(format!("「{}」仍在等待，未完成任何任务", task.title));
-        }
-    }
-    for &id in ids {
-        match action {
-            Bulk::Finish => {
-                board.complete(id, at)?;
-            }
-            _ => {
-                let mut task = item(board, id)?.clone();
-                match action {
-                    Bulk::Due(due) => task.due = due,
-                    Bulk::Move(list) => task.list = list,
-                    Bulk::Plan => task.plan = Some(day(at)),
-                    Bulk::Finish => unreachable!(),
-                }
-                board.replace(task)?;
-            }
-        }
-    }
-    let verb = match action {
-        Bulk::Due(_) => "改期",
-        Bulk::Move(_) => "移动",
-        Bulk::Plan => "加入今天",
-        Bulk::Finish => "完成",
-    };
-    Ok(format!("已{verb} {} 项", ids.len()))
 }
 
 impl Change {
@@ -220,7 +171,7 @@ impl Change {
                 }
                 .into()
             }
-            Self::Batch(ids, action) => batch(&mut board, ids, *action, at)?,
+            Self::Batch(ids, action) => board.batch(ids, *action, at)?,
             Self::Template(name, ids) => {
                 board.make_template(name, ids)?;
                 format!("已保存 {} 项流程", ids.len())
