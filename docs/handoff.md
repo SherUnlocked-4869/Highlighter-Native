@@ -4,6 +4,8 @@
 
 ## 新会话从这里接手
 
+**当前源码已加入待办清单。** 用户已确认[交互原型与功能清单](todo-feature-list.md)并授权开发。01–19 的入口、离线验证和待确认项见[待办验收记录](todo/validation.md)。工作区版本仍为 0.9.4，未给本轮改动制包、安装或做实机验收。下方 0.9.4.2 不含待办。以后试用须先核对实际构建号，不能用原型截图或旧包结果作为新页面的实机证据。
+
 <a id="latest-build"></a>
 **2026-12-26 19:31 · 0.9.4.2 已制包，用户自行安装。** [x64 安装包](../dist/history/0.9.4-20261226.1929.00002/Highlighter-Native-Setup-0.9.4-x64.exe) · [SHA-256](../dist/history/0.9.4-20261226.1929.00002/Highlighter-Native-Setup-0.9.4-x64.exe.sha256) · [构建清单](../dist/history/0.9.4-20261226.1929.00002/build.json)。构建号 **`20261226.1929.00002`**，源码 `7f8fabc0d0bc`，包含[五批 21 项改进](experience-20261226/development-plan.md#status)。17 项包内文件校验、独立解包和 28 个模拟退出场景通过。见[制包记录](progress.md#experience-setup-20261226)与[逐项验收](experience-20261226/validation.md)。安装包未签名，未安装或启动产品，实机效果待确认。
 
