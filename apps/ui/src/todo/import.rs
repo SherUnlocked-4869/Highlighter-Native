@@ -30,6 +30,8 @@ pub(crate) struct Import {
     attach: bool,
     editor: Input,
     date: Input,
+    close_focus: FocusHandle,
+    save_focus: FocusHandle,
     draft: Draft,
     mode: ImportMode,
     lists: Vec<List>,
@@ -79,7 +81,26 @@ impl Import {
             0,
             raw.clone(),
         );
-        editor.update(cx, |field, _| field.multiline(3));
+        let rows = |w: &Window| {
+            if w.viewport_size().height < px(280.) {
+                2
+            } else {
+                3
+            }
+        };
+        let mut row_count = rows(w);
+        editor.update(cx, |field, _| field.multiline(row_count));
+        cx.observe_window_bounds(w, move |this, w, cx| {
+            if row_count == rows(w) {
+                return;
+            }
+            row_count = rows(w);
+            this.editor.update(cx, |field, cx| {
+                field.set_rows(row_count);
+                cx.notify();
+            });
+        })
+        .detach();
         let date = field("截止日期", "YYYY-MM-DD", 1, w, cx);
         cx.observe(&editor, |this, editor, cx| {
             let field = editor.read(cx);
@@ -101,6 +122,8 @@ impl Import {
             reference: transfer.reference,
             editor,
             date,
+            close_focus: cx.focus_handle().tab_index(0).tab_stop(true),
+            save_focus: cx.focus_handle().tab_index(0).tab_stop(true),
             draft: Draft::new(raw),
             mode: ImportMode::One,
             lists,
@@ -243,18 +266,39 @@ impl Import {
         }
     }
 
-    fn key(&mut self, e: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
+    fn key(&mut self, e: &KeyDownEvent, w: &mut Window, cx: &mut Context<Self>) {
         cx.stop_propagation();
         if self.busy || self.editing(cx) || e.is_held {
             return;
         }
+        let mods = e.keystroke.modifiers;
         match e.keystroke.key.as_str() {
+            // The surrounding page also handles Tab. Own traversal here so
+            // it never lands on a control hidden behind the review.
+            "tab" if !mods.control && !mods.alt && !mods.platform => {
+                if mods.shift && self.close_focus.is_focused(w) {
+                    w.focus(&self.save_focus, cx);
+                } else if !mods.shift && self.save_focus.is_focused(w) {
+                    w.focus(&self.close_focus, cx);
+                } else if mods.shift {
+                    w.focus_prev(cx);
+                } else {
+                    w.focus_next(cx);
+                }
+                if self.editor.focus_handle(cx).is_focused(w) {
+                    self.body_scroll.set_offset(gpui::point(px(0.), px(0.)));
+                    cx.notify();
+                } else if self.date.focus_handle(cx).is_focused(w) {
+                    self.body_scroll.scroll_to_bottom();
+                    cx.notify();
+                }
+            }
             "escape" if self.list_open => {
                 self.list_open = false;
                 cx.notify();
             }
             "escape" => self.cancel(cx),
-            "enter" if e.keystroke.modifiers.control => self.submit(cx),
+            "enter" if mods.control && !mods.alt && !mods.platform => self.submit(cx),
             _ => (),
         }
     }

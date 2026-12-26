@@ -1,13 +1,49 @@
 use super::*;
-use platform_win::locale::tr;
+use gpui::Pixels;
+use platform_win::locale::{pick, tr};
+
+#[derive(Clone, Copy)]
+struct Fit {
+    narrow: bool,
+    short: bool,
+}
+
+impl Fit {
+    fn new(width: f32, height: f32) -> Self {
+        Self {
+            narrow: width < 430.,
+            short: height < 360.,
+        }
+    }
+
+    fn padding(self) -> Pixels {
+        px(if self.narrow { 10. } else { 16. })
+    }
+
+    fn head_height(self) -> Pixels {
+        px(if self.short { 38. } else { 46. })
+    }
+
+    fn footer_padding(self) -> Pixels {
+        px(if self.short { 5. } else { 10. })
+    }
+}
 
 impl Import {
-    fn mode_tabs(&self, cx: &mut Context<Self>) -> Div {
+    fn mode_tabs(&self, fit: Fit, cx: &mut Context<Self>) -> Div {
         let c = colors();
         let choices = [
-            (ImportMode::One, "存为一条"),
-            (ImportMode::Split, "逐行拆分"),
-            (ImportMode::Chain, "按顺序做"),
+            (
+                ImportMode::One,
+                "存为一条",
+                pick("一条", "One task", "一項"),
+            ),
+            (
+                ImportMode::Split,
+                "逐行拆分",
+                pick("逐行", "Per line", "逐行"),
+            ),
+            (ImportMode::Chain, "按顺序做", pick("顺序", "Chain", "依序")),
         ];
         let hint = match self.mode {
             ImportMode::One => "首行作为标题，余下内容放进备注。",
@@ -21,35 +57,39 @@ impl Import {
                     .p(px(3.))
                     .rounded(edge(8.))
                     .bg(rgb(c.canvas))
-                    .children(
-                        choices
-                            .into_iter()
-                            .enumerate()
-                            .map(|(index, (mode, name))| {
-                                let current = self.mode == mode;
-                                tap(("conversion-mode", index), tr(name))
-                                    .flex_1()
-                                    .justify_center()
-                                    .aria_toggled(if current {
-                                        Toggled::True
-                                    } else {
-                                        Toggled::False
-                                    })
-                                    .when(current, |d| {
-                                        d.bg(rgb(c.selected)).text_color(rgb(c.selected_ink))
-                                    })
-                                    .child(text(tr(name)))
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        this.mode = mode;
-                                        this.changed(cx);
-                                    }))
-                            }),
-                    ),
+                    .children(choices.into_iter().enumerate().map(
+                        |(index, (mode, name, short))| {
+                            let current = self.mode == mode;
+                            tap(("conversion-mode", index), tr(name))
+                                .flex_1()
+                                .justify_center()
+                                .when(fit.narrow, |d| d.px(px(3.)))
+                                .aria_toggled(if current {
+                                    Toggled::True
+                                } else {
+                                    Toggled::False
+                                })
+                                .when(current, |d| {
+                                    d.bg(rgb(c.selected)).text_color(rgb(c.selected_ink))
+                                })
+                                .child(text(if fit.narrow { short } else { tr(name) }))
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.mode = mode;
+                                    this.changed(cx);
+                                }))
+                        },
+                    )),
             )
-            .child(muted(tr(hint)))
+            .child(
+                div()
+                    .text_color(rgb(c.secondary))
+                    .text_size(px(12.))
+                    .line_height(px(17.))
+                    .child(tr(hint)),
+            )
     }
 
-    fn preview_row(&self, index: usize, cx: &mut Context<Self>) -> Div {
+    fn preview_row(&self, index: usize, fit: Fit, cx: &mut Context<Self>) -> Div {
         let Some((label, keep, _)) = self.draft.row(index) else {
             return div();
         };
@@ -105,33 +145,39 @@ impl Import {
                 .px(px(3.))
                 .child(muted((index + 1).to_string()).flex_none())
                 .child(text(item).flex_1().text_color(rgb(ink)))
-                .child(glyph("\u{e70f}", 12., rgb(c.secondary)))
+                .when(!fit.narrow, |d| {
+                    d.child(glyph("\u{e70f}", 12., rgb(c.secondary)))
+                })
                 .on_click(action(None)),
             )
             .child(small(("up-line", index), "上移", "\u{e74a}").map(|btn| {
                 if index > 0 {
                     btn.on_click(action(Some(Edit::Up)))
                 } else {
-                    btn.invisible()
+                    btn.invisible().tab_stop(false)
                 }
             }))
             .child(small(("down-line", index), "下移", "\u{e74b}").map(|btn| {
                 if index + 1 < self.draft.len() {
                     btn.on_click(action(Some(Edit::Down)))
                 } else {
-                    btn.invisible()
+                    btn.invisible().tab_stop(false)
                 }
             }))
-            .child(button(("join-line", index), "并入上行", "").map(|btn| {
-                if index > 0 {
-                    btn.on_click(action(Some(Edit::JoinPrevious)))
-                } else {
-                    btn.invisible()
-                }
-            }))
+            .child(
+                button(("join-line", index), "并入上行", "")
+                    .when(fit.narrow, |d| d.w(px(62.)).px_0().text_size(px(12.)))
+                    .map(|btn| {
+                        if index > 0 {
+                            btn.on_click(action(Some(Edit::JoinPrevious)))
+                        } else {
+                            btn.invisible().tab_stop(false)
+                        }
+                    }),
+            )
     }
 
-    fn preview(&self, cx: &mut Context<Self>) -> Div {
+    fn preview(&self, fit: Fit, cx: &mut Context<Self>) -> Div {
         let count = self.draft.len();
         let keep = self.draft.selected();
         let all = keep == count;
@@ -142,7 +188,7 @@ impl Import {
             move |range, _, cx| {
                 weak.update(cx, |this, cx| {
                     range
-                        .map(|index| this.preview_row(index, cx))
+                        .map(|index| this.preview_row(index, fit, cx))
                         .collect::<Vec<_>>()
                 })
                 .unwrap_or_default()
@@ -155,11 +201,15 @@ impl Import {
             .child(
                 row()
                     .gap(px(5.))
-                    .child(bold(platform_win::tr_format!(
-                        "已选 {keep} / {count} 行",
-                        "{keep} of {count} lines selected",
-                        "已選 {keep} / {count} 行"
-                    )))
+                    .child(bold(if fit.narrow {
+                        format!("{keep} / {count}")
+                    } else {
+                        platform_win::tr_format!(
+                            "已选 {keep} / {count} 行",
+                            "{keep} of {count} lines selected",
+                            "已選 {keep} / {count} 行"
+                        )
+                    }))
                     .child(fill())
                     .child(
                         button("check-all-lines", if all { "全不选" } else { "全选" }, "")
@@ -172,10 +222,16 @@ impl Import {
                             })),
                     ),
             )
-            .child(card().h(px(count.min(4) as f32 * 34. + 2.)).child(list))
+            .child(
+                card()
+                    .h(px(
+                        count.min(if fit.short { 2 } else { 4 }) as f32 * 34. + 2.
+                    ))
+                    .child(list),
+            )
     }
 
-    fn destination(&self, cx: &mut Context<Self>) -> Div {
+    fn destination(&self, fit: Fit, cx: &mut Context<Self>) -> Div {
         let c = colors();
         let name = self
             .lists
@@ -183,14 +239,19 @@ impl Import {
             .find(|item| item.id == self.list)
             .map(|l| l.name.clone())
             .unwrap_or_default();
+        let fields = if fit.narrow {
+            column().gap(px(6.))
+        } else {
+            row().gap(px(12.))
+        };
         column()
             .gap(px(6.))
             .child(
-                row()
-                    .gap(px(12.))
+                fields
                     .child(
                         column()
                             .flex_1()
+                            .when(fit.narrow, |d| d.flex_none())
                             .gap(px(5.))
                             .child(muted(tr("所属清单")))
                             .child(
@@ -204,7 +265,7 @@ impl Import {
                                     })),
                             ),
                     )
-                    .child(tag("截止日期", &self.date)),
+                    .when(!fit.narrow, |d| d.child(tag("截止日期", &self.date))),
             )
             .when(self.list_open, |d| {
                 d.child(
@@ -224,23 +285,29 @@ impl Import {
                         })),
                 )
             })
+            .when(fit.narrow, |d| {
+                d.child(tag("截止日期", &self.date).flex_none())
+            })
             .child(
                 row()
                     .gap(px(6.))
+                    .flex_wrap()
                     .child(
-                        check_button("conversion-today", "加入今天", self.plan).on_click(
-                            cx.listener(|this, _, _, cx| {
+                        check_button("conversion-today", "加入今天", self.plan)
+                            .flex_none()
+                            .on_click(cx.listener(|this, _, _, cx| {
                                 this.plan ^= true;
                                 cx.notify();
-                            }),
-                        ),
+                            })),
                     )
-                    .child(check_button("conversion-star", "标星", self.star).on_click(
-                        cx.listener(|this, _, _, cx| {
-                            this.star ^= true;
-                            cx.notify();
-                        }),
-                    )),
+                    .child(
+                        check_button("conversion-star", "标星", self.star)
+                            .flex_none()
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.star ^= true;
+                                cx.notify();
+                            })),
+                    ),
             )
     }
 
@@ -278,21 +345,22 @@ impl Import {
             .child(muted(description).flex_1())
     }
 
-    fn body(&self, cx: &mut Context<Self>) -> Div {
+    fn body(&self, fit: Fit, cx: &mut Context<Self>) -> Div {
         let has_row_choices = self.draft.len() > 1 || self.draft.selected() != self.draft.len();
         column()
             .flex_none()
-            .gap(px(11.))
-            .py(px(12.))
-            .px(px(16.))
+            .gap(px(if fit.short { 7. } else { 11. }))
+            .py(px(if fit.short { 5. } else { 12. }))
+            .px(fit.padding())
             .child(
                 column()
                     .gap(px(5.))
                     .child(
                         row()
                             .gap(px(7.))
-                            .child(bold(tr("核对并编辑文字")))
-                            .child(fill())
+                            .when(!fit.narrow, |d| {
+                                d.child(bold(tr("核对并编辑文字"))).child(fill())
+                            })
                             .child(muted(tr("只保存勾选的内容"))),
                     )
                     .child(self.editor.clone())
@@ -300,14 +368,21 @@ impl Import {
                         d.child(self.reference_row(reference, cx))
                     }),
             )
-            .child(self.mode_tabs(cx))
-            .when(has_row_choices, |d| d.child(self.preview(cx)))
-            .child(self.destination(cx))
+            .child(self.mode_tabs(fit, cx))
+            .when(has_row_choices, |d| d.child(self.preview(fit, cx)))
+            .child(self.destination(fit, cx))
     }
 }
 
 impl Render for Import {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let viewport = w.viewport_size();
+        let width = if self.standalone {
+            viewport.width.into()
+        } else {
+            layout(w).width - 20.
+        };
+        let fit = Fit::new(width, viewport.height.into());
         let c = colors();
         let count = self.draft.count(self.mode);
         let label = if self.busy {
@@ -323,8 +398,8 @@ impl Render for Import {
         let head = row()
             .flex_none()
             .gap(px(8.))
-            .px(px(16.))
-            .h(px(46.))
+            .px(fit.padding())
+            .h(fit.head_height())
             .child(
                 title
                     .flex()
@@ -334,32 +409,41 @@ impl Render for Import {
                     .gap(px(8.))
                     .h_full()
                     .child(glyph("\u{e73a}", 18., rgb(c.link)))
-                    .child(bold(tr("转为待办")).text_size(px(16.)))
+                    .child(bold(tr("转为待办")).text_size(px(16.)).flex_none())
                     .child(muted(tr(&self.source))),
             )
             .child(
                 small("conversion-close", "关闭", "\u{e711}")
+                    .track_focus(&self.close_focus)
                     .on_click(cx.listener(|this, _, _, cx| this.cancel(cx))),
             );
         let foot = column()
             .id(("conversion-footer", self.list))
             .flex_none()
-            .gap(px(6.))
-            .px(px(16.))
-            .py(px(10.))
+            .gap(px(if fit.short { 3. } else { 6. }))
+            .px(fit.padding())
+            .py(fit.footer_padding())
             .when(self.reassigned && self.error.is_none(), |d| {
-                d.child(div().text_size(px(12.)).text_color(rgb(c.warning)).child(
-                    platform_win::locale::pick(
-                        "原清单已删除，已改为收件箱。请确认后创建。",
-                        "List removed. Confirm Inbox or choose another list.",
-                        "原清單已刪除，已改為收件匣。請確認後建立。",
-                    ),
-                ))
+                d.child(
+                    div()
+                        .text_size(px(12.))
+                        .line_height(px(16.))
+                        .text_color(rgb(c.warning))
+                        .child(pick(
+                            "原清单已删除，已改为收件箱。请确认后创建。",
+                            "List removed. Confirm Inbox or choose another list.",
+                            "原清單已刪除，已改為收件匣。請確認後建立。",
+                        )),
+                )
             })
             .when_some(self.error.as_ref(), |d, message| {
                 d.child(
                     div()
+                        .id("conversion-error")
                         .text_size(px(12.))
+                        .line_height(px(16.))
+                        .max_h(px(if fit.short { 32. } else { 80. }))
+                        .overflow_y_scroll()
                         .text_color(rgb(c.danger))
                         .child(message.clone()),
                 )
@@ -367,13 +451,18 @@ impl Render for Import {
             .child(
                 row()
                     .gap(px(7.))
-                    .child(muted("Ctrl + Enter").flex_1())
+                    .child(if fit.narrow {
+                        fill()
+                    } else {
+                        muted("Ctrl + Enter").flex_1()
+                    })
                     .child(
                         button("conversion-cancel", "取消", "")
                             .on_click(cx.listener(|this, _, _, cx| this.cancel(cx))),
                     )
                     .child(
                         primary("conversion-save", label, "")
+                            .track_focus(&self.save_focus)
                             .when(count == 0 || self.busy, |d| d.opacity(0.6))
                             .on_click(cx.listener(|this, _, _, cx| this.submit(cx))),
                     ),
@@ -400,7 +489,7 @@ impl Render for Import {
                     .flex_1()
                     .overflow_y_scroll()
                     .track_scroll(&self.body_scroll)
-                    .child(self.body(cx)),
+                    .child(self.body(fit, cx)),
             )
             .child(line())
             .child(foot)
