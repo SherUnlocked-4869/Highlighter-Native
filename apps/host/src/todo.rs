@@ -8,6 +8,8 @@ mod export;
 mod import;
 pub mod ingress;
 mod query;
+mod recognize;
+pub use recognize::recognize;
 mod repeat;
 pub mod runtime;
 mod store;
