@@ -5,6 +5,8 @@ use std::sync::mpsc::{self, Receiver};
 mod marks;
 mod overlay;
 mod paragraphs;
+mod proof;
+pub(super) use proof::open as proofread;
 mod reading;
 pub(super) mod review;
 mod scan;
@@ -88,6 +90,7 @@ pub(super) struct View {
     progress: Option<(usize, usize)>,
     translation_issue: Option<&'static str>,
     review: Option<review::Session>,
+    proof: Option<proof::Session>,
     visible: bool,
     plain: HWND,
     loading: bool,
@@ -103,6 +106,17 @@ impl View {
         self.result.is_some()
     }
 
+    pub(super) fn can_proofread(&self) -> bool {
+        self.ready()
+            && !self.loading
+            && !self.translating
+            && self.translated.is_none()
+            && self.review.is_none()
+            && self.proof.is_none()
+            && !self.marks.active()
+            && self.scan.is_none()
+    }
+
     // Hiding OCR keeps the result for later, but returns the pin to ordinary
     // interaction. Active readers and pending recognition still own input.
     pub(super) fn occupies_pin(&self) -> bool {
@@ -111,6 +125,7 @@ impl View {
             || self.translating
             || !self.plain.is_null()
             || self.reader.is_some()
+            || self.proof.is_some()
             || self.scan.is_some()
             || self.marks.active()
     }
@@ -272,6 +287,12 @@ impl View {
                 },
                 (Action::Annotate, "文字标注", 80),
             ]);
+            if self.can_proofread() {
+                let width = platform_win::locale::pick(80, 108, 80);
+                buttons[3] = (Action::Proofread, "选段翻译", width);
+                buttons[4] = (Action::Annotate, "文字标注", 80);
+                buttons[5] = (Action::Translate, "全文翻译", width);
+            }
         }
         let mut left = 0;
         let mut top = 0;
@@ -446,6 +467,38 @@ impl View {
 }
 
 #[test]
+fn first_translation_always_has_a_separate_text_review_action() {
+    let mut view = View::default();
+    view.visible = true;
+    assert!(!view.can_proofread());
+    view.result = Some(ResultText {
+        text: "one".into(),
+        lines: vec![],
+    });
+    let area = Area {
+        x: 0,
+        y: 0,
+        w: 720,
+        h: 180,
+    };
+    for (action, label) in [
+        (Action::Proofread, "选段翻译"),
+        (Action::Translate, "全文翻译"),
+    ] {
+        let (_, _, r) = view
+            .controls(area)
+            .find(|(a, name, _)| *a == action && *name == label)
+            .unwrap();
+        assert!(view.button(area, (r.left + 5, r.top + 5)) == Some(action));
+    }
+    view.translating = true;
+    assert!(!view.can_proofread());
+    view.translating = false;
+    view.marks.enable();
+    assert!(!view.can_proofread());
+}
+
+#[test]
 fn hidden_ocr_returns_movement_to_the_pin_but_loading_and_visible_ocr_do_not() {
     let mut view = View::default();
     assert!(!view.occupies_pin());
@@ -566,7 +619,8 @@ pub(super) fn retry_failed(hwnd: HWND) {
         if !view.translating
             && view.review.is_none()
             && view.translated.as_ref().is_some_and(|t| {
-                t.failed == t.paragraphs.len()
+                t.destination().is_none()
+                    && t.failed == t.paragraphs.len()
                     && t.paragraphs.iter().all(|p| !p.busy && p.manual.is_none())
             })
         {
@@ -725,6 +779,7 @@ fn launch(
 }
 
 pub(crate) fn complete() {
+    proof::poll();
     translate::poll();
     review::poll();
     let Some((job, result)) = JOB.with_borrow_mut(|slot| {

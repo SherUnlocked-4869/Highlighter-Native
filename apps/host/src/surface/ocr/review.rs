@@ -18,6 +18,9 @@ pub(super) struct Session {
 }
 
 pub(in crate::surface) fn reader(c: &Canvas) -> Option<u32> {
+    if let Some(proof) = &c.editor.recognition.proof {
+        return proof.pid();
+    }
     let review = c.editor.recognition.review.as_ref()?;
     (!review.child.exited()).then(|| review.child.id())
 }
@@ -508,6 +511,13 @@ fn set_skipped(
         .collect();
     if !keys.is_empty() || indices.len() != ids.len() {
         return Err(STALE);
+    }
+    if !skipped && indices.iter().any(|&i| t.permitted_text(i).is_none()) {
+        return Err(platform_win::locale::pick(
+            "该段不在已确认的选段中，未发送",
+            "This passage was outside the approved selection. Nothing was sent.",
+            "此段不在已確認的選段中，未傳送",
+        ));
     }
     t.set_skipped(&indices, skipped);
     Ok(())

@@ -53,6 +53,7 @@ fn describe(message: &str) -> Fault {
         return "无法连接翻译服务，请检查网络或代理";
     }
     const KNOWN: &[Fault] = &[
+        crate::ai::DESTINATION_CHANGED,
         "模型服务拒绝访问，请检查 API 密钥和模型权限",
         "模型服务额度不足或请求频繁，请稍后重试",
         "未找到模型或接口，请检查 API 地址、协议和模型 ID",
@@ -86,9 +87,15 @@ fn translate(
     let (plan, initial) = paragraphs::Plan::new(source, supplements);
     emit(Event::Begin(initial));
     let ranges = plan.ranges.into_iter().enumerate().collect::<Vec<_>>();
-    run(&plan.segments, &ranges, cancelled, |done, changes, hint| {
-        emit(Event::Blocks(done, changes, hint));
-    })
+    run(
+        &plan.segments,
+        &ranges,
+        None,
+        cancelled,
+        |done, changes, hint| {
+            emit(Event::Blocks(done, changes, hint));
+        },
+    )
 }
 
 type Span = (usize, std::ops::Range<usize>);
@@ -114,6 +121,7 @@ fn settled(
 fn run(
     segments: &[String],
     ranges: &[Span],
+    expected: Option<&crate::ai::vision::Destination>,
     cancelled: &AtomicBool,
     mut publish: impl FnMut(usize, Vec<(usize, String)>, Option<Fault>),
 ) -> Result<(), Fault> {
@@ -121,7 +129,7 @@ fn run(
         return Err(FAILED);
     }
     let mut next = 0;
-    crate::ai::translate_ocr(segments, cancelled, |through, parts, hint| {
+    crate::ai::translate_ocr(segments, expected, cancelled, |through, parts, hint| {
         let start = next;
         let changes = settled(ranges, &mut next, through, parts);
         if (next > start || hint.is_some()) && !cancelled.load(Ordering::Acquire) {
@@ -180,6 +188,19 @@ pub(super) fn start(hwnd: HWND, id: u64) {
     if !permit(hwnd, true) {
         return;
     }
+    if CANVASES.with_borrow(|all| {
+        all.get(&hwnd)
+            .is_some_and(|c| c.editor.recognition.proof.is_some())
+    }) {
+        return notice(
+            hwnd,
+            platform_win::locale::pick(
+                "请先完成或取消选段翻译",
+                "Finish or cancel the passage review first.",
+                "請先完成或取消選段翻譯",
+            ),
+        );
+    }
     let Some((source, supplements)) = CANVASES.with_borrow(|all| {
         let c = all.get(&hwnd)?;
         let view = &c.editor.recognition;
@@ -211,6 +232,44 @@ pub(super) fn start(hwnd: HWND, id: u64) {
     unsafe { InvalidateRect(hwnd, null_mut(), 0) };
 }
 
+pub(super) fn start_selected(hwnd: HWND, id: u64, t: paragraphs::Translation) -> Result<(), Fault> {
+    allowed(true)?;
+    let target = t.destination().cloned().ok_or(FAILED)?;
+    let indices = candidates(&t, None);
+    let (segments, ranges) = retry_input(&t, &indices);
+    if indices.is_empty()
+        || indices.len() != t.eligible()
+        || ranges.iter().any(|(_, r)| r.is_empty())
+        || segments.len() > 2048
+    {
+        return Err("识别内容过长，已保留原文");
+    }
+    submit(hwnd, id, None, move |cancelled, emit| {
+        Event::Finish(run(
+            &segments,
+            &ranges,
+            Some(&target),
+            cancelled,
+            |done, changes, hint| {
+                emit(Event::Blocks(done, changes, hint));
+            },
+        ))
+    })?;
+    update(hwnd, |c| {
+        let view = &mut c.editor.recognition;
+        *view.layout.get_mut() = overlay::Layout::default();
+        view.progress = Some((0, indices.len()));
+        view.translated = Some(t);
+        view.translating = true;
+        view.show_translation = true;
+        view.mode = DisplayMode::Overlay;
+        view.translation_issue = None;
+        c.editor.status = None;
+    });
+    unsafe { InvalidateRect(hwnd, null_mut(), 0) };
+    Ok(())
+}
+
 pub(super) fn retry(hwnd: HWND, id: u64, index: usize) -> Result<(), Fault> {
     start_retry(hwnd, id, Some(index))
 }
@@ -223,7 +282,12 @@ fn candidates(t: &paragraphs::Translation, requested: Option<usize>) -> Vec<usiz
     t.paragraphs
         .iter()
         .enumerate()
-        .filter(|(i, p)| !p.busy && !p.skipped && requested.map_or(p.missing(), |n| n == *i))
+        .filter(|(i, p)| {
+            !p.busy
+                && !p.skipped
+                && t.permitted_text(*i).is_some()
+                && requested.map_or(p.missing(), |n| n == *i)
+        })
         .map(|(i, _)| i)
         .take(paragraphs::MAX_PARAGRAPHS)
         .collect()
@@ -235,11 +299,14 @@ fn retry_input(t: &paragraphs::Translation, indices: &[usize]) -> (Vec<String>, 
     let mut segments = Vec::new();
     let ranges = indices
         .iter()
-        .map(|&index| {
-            (
+        .filter_map(|&index| {
+            if t.paragraphs.get(index)?.skipped {
+                return None;
+            }
+            Some((
                 index,
-                paragraphs::segment(&t.paragraphs[index].source, &mut segments),
-            )
+                paragraphs::segment(t.permitted_text(index)?, &mut segments),
+            ))
         })
         .collect();
     (segments, ranges)
@@ -255,7 +322,7 @@ fn start_retry(hwnd: HWND, id: u64, requested: Option<usize>) -> Result<(), Faul
     }
     // A single explicit retry may replace a successful translation. A bulk
     // retry sends only missing text; never include old edits as context.
-    let (indices, segments, ranges) = CANVASES
+    let (indices, segments, ranges, target) = CANVASES
         .with_borrow(|all| {
             let c = all.get(&hwnd)?;
             let view = &c.editor.recognition;
@@ -265,7 +332,7 @@ fn start_retry(hwnd: HWND, id: u64, requested: Option<usize>) -> Result<(), Faul
             let t = view.translated.as_ref()?;
             let indices = candidates(t, requested);
             let (segments, ranges) = retry_input(t, &indices);
-            Some((indices, segments, ranges))
+            Some((indices, segments, ranges, t.destination().cloned()))
         })
         .ok_or("无法翻译此段")?;
     if indices.is_empty() {
@@ -283,17 +350,23 @@ fn start_retry(hwnd: HWND, id: u64, requested: Option<usize>) -> Result<(), Faul
         .unwrap_or_else(|| Retry::Missing(indices.clone()));
     submit(hwnd, id, Some(retry), move |cancelled, emit| {
         let mut replacement = Vec::new();
-        let outcome = run(&segments, &ranges, cancelled, |done, changes, hint| {
-            if requested.is_none() {
-                emit(Event::Blocks(done, changes, hint));
-            } else {
-                // A retranslation only replaces a previous edit on success.
-                replacement.extend(changes);
-                if hint.is_some() {
-                    emit(Event::Blocks(0, Vec::new(), hint));
+        let outcome = run(
+            &segments,
+            &ranges,
+            target.as_ref(),
+            cancelled,
+            |done, changes, hint| {
+                if requested.is_none() {
+                    emit(Event::Blocks(done, changes, hint));
+                } else {
+                    // A retranslation only replaces a previous edit on success.
+                    replacement.extend(changes);
+                    if hint.is_some() {
+                        emit(Event::Blocks(0, Vec::new(), hint));
+                    }
                 }
-            }
-        });
+            },
+        );
         Event::Retry(outcome.map(|()| replacement))
     })?;
     update(hwnd, |c| {
@@ -372,21 +445,30 @@ pub(super) fn cancel(hwnd: HWND) {
             job.cancelled.store(true, Ordering::Release);
         }
     });
-    update(hwnd, |c| {
-        let view = &mut c.editor.recognition;
-        view.translation_issue = None;
-        if view.translating {
+    update(hwnd, |c| clear_pending(&mut c.editor.recognition));
+}
+
+fn clear_pending(view: &mut View) {
+    view.translation_issue = None;
+    if view.translating {
+        // The selected text and destination remain the upper bound on all
+        // retries, even if the user closes the overlay before the first batch.
+        if view
+            .translated
+            .as_ref()
+            .is_none_or(|t| t.destination().is_none())
+        {
             view.translated = None;
-            view.show_translation = false;
         }
-        if let Some(t) = &mut view.translated {
-            for p in &mut t.paragraphs {
-                p.busy = false;
-            }
+        view.show_translation = false;
+    }
+    if let Some(t) = &mut view.translated {
+        for p in &mut t.paragraphs {
+            p.busy = false;
         }
-        view.translating = false;
-        view.progress = None;
-    });
+    }
+    view.translating = false;
+    view.progress = None;
 }
 
 pub(super) fn poll() {
@@ -440,7 +522,7 @@ pub(super) fn poll() {
                         return;
                     };
                     if retry.is_none() {
-                        view.progress = Some((done, t.paragraphs.len()));
+                        view.progress = Some((done, t.eligible()));
                     }
                     apply_progress(t, retry.as_ref(), done, changes);
                     failure = hint;
@@ -450,7 +532,7 @@ pub(super) fn poll() {
                     view.progress = None;
                     failure = result.err();
                     if let Some(t) = &view.translated {
-                        if t.failed == t.paragraphs.len() {
+                        if t.failed == t.eligible() {
                             failure = Some(failure.unwrap_or(FAILED));
                         } else if t.failed != 0 {
                             failure = Some(failure.unwrap_or(PARTIAL));

@@ -1,5 +1,143 @@
 use super::*;
 
+fn recipient() -> crate::ai::vision::Destination {
+    serde_json::from_value(serde_json::json!({
+        "name": "synthetic", "model": "test", "provider": "fixture",
+        "address": "https://example.invalid", "protocol": "openai", "request_path": ""
+    }))
+    .unwrap()
+}
+
+#[test]
+fn reviewed_scope_filters_before_messages_neighbours_repair_and_missing_retries() {
+    use crate::comparison::proofread::{Passage, Selection};
+    let mut lines = (0..7)
+        .map(|i| {
+            (
+                Area {
+                    x: 0,
+                    y: 64 * i,
+                    w: 260,
+                    h: 20,
+                },
+                format!("NEVER_SEND_{i}").encode_utf16().collect::<Vec<_>>(),
+            )
+        })
+        .collect::<Vec<_>>();
+    let mut t = paragraphs::Translation::grouped(&lines, 0);
+    let original = t.original.clone();
+    let selection = Selection {
+        revision: 1,
+        items: (1..=5)
+            .map(|id| Passage {
+                id,
+                text: format!("Reviewed passage {id}"),
+            })
+            .collect(),
+    };
+    assert!(t.limit_to(selection, recipient()));
+    assert_eq!(t.original, original);
+    assert_eq!(t.eligible(), 5);
+    let indices = candidates(&t, None);
+    assert_eq!(indices, [1, 2, 3, 4, 5]);
+    let (segments, spans) = retry_input(&t, &[0, 1, 2, 3, 4, 5, 6]);
+    assert_eq!(spans.len(), 5);
+    let requests = crate::ai::sample_ocr_requests(&segments);
+    assert!(
+        requests.len() >= 8,
+        "multi-item truncation must split into subrequests"
+    );
+    assert!(requests.iter().any(|v| v.contains("Adjacent source text")));
+    assert!(
+        requests
+            .iter()
+            .all(|v| !v.contains("NEVER_SEND") && v.contains("Reviewed passage"))
+    );
+    t.set_skipped(&[0, 6], false);
+    assert!(candidates(&t, Some(0)).is_empty());
+    t.apply(vec![(1, "文本".into())]);
+    let (remaining, _) = retry_input(&t, &candidates(&t, None));
+    assert_eq!(remaining.len(), 4);
+    assert!(
+        crate::ai::sample_ocr_requests(&remaining)
+            .iter()
+            .all(|v| !v.contains("NEVER_SEND") && !v.contains("Reviewed passage 1"))
+    );
+    lines.push((
+        Area {
+            x: 0,
+            y: -90,
+            w: 260,
+            h: 20,
+        },
+        "NEVER_SEND_NEW".encode_utf16().collect(),
+    ));
+    paragraphs::supplement(&lines, 1, 7, Some(&mut t)).unwrap();
+    let (after, _) = retry_input(&t, &candidates(&t, None));
+    assert_eq!(after, remaining);
+    let explicit = t.paragraphs.iter().position(|p| p.lines[0] == 2).unwrap();
+    assert_eq!(retry_input(&t, &[explicit]).0, ["Reviewed passage 2"]);
+}
+
+#[test]
+fn cancellation_does_not_promote_a_scoped_retry_to_the_entire_ocr() {
+    use crate::comparison::proofread::{Passage, Selection};
+    let mut t = sample();
+    assert!(t.limit_to(
+        Selection {
+            revision: 4,
+            items: vec![Passage {
+                id: 2,
+                text: "Keep this edit".into()
+            }],
+        },
+        recipient()
+    ));
+    t.paragraphs[2].busy = true;
+    let mut view = View {
+        translating: true,
+        show_translation: true,
+        translated: Some(t),
+        progress: Some((0, 1)),
+        ..Default::default()
+    };
+    clear_pending(&mut view);
+    assert!(!view.translating && !view.show_translation && view.progress.is_none());
+    let t = view.translated.as_ref().unwrap();
+    assert!(t.destination() == Some(&recipient()));
+    assert_eq!(retry_input(t, &candidates(t, None)).0, ["Keep this edit"]);
+    view.translating = true;
+    view.translated = Some(sample());
+    clear_pending(&mut view);
+    assert!(view.translated.is_none());
+}
+
+#[test]
+fn one_edited_middle_paragraph_never_mutates_the_ocr_or_uses_adjacent_text() {
+    use crate::comparison::proofread::{Passage, Selection};
+    let mut t = sample();
+    let make = |id, text: &str| Selection {
+        revision: 3,
+        items: vec![Passage {
+            id,
+            text: text.into(),
+        }],
+    };
+    assert!(!t.limit_to(make(414, "stale"), recipient()));
+    assert!(!t.limit_to(make(2, " "), recipient()));
+    assert!(t.limit_to(make(2, "Only selected"), recipient()));
+    assert_eq!(t.paragraphs[2].source, "Sample 2");
+    assert!(t.original.contains("Sample 0"));
+    let (segments, steps) = retry_input(&t, &candidates(&t, None));
+    assert_eq!(steps, [(2, 0..1)]);
+    assert_eq!(segments, ["Only selected"]);
+    for request in crate::ai::sample_ocr_requests(&segments) {
+        assert!(request.contains("Only selected"));
+        assert!(!request.contains("Sample"));
+        assert!(!request.contains("Adjacent source text"));
+    }
+}
+
 fn sample() -> paragraphs::Translation {
     let source = (0..4)
         .map(|i| {

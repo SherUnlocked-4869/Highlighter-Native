@@ -603,6 +603,7 @@ fn dispatch(hwnd: HWND, action: Action, copy_start: Option<(u32, HWND)>, private
                         Action::Copy
                             | Action::Save
                             | Action::Ocr
+                            | Action::Proofread
                             | Action::Translate
                             | Action::ImageTranslate
                             | Action::Table
@@ -864,6 +865,7 @@ fn dispatch(hwnd: HWND, action: Action, copy_start: Option<(u32, HWND)>, private
             {
                 ocr::run(hwnd, action);
             }
+            Action::Proofread => ocr::proofread(hwnd),
             Action::ScanText | Action::CopyMarked | Action::SaveMarked => {
                 ocr::mark_action(hwnd, action)
             }

@@ -254,3 +254,34 @@ fn cancellation_while_splitting_and_expired_deadline_stop_requests() {
     );
     assert_eq!(result.unwrap_err(), TIMEOUT);
 }
+
+#[test]
+fn reviewed_destination_is_bound_to_the_request_snapshot() {
+    let mut s = ModelSettings {
+        providers: vec![Provider {
+            enabled: true,
+            id: "test".into(),
+            base_url: "https://test.invalid/v1".into(),
+            models: vec![Model {
+                id: "model".into(),
+                ..Default::default()
+            }],
+            ..Default::default()
+        }],
+        assignments: vec![Assignment {
+            feature: "ocr-translate".into(),
+            provider_id: "test".into(),
+            model: "model".into(),
+        }],
+    };
+    let (provider, model) = route(&s, None).unwrap();
+    let reviewed = vision::Destination::new(provider, model);
+    assert!(route(&s, Some(&reviewed)).is_ok());
+    s.providers[0].connection.request_path = "/changed".into();
+    assert_eq!(route(&s, Some(&reviewed)).err(), Some(DESTINATION_CHANGED));
+    s.providers[0].connection.request_path.clear();
+    s.providers[0].base_url = "https://other.invalid/v1".into();
+    assert_eq!(route(&s, Some(&reviewed)).err(), Some(DESTINATION_CHANGED));
+    s.providers[0].enabled = false;
+    assert_eq!(route(&s, Some(&reviewed)).err(), Some(NO_MODEL));
+}

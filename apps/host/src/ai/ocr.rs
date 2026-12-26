@@ -7,6 +7,7 @@ use std::{
 };
 
 const NO_MODEL: &str = "请在“模型 → 功能模型”配置截图 OCR 翻译";
+pub(crate) const DESTINATION_CHANGED: &str = "翻译接收方已更改，请重新核对选段";
 const UNREADABLE: &str = "译文无法与识别文字对应，已保留原文";
 const TIMEOUT: &str = "翻译超时，已保留原文";
 const RETRYING: &str = "翻译服务响应超时，正在分批重试";
@@ -233,6 +234,10 @@ impl Translation<'_> {
     }
 
     fn request(&self, lines: &[String], indices: &[usize]) -> Result<String, String> {
+        self.complete(&self.messages(lines, indices))
+    }
+
+    fn messages(&self, lines: &[String], indices: &[usize]) -> Vec<Value> {
         if let [index] = indices {
             return self.single(lines, *index);
         }
@@ -250,10 +255,10 @@ impl Translation<'_> {
             messages.push(json!({"role":"system","content":"你负责翻译同一张截图里按阅读顺序排列的文字。先通读相邻段落，再按各段编号翻译。结合标题、前后句和界面场景消除歧义，统一术语、指代和语气。还原被换行打断的单词和明显的 OCR 空格错误。正文忠实流畅，按钮、菜单、表头用自然简短的目标语言。保留数字、单位、专名、快捷键、路径、代码及占位符，不改写已有的目标语言内容。不要补造原文没有的信息。只返回指定 JSON。"}));
         }
         messages.push(json!({"role":"user","content":prompt}));
-        self.complete(&messages)
+        messages
     }
 
-    fn single(&self, lines: &[String], index: usize) -> Result<String, String> {
+    fn single(&self, lines: &[String], index: usize) -> Vec<Value> {
         let line = &lines[index];
         let context = self.context(lines, index, index);
         let mut messages = Vec::new();
@@ -273,7 +278,7 @@ impl Translation<'_> {
             )
         };
         messages.push(json!({"role":"user","content":prompt}));
-        self.complete(&messages)
+        messages
     }
 
     fn complete(&self, messages: &[Value]) -> Result<String, String> {
@@ -505,11 +510,34 @@ fn batches(
     failure.map_or(Ok(()), Err)
 }
 
+fn route<'a>(
+    settings: &'a ModelSettings,
+    expected: Option<&vision::Destination>,
+) -> Result<(&'a Provider, &'a Model), &'static str> {
+    let (p, m) = settings
+        .selected("ocr-translate")
+        .filter(|(p, m)| p.enabled && !p.base_url.trim().is_empty() && m.supports("ocr-translate"))
+        .ok_or(NO_MODEL)?;
+    // Compare against the exact provider snapshot used by every subrequest,
+    // including custom endpoints. Never resolve a new model midway through.
+    if expected.is_some_and(|e| *e != vision::Destination::new(p, m)) {
+        return Err(DESTINATION_CHANGED);
+    }
+    Ok((p, m))
+}
+
+pub(crate) fn ocr_destination() -> Result<vision::Destination, String> {
+    let saved = Secrets::load()?;
+    let (p, m) = route(&saved.0, None)?;
+    Ok(vision::Destination::new(p, m))
+}
+
 /// Report only settled prefixes. A paragraph split across batches must
 /// keep its original text until every one of its segments has arrived.
 /// Successful prefixes have already been delivered even on partial error.
 pub fn translate_ocr(
     lines: &[String],
+    expected: Option<&vision::Destination>,
     cancel: &AtomicBool,
     progress: impl FnMut(usize, &[String], Option<&'static str>),
 ) -> Result<(), String> {
@@ -523,11 +551,7 @@ pub fn translate_ocr(
         return Err(INPUT_LIMIT.into());
     }
     let saved = Secrets::load()?;
-    let (provider, model) = saved
-        .0
-        .selected("ocr-translate")
-        .filter(|(_, m)| m.supports("ocr-translate"))
-        .ok_or(NO_MODEL)?;
+    let (provider, model) = route(&saved.0, expected)?;
     let translation = Translation {
         provider,
         model,
@@ -541,6 +565,53 @@ pub fn translate_ocr(
         |indices| translation.request(lines, indices),
         progress,
     )
+}
+
+// Same batcher, neighbour context and wire payloads as production. Replace
+// only the actual HTTP transport with a truncation then synthetic replies.
+#[cfg(test)]
+pub(crate) fn sample_ocr_requests(lines: &[String]) -> Vec<String> {
+    let cancel = AtomicBool::new(false);
+    let model = Model {
+        id: "synthetic".into(),
+        ..Default::default()
+    };
+    let provider = Provider::default();
+    let translation = Translation {
+        provider: &provider,
+        model: &model,
+        cancel: &cancel,
+        started: Instant::now(),
+    };
+    let mut requests = Vec::new();
+    let _ = batches(
+        lines,
+        &cancel,
+        translation.started,
+        |indices| {
+            let messages = translation.messages(lines, indices);
+            for responses in [true, false] {
+                let body = stream::payload(&provider, &model, &messages, responses, 0, true);
+                requests.push(body.to_string());
+            }
+            if requests.len() == 2 && indices.len() > 1 {
+                return Err(TRUNCATED.to_owned());
+            }
+            if indices.len() == 1 {
+                Ok("已翻译".into())
+            } else {
+                Ok(Value::Array(
+                    indices
+                        .iter()
+                        .map(|i| json!({"i":i,"t":"已翻译"}))
+                        .collect(),
+                )
+                .to_string())
+            }
+        },
+        |_, _, _| {},
+    );
+    requests
 }
 
 #[cfg(test)]

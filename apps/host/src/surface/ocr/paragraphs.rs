@@ -5,7 +5,7 @@ use std::ops::Range;
 use unicode_segmentation::UnicodeSegmentation;
 
 const MAX_BLOCKS: usize = 2000;
-pub(super) const MAX_PARAGRAPHS: usize = 500;
+pub(super) const MAX_PARAGRAPHS: usize = crate::comparison::proofread::MAX_ITEMS;
 const MAX_SEGMENT: usize = crate::ai::OCR_BATCH_UNITS;
 const PENDING_UNITS: usize = "[Pending translation]".len();
 
@@ -51,6 +51,14 @@ pub(super) struct Translation {
     pub text: String,
     pub failed: usize,
     pub active: Option<usize>,
+    // Keep corrections separate from OCR, geometry, plain text and indexes.
+    // Stable first-line ids survive a supplementary scan and reordering.
+    scope: Option<Scope>,
+}
+
+struct Scope {
+    destination: crate::ai::vision::Destination,
+    passages: std::collections::BTreeMap<usize, String>,
 }
 #[derive(Clone, Copy, PartialEq)]
 enum Kind {
@@ -382,7 +390,12 @@ pub(super) fn supplement(
     let order = reading_order(&lines, count);
     if let Some(t) = translated {
         let new_ids: Vec<_> = order.iter().copied().filter(|&i| i >= first_new).collect();
-        let new = groups(&lines, &new_ids);
+        let mut new = groups(&lines, &new_ids);
+        if t.scope.is_some() {
+            for p in &mut new {
+                p.skipped = true;
+            }
+        }
         let size: usize = t
             .paragraphs
             .iter()
@@ -415,18 +428,25 @@ pub(super) fn supplement(
 
 impl Plan {
     pub fn new(source: Vec<(Area, Vec<u16>)>, supplements: usize) -> (Self, Translation) {
-        let lines = decoded(&source);
-        let paragraphs = groups(&lines, &reading_order(&lines, supplements));
-        let original = original_text(&paragraphs, &lines);
+        let result = Translation::grouped(&source, supplements);
         let mut segments = Vec::new();
-        let mut ranges = Vec::with_capacity(paragraphs.len());
-        for (i, group) in paragraphs.iter().enumerate() {
+        let mut ranges = Vec::with_capacity(result.paragraphs.len());
+        for (i, group) in result.paragraphs.iter().enumerate() {
             ranges.push(if i < MAX_PARAGRAPHS && group.lines[0] < MAX_BLOCKS {
                 segment(&group.source, &mut segments)
             } else {
                 segments.len()..segments.len()
             });
         }
+        (Self { ranges, segments }, result)
+    }
+}
+
+impl Translation {
+    pub fn grouped(source: &[(Area, Vec<u16>)], supplements: usize) -> Self {
+        let lines = decoded(source);
+        let paragraphs = groups(&lines, &reading_order(&lines, supplements));
+        let original = original_text(&paragraphs, &lines);
         let mut result = Translation {
             paragraphs,
             revision: 0,
@@ -434,9 +454,66 @@ impl Plan {
             text: String::new(),
             failed: 0,
             active: None,
+            scope: None,
         };
         result.rebuild();
-        (Self { ranges, segments }, result)
+        result
+    }
+
+    pub fn reviewable(&self) -> impl Iterator<Item = &Paragraph> {
+        self.paragraphs
+            .iter()
+            .take(MAX_PARAGRAPHS)
+            .filter(|p| p.lines[0] < MAX_BLOCKS)
+    }
+
+    pub fn limit_to(
+        &mut self,
+        selected: crate::comparison::proofread::Selection,
+        destination: crate::ai::vision::Destination,
+    ) -> bool {
+        if !selected.valid() || self.scope.is_some() {
+            return false;
+        }
+        let passages: std::collections::BTreeMap<_, _> = selected
+            .items
+            .into_iter()
+            .map(|row| (row.id, row.text))
+            .collect();
+        if self
+            .reviewable()
+            .filter(|p| passages.contains_key(&p.lines[0]))
+            .count()
+            != passages.len()
+        {
+            return false;
+        }
+        for p in &mut self.paragraphs {
+            p.skipped = !passages.contains_key(&p.lines[0]);
+        }
+        self.active = self.paragraphs.iter().position(|p| !p.skipped);
+        self.scope = Some(Scope {
+            destination,
+            passages,
+        });
+        self.rebuild();
+        true
+    }
+
+    pub fn destination(&self) -> Option<&crate::ai::vision::Destination> {
+        self.scope.as_ref().map(|s| &s.destination)
+    }
+
+    pub fn permitted_text(&self, index: usize) -> Option<&str> {
+        let p = self.paragraphs.get(index)?;
+        match &self.scope {
+            Some(scope) => scope.passages.get(&p.lines[0]).map(String::as_str),
+            None => Some(&p.source),
+        }
+    }
+
+    pub fn eligible(&self) -> usize {
+        self.paragraphs.iter().filter(|p| !p.skipped).count()
     }
 }
 
@@ -465,6 +542,9 @@ impl Translation {
     pub fn set_skipped(&mut self, indices: &[usize], skipped: bool) {
         let mut changed = false;
         for &index in indices {
+            if !skipped && self.permitted_text(index).is_none() {
+                continue;
+            }
             if let Some(p) = self.paragraphs.get_mut(index)
                 && p.skipped != skipped
             {

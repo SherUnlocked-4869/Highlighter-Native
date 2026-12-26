@@ -6,7 +6,9 @@ mod inference;
 use inference::LEVELS;
 pub use inference::{Connection, Effort, ReasoningMode, Thinking, ThinkingOptions};
 mod ocr;
-pub(crate) use ocr::{CHARS as OCR_BATCH_UNITS, translate_ocr};
+pub(crate) use ocr::{CHARS as OCR_BATCH_UNITS, DESTINATION_CHANGED, ocr_destination, translate_ocr};
+#[cfg(test)]
+pub(crate) use ocr::sample_ocr_requests;
 mod store;
 mod stream;
 mod toolbar_buttons;

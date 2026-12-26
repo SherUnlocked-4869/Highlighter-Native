@@ -86,6 +86,7 @@ pub(super) enum Action {
     Privacy,
     ReviewCopy,
     Ocr,
+    Proofread,
     Translate,
     ImageTranslate,
     Annotate,

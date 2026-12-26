@@ -221,7 +221,15 @@ pub(super) fn menu(hwnd: HWND, id: u64, (x, y): Pt) {
         item(1, if long { "复制原图\tCtrl+C" } else { "复制图片\tCtrl+C" });
         item(2, if long { "保存原图…\tCtrl+S" } else { "保存图片\tCtrl+S" });
         item(8, "识字");
-        item(14, "翻译");
+        if CANVASES.with_borrow(|all| {
+            all.get(&hwnd)
+                .is_some_and(|c| c.editor.recognition.can_proofread())
+        }) {
+            item(26, "选段翻译");
+            item(14, "全文翻译");
+        } else {
+            item(14, "翻译");
+        }
         item(23, "图片翻译");
         item(19, "文字标注");
         item(12, "表格识别");
@@ -318,6 +326,7 @@ pub(super) fn menu(hwnd: HWND, id: u64, (x, y): Pt) {
                 DestroyWindow(hwnd);
             }
             8 | 15 => execute(hwnd, Action::Ocr),
+            26 => execute(hwnd, Action::Proofread),
             14 => {
                 ocr::retry_failed(hwnd);
                 execute(hwnd, Action::Translate);
