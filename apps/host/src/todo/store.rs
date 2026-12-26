@@ -52,12 +52,11 @@ pub fn watch_root() -> Result<PathBuf, String> {
 }
 
 fn open_dir(dir: &Path, create: bool) -> Result<Option<File>, String> {
-    if create {
-        if let Err(e) = fs::create_dir(dir)
-            && e.kind() != io::ErrorKind::AlreadyExists
-        {
-            return Err(DIRECTORY.into());
-        }
+    if create
+        && let Err(e) = fs::create_dir(dir)
+        && e.kind() != io::ErrorKind::AlreadyExists
+    {
+        return Err(DIRECTORY.into());
     }
     let file = match File::options()
         .read(true)

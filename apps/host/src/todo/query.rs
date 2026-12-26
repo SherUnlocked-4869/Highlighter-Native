@@ -302,6 +302,117 @@ fn overdue(t: &Task, at: i64) -> bool {
     t.active() && t.due.is_some_and(|d| d < at)
 }
 
+fn today(t: &Task, at: i64) -> bool {
+    t.active() && (t.due.is_some_and(|d| day(d) <= day(at)) || t.plan.is_some_and(|p| p <= day(at)))
+}
+
+pub(super) struct Lookup<'a> {
+    at: i64,
+    tasks: HashMap<u64, &'a Task>,
+    lists: HashMap<u64, (usize, &'a str)>,
+}
+
+impl<'a> Lookup<'a> {
+    pub(super) fn new(b: &'a Board, at: i64) -> Self {
+        Self {
+            at,
+            tasks: b.tasks.iter().map(|t| (t.id, t)).collect(),
+            lists: b
+                .lists
+                .iter()
+                .enumerate()
+                .map(|(i, l)| (l.id, (i + 1, l.name.as_str())))
+                .collect(),
+        }
+    }
+    fn blocked(&self, t: &Task) -> bool {
+        t.deps
+            .iter()
+            .any(|id| self.tasks.get(id).is_none_or(|p| p.active()))
+    }
+    pub(super) fn ready(&self, t: &Task) -> bool {
+        t.active() && t.start.is_none_or(|s| s <= self.at) && !self.blocked(t)
+    }
+    fn matches(&self, t: &Task, view: View) -> bool {
+        match view {
+            View::Trash => t.trash.is_some(),
+            View::Done => t.trash.is_none() && t.done.is_some(),
+            View::Next => self.ready(t),
+            View::Today => today(t, self.at),
+            View::Inbox => t.active() && t.list == 0,
+            View::All => t.active(),
+            View::Wait => t.active() && !self.ready(t),
+        }
+    }
+    fn bucket(&self, t: &Task, view: View, sort: Sort) -> (usize, &'a str) {
+        bucket(
+            t,
+            view,
+            sort,
+            self.at,
+            || self.ready(t),
+            || self.blocked(t),
+            || self.lists.get(&t.list).copied(),
+        )
+    }
+}
+
+fn bucket<'a>(
+    t: &Task,
+    view: View,
+    sort: Sort,
+    at: i64,
+    ready: impl FnOnce() -> bool,
+    blocked: impl FnOnce() -> bool,
+    list: impl FnOnce() -> Option<(usize, &'a str)>,
+) -> (usize, &'a str) {
+    match view {
+        View::Done => return (0, "已完成"),
+        View::Trash => return (0, "回收站"),
+        View::Wait => {
+            return if blocked() {
+                (0, "等待前置")
+            } else {
+                (1, "未到可做时间")
+            };
+        }
+        View::Today if !ready() => return (usize::MAX, "仍在等待"),
+        View::Inbox => return (0, "未归类"),
+        _ => {}
+    }
+    match sort {
+        Sort::Manual => return (0, "手动排序"),
+        Sort::List => return list().unwrap_or((0, "收件箱")),
+        Sort::Star => {
+            return if t.star {
+                (0, "已标星")
+            } else {
+                (1, "其他任务")
+            };
+        }
+        Sort::Due => {}
+    }
+    let d = t.due.map(day);
+    let today = day(at);
+    if overdue(t, at) {
+        (0, "已逾期")
+    } else if d == Some(today) {
+        (1, "今天到期")
+    } else if view == View::Today && t.plan.is_some_and(|p| p < today) {
+        (3, "待重新安排")
+    } else if view == View::Today {
+        (2, "今天计划")
+    } else if d == Some(today + 1) {
+        (2, "明天到期")
+    } else if d.is_some_and(|d| d < today + 7) {
+        (3, "未来几天")
+    } else if d.is_some() {
+        (4, "更晚")
+    } else {
+        (5, "无截止日期")
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -416,115 +527,5 @@ mod tests {
         assert_eq!(b.next_reminder(), Some(2));
         assert_eq!(b.due_reminders(3), vec![2, 3]);
         assert_eq!(b.due_reminders(8), vec![2, 3, 4, 5, 8]);
-    }
-}
-fn today(t: &Task, at: i64) -> bool {
-    t.active() && (t.due.is_some_and(|d| day(d) <= day(at)) || t.plan.is_some_and(|p| p <= day(at)))
-}
-
-pub(super) struct Lookup<'a> {
-    at: i64,
-    tasks: HashMap<u64, &'a Task>,
-    lists: HashMap<u64, (usize, &'a str)>,
-}
-
-impl<'a> Lookup<'a> {
-    pub(super) fn new(b: &'a Board, at: i64) -> Self {
-        Self {
-            at,
-            tasks: b.tasks.iter().map(|t| (t.id, t)).collect(),
-            lists: b
-                .lists
-                .iter()
-                .enumerate()
-                .map(|(i, l)| (l.id, (i + 1, l.name.as_str())))
-                .collect(),
-        }
-    }
-    fn blocked(&self, t: &Task) -> bool {
-        t.deps
-            .iter()
-            .any(|id| self.tasks.get(id).is_none_or(|p| p.active()))
-    }
-    pub(super) fn ready(&self, t: &Task) -> bool {
-        t.active() && t.start.is_none_or(|s| s <= self.at) && !self.blocked(t)
-    }
-    fn matches(&self, t: &Task, view: View) -> bool {
-        match view {
-            View::Trash => t.trash.is_some(),
-            View::Done => t.trash.is_none() && t.done.is_some(),
-            View::Next => self.ready(t),
-            View::Today => today(t, self.at),
-            View::Inbox => t.active() && t.list == 0,
-            View::All => t.active(),
-            View::Wait => t.active() && !self.ready(t),
-        }
-    }
-    fn bucket(&self, t: &Task, view: View, sort: Sort) -> (usize, &'a str) {
-        bucket(
-            t,
-            view,
-            sort,
-            self.at,
-            || self.ready(t),
-            || self.blocked(t),
-            || self.lists.get(&t.list).copied(),
-        )
-    }
-}
-
-fn bucket<'a>(
-    t: &Task,
-    view: View,
-    sort: Sort,
-    at: i64,
-    ready: impl FnOnce() -> bool,
-    blocked: impl FnOnce() -> bool,
-    list: impl FnOnce() -> Option<(usize, &'a str)>,
-) -> (usize, &'a str) {
-    match view {
-        View::Done => return (0, "已完成"),
-        View::Trash => return (0, "回收站"),
-        View::Wait => {
-            return if blocked() {
-                (0, "等待前置")
-            } else {
-                (1, "未到可做时间")
-            };
-        }
-        View::Today if !ready() => return (usize::MAX, "仍在等待"),
-        View::Inbox => return (0, "未归类"),
-        _ => {}
-    }
-    match sort {
-        Sort::Manual => return (0, "手动排序"),
-        Sort::List => return list().unwrap_or((0, "收件箱")),
-        Sort::Star => {
-            return if t.star {
-                (0, "已标星")
-            } else {
-                (1, "其他任务")
-            };
-        }
-        Sort::Due => {}
-    }
-    let d = t.due.map(day);
-    let today = day(at);
-    if overdue(t, at) {
-        (0, "已逾期")
-    } else if d == Some(today) {
-        (1, "今天到期")
-    } else if view == View::Today && t.plan.is_some_and(|p| p < today) {
-        (3, "待重新安排")
-    } else if view == View::Today {
-        (2, "今天计划")
-    } else if d == Some(today + 1) {
-        (2, "明天到期")
-    } else if d.is_some_and(|d| d < today + 7) {
-        (3, "未来几天")
-    } else if d.is_some() {
-        (4, "更晚")
-    } else {
-        (5, "无截止日期")
     }
 }

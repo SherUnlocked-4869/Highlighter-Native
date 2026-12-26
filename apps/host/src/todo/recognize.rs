@@ -68,9 +68,8 @@ fn calendar(value: &str, today: i64) -> Option<i64> {
             };
             let weekday = (today + 3).rem_euclid(7);
             let target = today - weekday + n - 1;
-            if value.starts_with('下') {
-                target + 7
-            } else if target < today && !value.starts_with(['本', '这', '這']) {
+            if value.starts_with('下') || (target < today && !value.starts_with(['本', '这', '這']))
+            {
                 target + 7
             } else {
                 target
