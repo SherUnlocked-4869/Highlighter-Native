@@ -103,14 +103,20 @@ pub(in crate::surface) fn start(hwnd: HWND) {
             return;
         }
     };
-    let settings = RecordingSettings::load();
+    let settings = match RecordingSettings::load_for_recording() {
+        Ok(settings) => settings,
+        Err(reason) => {
+            feedback(hwnd, reason);
+            return;
+        }
+    };
     if !confirm_region(hwnd, &settings, snapshot.marked) {
         return;
     }
     if Selection::read(hwnd).as_ref() != Some(&snapshot) {
         return;
     }
-    if settings != RecordingSettings::load() {
+    if RecordingSettings::load_for_recording().as_ref() != Ok(&settings) {
         feedback(hwnd, "录制参数已变更，请重新开始区域录制");
         return;
     }
@@ -221,7 +227,7 @@ pub(in crate::surface) fn event(hwnd: HWND, msg: u32, wp: usize) -> bool {
         || recording::status().active()
     {
         feedback(hwnd, CANCELLED);
-    } else if probe.settings != RecordingSettings::load() {
+    } else if RecordingSettings::load_for_recording().as_ref() != Ok(&probe.settings) {
         feedback(hwnd, "录制参数已变更，请重新开始区域录制");
     } else {
         match result {

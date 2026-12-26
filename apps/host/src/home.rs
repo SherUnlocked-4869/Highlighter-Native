@@ -303,8 +303,8 @@ pub const RECORD_STOP: usize = 60;
 pub const RECORD_STATUS: usize = 61;
 pub const OPEN_RECORDING: usize = 62;
 pub const RECORD_TOGGLE_PAUSE: usize = 63;
-/// Low byte for `recording::start_window`; the selected HWND is shifted into
-/// the upper bits by the workbench request (`RECORD_START_WINDOW | hwnd << 8`).
+/// Window and full-screen workbench commands carry a short-lived request
+/// token in the upper 56 bits, including for silent or mic-only recordings.
 pub const RECORD_START_WINDOW: usize = 64;
 /// Global recording shortcut: start when idle, stop or cancel while active.
 pub const RECORD_TOGGLE: usize = 65;
@@ -627,8 +627,8 @@ pub(super) fn dispatch(host: HWND, command: usize, window: HWND) -> isize {
         LOCAL_SEARCH if !STATE.with_borrow(|s| s.game_mode) => {
             crate::local_search::open(host);
         }
-        RECORD_START => {
-            return crate::recording::start().is_ok() as isize;
+        c if c & 0xff == RECORD_START && c >> 8 != 0 => {
+            return crate::recording::start_display((c >> 8) as isize).is_ok() as isize;
         }
         RECORD_TOGGLE => {
             crate::recording::toggle();

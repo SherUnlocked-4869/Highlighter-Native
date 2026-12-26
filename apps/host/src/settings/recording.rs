@@ -6,6 +6,7 @@ use serde::{Deserialize, Serialize};
 pub const KEY: &str = "RecordingSettingsV1";
 const LAST_OUTPUT_KEY: &str = "RecordingLastOutput";
 pub const MAX_BYTES: usize = 16 * 1024;
+pub const LOAD_ERROR: &str = "无法读取录屏设置，未开始录制。请重新检查声音设置。";
 pub const FRAME_RATES: [u32; 5] = [5, 16, 24, 30, 60];
 pub const QUALITY_LEVELS: [&str; 3] = ["standard", "high", "ultra"];
 pub const COUNTDOWNS: [u32; 3] = [0, 3, 5];
@@ -96,8 +97,23 @@ impl RecordingSettings {
     }
 
     pub fn load() -> Self {
-        let Ok(Some(bytes)) = preferences::binary(KEY, MAX_BYTES) else {
-            return Self::default();
+        // Reading a page is harmless. Even its fallback must not turn on
+        // playback after a failed read, or be sent as recording consent.
+        Self::load_for_recording().unwrap_or_else(|_| Self {
+            audio_system: false,
+            ..Self::default()
+        })
+    }
+
+    pub fn load_for_recording() -> Result<Self, &'static str> {
+        Self::decode(preferences::binary(KEY, MAX_BYTES))
+    }
+
+    fn decode(read: Result<Option<Vec<u8>>, ()>) -> Result<Self, &'static str> {
+        // A clean install has no saved settings. An unreadable or malformed
+        // value must never be treated as a clean install at startup.
+        let Some(bytes) = read.map_err(|_| LOAD_ERROR)? else {
+            return Ok(Self::default());
         };
         serde_json::from_slice::<RecordingSettings>(&bytes)
             .ok()
@@ -108,7 +124,7 @@ impl RecordingSettings {
                 value
             })
             .and_then(validate)
-            .unwrap_or_default()
+            .ok_or(LOAD_ERROR)
     }
     pub fn save(&self) -> bool {
         let Some(value) = validate(self.clone()) else {
@@ -119,7 +135,12 @@ impl RecordingSettings {
         };
         bytes.len() <= MAX_BYTES && preferences::set_binary(KEY, &bytes)
     }
-pub fn save_changes(&self, next: RecordingSettings) -> Option<RecordingSettings> {
+    pub fn save_changes(&self, next: RecordingSettings) -> Option<RecordingSettings> {
+        // Do not replace a newer source choice with a stale UI snapshot
+        // when changing an unrelated option such as the display.
+        if Self::load_for_recording().as_ref() != Ok(self) {
+            return None;
+        }
         let value = validate(next)?;
         value.save().then_some(value)
     }
@@ -173,6 +194,18 @@ pub fn gain_key(gain: u32) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_absent_recording_preferences_use_first_run_defaults() {
+        let decode = RecordingSettings::decode;
+        assert_eq!(decode(Ok(None)), Ok(RecordingSettings::default()));
+        assert_eq!(decode(Err(())), Err(LOAD_ERROR));
+        assert_eq!(decode(Ok(Some(b"broken".to_vec()))), Err(LOAD_ERROR));
+        let mut muted = RecordingSettings { audio_system: false, audio_window_only: true, ..Default::default() };
+        assert_eq!(decode(Ok(Some(serde_json::to_vec(&muted).unwrap()))), Ok(muted.clone()));
+        muted.frame_rate = 99;
+        assert_eq!(decode(Ok(Some(serde_json::to_vec(&muted).unwrap()))), Err(LOAD_ERROR));
+    }
 
     #[test]
     fn defaults_validation_and_keys_follow_original_recording_options() {

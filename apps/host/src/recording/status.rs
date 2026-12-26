@@ -17,6 +17,8 @@ pub const ERROR_SLOW: u8 = 16;
 pub const ERROR_RECOVERY_MARKER: u8 = 17;
 pub const ERROR_MEDIA_CONFLICT: u8 = 18;
 pub const ERROR_APP_TARGET: u8 = 19;
+pub const ERROR_SETTINGS: u8 = 20;
+pub const ERROR_AUDIO_REQUEST: u8 = 21;
 pub const ERROR_NO_MONITOR: u8 = 1;
 pub const ERROR_NO_ENCODER: u8 = 2;
 pub const ERROR_OUTPUT: u8 = 3;
@@ -163,6 +165,8 @@ pub fn error_key(code: u8) -> &'static str {
         ERROR_WINDOW_BLOCKED => "所选窗口无法捕获（可能已禁止捕获或受保护）",
         ERROR_DISK => "无法写入录制文件（磁盘空间不足或路径不可写）",
         ERROR_APP_TARGET => "目标应用已变更或无法验证，请重新选择窗口。未改录系统声音。",
+        ERROR_SETTINGS => crate::settings::recording::LOAD_ERROR,
+        ERROR_AUDIO_REQUEST => "录制目标或声音设置已变更，请确认后重新开始录制。",
         ERROR_ENCODER_H264 => "FFmpeg 缺少 H.264（libx264）视频编码支持，请更换完整版 FFmpeg",
         ERROR_ENCODER_AAC => "FFmpeg 缺少 AAC 音频编码支持，请关闭声音录制或更换完整版 FFmpeg",
         _ => "录制失败",

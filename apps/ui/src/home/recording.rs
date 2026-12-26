@@ -448,6 +448,9 @@ impl Page {
     pub(super) fn show(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         if !self.visible {
             self.status_known = false;
+            if !self.status.active() && !self.status_sync.command_pending() {
+                self.check_recording_settings();
+            }
         }
         self.visible = true;
         self.status_sync.refresh_targets = true;
@@ -588,6 +591,9 @@ impl Page {
     }
 
     fn require_idle(&mut self, cx: &mut Context<Self>) -> bool {
+        if self.status_sync.command_pending() || self.application_prompt.is_some() {
+            return false;
+        }
         if !self.status.active() {
             return true;
         }
@@ -820,6 +826,24 @@ impl Page {
         self.save_settings(next, cx);
     }
 
+    fn check_recording_settings(&mut self) -> bool {
+        match RecordingSettings::load_for_recording() {
+            Err(reason) => self.message = Some(reason.to_owned()),
+            Ok(settings) if settings == self.settings => return true,
+            Ok(settings) => {
+                self.selected.clone_from(&settings.last_display_id);
+                self.mode.clone_from(&settings.last_mode);
+                self.settings = settings;
+                self.selected_window = 0;
+                self.mic_check = None;
+                self.mic_tick = None;
+                self.status_sync.refresh_targets = true;
+                self.message = Some("录制目标或声音设置已变更，请确认后重新开始录制。".to_owned());
+            }
+        }
+        false
+    }
+
     fn start_recording(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         if self.application_prompt.is_some() || self.status_sync.command_pending() || !self.status_known || self.recovering {
             return;
@@ -836,8 +860,12 @@ impl Page {
         }
         self.probe_task = None;
         self.recovery_message = None;
-        let region = self.mode == "region";
-        let command = if self.mode == "window" {
+        if !self.check_recording_settings() {
+            self.request_status(cx);
+            cx.notify();
+            return;
+        }
+        let request = if self.mode == "window" {
             if self.window_task.is_some()
                 || self.selected_window == 0
                 || !self
@@ -854,9 +882,11 @@ impl Page {
                 self.confirm_application(w, cx);
                 return;
             }
-            RECORD_START_WINDOW | ((self.selected_window as usize) << 8)
-        } else if region {
-            RECORD_REGION
+            self.windows.iter().find(|window| window.handle == self.selected_window)
+                .and_then(|window| window.window_request(&self.settings))
+        } else if self.mode == "region" {
+            self.send_recording_command(RECORD_REGION, cx);
+            return;
         } else {
             if !self
                 .monitors
@@ -875,9 +905,14 @@ impl Page {
                 return;
             }
             self.settings = next;
-            RECORD_START
+            host_recording::RecordingRequest::display(&self.settings)
         };
-        self.send_recording_command(command, cx);
+        if let Some(request) = request {
+            self.send_start_request(request, cx);
+        } else {
+            self.message = Some("录制目标或声音设置已变更，请确认后重新开始录制。".to_owned());
+            cx.notify();
+        }
     }
 
     fn stop_recording(&mut self, cx: &mut Context<Self>) {

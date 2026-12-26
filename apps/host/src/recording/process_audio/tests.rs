@@ -57,15 +57,15 @@ fn pid_reuse_window_replacement_and_microphone_change_revoke_consent() {
     settings.audio_microphone_device_id = "another synthetic microphone".into();
     assert!(!intent.matches(&target, window.created, &settings));
     settings.audio_window_only = false;
-    assert!(request::Intent::new(&window, &settings).is_none());
+    assert!(!intent.matches(&target, window.created, &settings));
 }
 
 #[test]
 fn only_a_live_request_can_supply_an_application_identity() {
     let (window, settings) = selected();
     let intent = request::Intent::new(&window, &settings).unwrap();
-    let ticket = WindowAudioRequest::publish(&intent).unwrap();
-    let cmd = crate::home::RECORD_START_WINDOW | ticket.payload() << 8;
+    let ticket = RecordingRequest::publish(&intent).unwrap();
+    let cmd = ticket.command();
     let payload = (cmd >> 8) as isize;
     assert_eq!(cmd & 0xff, crate::home::RECORD_START_WINDOW);
     assert!(request::scoped(payload));
@@ -74,12 +74,88 @@ fn only_a_live_request_can_supply_an_application_identity() {
     assert!(request::read(payload).is_none());
     assert_eq!(
         resolve(payload, &RecordingSettings::default()).unwrap_err(),
-        ERROR_APP_TARGET
+        ERROR_AUDIO_REQUEST
     );
     assert_eq!(
         resolve(window.handle, &settings).unwrap_err(),
-        ERROR_APP_TARGET
+        ERROR_AUDIO_REQUEST
     );
+}
+
+#[test]
+fn silent_mic_only_and_system_window_requests_reject_changed_or_expired_consent() {
+    let (window, mut settings) = selected();
+    assert!(window.window_request(&settings).is_none());
+    for (playback, scope, mic) in [
+        (false, true, false),
+        (false, true, true),
+        (true, false, false),
+        (true, false, true),
+    ] {
+        settings.audio_system = playback;
+        settings.audio_window_only = scope;
+        settings.audio_microphone = mic;
+        settings.audio_microphone_device_id = "chosen".into();
+        let ticket = window.window_request(&settings).unwrap();
+        let payload = (ticket.command() >> 8) as isize;
+        let intent = request::read(payload).unwrap();
+        assert_eq!(intent.window(&settings), Some(window.handle));
+        assert!(!display_matches(payload, &settings));
+        let mut changed = settings.clone();
+        changed.audio_system = !playback;
+        assert_eq!(resolve(payload, &changed).unwrap_err(), ERROR_AUDIO_REQUEST);
+        changed = settings.clone();
+        changed.audio_microphone = !mic;
+        assert_eq!(resolve(payload, &changed).unwrap_err(), ERROR_AUDIO_REQUEST);
+        if !playback {
+            assert_eq!(
+                resolve(payload, &RecordingSettings::default()).unwrap_err(),
+                ERROR_AUDIO_REQUEST
+            );
+        }
+        if mic {
+            changed = settings.clone();
+            changed.audio_microphone_device_id.clear();
+            assert_eq!(resolve(payload, &changed).unwrap_err(), ERROR_AUDIO_REQUEST);
+        }
+        drop(ticket);
+        assert_eq!(
+            resolve(payload, &settings).unwrap_err(),
+            ERROR_AUDIO_REQUEST
+        );
+    }
+}
+
+#[test]
+fn screen_start_checks_the_exact_audio_selection_and_display() {
+    let mut settings = RecordingSettings {
+        last_display_id: "screen-1".into(),
+        audio_system: false,
+        audio_microphone: true,
+        audio_microphone_device_id: "only-mic".into(),
+        ..Default::default()
+    };
+    let ticket = RecordingRequest::display(&settings).unwrap();
+    let command = ticket.command();
+    assert_eq!(command & 0xff, crate::home::RECORD_START);
+    let payload = (command >> 8) as isize;
+    assert!(display_matches(payload, &settings));
+    assert_eq!(
+        resolve(payload, &settings).unwrap_err(),
+        ERROR_AUDIO_REQUEST
+    );
+    settings.audio_system = true;
+    assert!(!display_matches(payload, &settings));
+    settings.audio_system = false;
+    settings.audio_microphone_device_id.clear();
+    assert!(!display_matches(payload, &settings));
+    settings.audio_microphone_device_id = "only-mic".into();
+    settings.last_display_id = "screen-2".into();
+    assert!(!display_matches(payload, &settings));
+    settings.last_display_id = "screen-1".into();
+    drop(ticket);
+    assert!(!display_matches(payload, &settings));
+    assert!(!display_matches(0, &settings));
 }
 
 #[test]

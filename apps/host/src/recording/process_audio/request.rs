@@ -1,6 +1,6 @@
 //! The existing home command has 56 payload bits. Use a short-lived section
-//! for the full creation time, PID, HWND, window class and microphone choice.
-//! The high bit distinguishes this from a plain Windows handle.
+//! for the selected screen or window identity and exact audio scope. Neither
+//! raw window handles nor unscoped full-screen starts convey user consent.
 use super::*;
 use serde::{Deserialize, Serialize};
 use windows_sys::Win32::{
@@ -16,49 +16,92 @@ const FLAG: usize = 1 << 55;
 const SIZE: usize = 8192;
 
 #[derive(Debug, Serialize, Deserialize, PartialEq, Eq)]
-pub(super) struct Intent {
-    pub hwnd: isize,
-    pid: u32,
-    class: String,
-    created: u64,
-    // No microphone means no microphone, even if settings change while
-    // confirmation is open. An empty ID explicitly means the default input.
+enum Target {
+    Display(String),
+    Window {
+        hwnd: isize,
+        pid: u32,
+        class: String,
+        created: Option<u64>,
+    },
+}
+
+#[derive(Debug, Serialize, Deserialize, PartialEq, Eq)]
+struct Sources {
+    playback: bool,
+    application_only: bool,
+    // None means no microphone. An empty ID means the default input.
     microphone: Option<String>,
 }
 
-fn microphone(settings: &RecordingSettings) -> Option<String> {
-    settings
-        .audio_microphone
-        .then(|| settings.audio_microphone_device_id.clone())
+impl From<&RecordingSettings> for Sources {
+    fn from(settings: &RecordingSettings) -> Self {
+        Self {
+            playback: settings.audio_system,
+            application_only: settings.audio_window_only,
+            microphone: settings
+                .audio_microphone
+                .then(|| settings.audio_microphone_device_id.clone()),
+        }
+    }
+}
+
+#[derive(Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub(super) struct Intent {
+    target: Target,
+    sources: Sources,
 }
 
 impl Intent {
     pub(super) fn new(window: &WindowInfo, settings: &RecordingSettings) -> Option<Self> {
-        if !settings.application_audio() {
+        if settings.application_audio() && !window.application_available() {
             return None;
         }
         Some(Self {
-            hwnd: window.handle,
-            pid: window.pid,
-            class: window.class.clone(),
-            created: window.created?,
-            microphone: microphone(settings),
+            target: Target::Window {
+                hwnd: window.handle,
+                pid: window.pid,
+                class: window.class.clone(),
+                created: window.created,
+            },
+            sources: settings.into(),
         })
+    }
+
+    pub(super) fn display(settings: &RecordingSettings) -> Self {
+        Self {
+            target: Target::Display(settings.last_display_id.clone()),
+            sources: settings.into(),
+        }
+    }
+
+    pub(super) fn window(&self, settings: &RecordingSettings) -> Option<isize> {
+        match self.target {
+            Target::Window { hwnd, .. } if self.sources == Sources::from(settings) => Some(hwnd),
+            _ => None,
+        }
     }
 
     pub(super) fn matches(
         &self,
         target: &WindowTarget,
-        created: Option<u64>,
+        created_now: Option<u64>,
         settings: &RecordingSettings,
     ) -> bool {
-        settings.application_audio()
-            && self.created != 0
-            && Some(self.created) == created
-            && self.hwnd == target.hwnd
-            && self.pid == target.pid
-            && self.class == target.class
-            && self.microphone == microphone(settings)
+        let Target::Window {
+            pid,
+            class,
+            created,
+            ..
+        } = &self.target
+        else {
+            return false;
+        };
+        self.window(settings) == Some(target.hwnd)
+            && *pid == target.pid
+            && class == &target.class
+            && *created == created_now
+            && (!settings.application_audio() || created_now.is_some_and(|t| t != 0))
     }
 }
 
@@ -72,14 +115,22 @@ fn name(payload: usize) -> Vec<u16> {
     ))
 }
 
-pub struct WindowAudioRequest {
+pub struct RecordingRequest {
     payload: usize,
+    command: usize,
     _lease: OwnedHandle,
 }
 
-impl WindowAudioRequest {
-    pub fn payload(&self) -> usize {
-        self.payload
+impl RecordingRequest {
+    pub fn command(&self) -> usize {
+        self.command | self.payload << 8
+    }
+
+    pub fn display(settings: &RecordingSettings) -> Option<Self> {
+        if settings.last_display_id.is_empty() {
+            return None;
+        }
+        Self::publish(&Intent::display(settings))
     }
 
     pub(super) fn publish(intent: &Intent) -> Option<Self> {
@@ -126,6 +177,10 @@ impl WindowAudioRequest {
             UnmapViewOfFile(view);
             Some(Self {
                 payload,
+                command: match intent.target {
+                    Target::Window { .. } => crate::home::RECORD_START_WINDOW,
+                    Target::Display(_) => crate::home::RECORD_START,
+                },
                 _lease: section,
             })
         }
@@ -165,14 +220,23 @@ impl WindowInfo {
         self.created.is_some() && !self.app.is_empty()
     }
 
-    pub fn application_request(&self, settings: &RecordingSettings) -> Option<WindowAudioRequest> {
-        if !self.application_available() {
+    pub fn window_request(&self, settings: &RecordingSettings) -> Option<RecordingRequest> {
+        // Process loopback must go through its own affirmative prompt.
+        if settings.application_audio() {
+            return None;
+        }
+        let intent = Intent::new(self, settings)?;
+        RecordingRequest::publish(&intent)
+    }
+
+    pub fn application_request(&self, settings: &RecordingSettings) -> Option<RecordingRequest> {
+        if !settings.application_audio() || !self.application_available() {
             return None;
         }
         let intent = Intent::new(self, settings)?;
         // The host verifies once more and pins the process across countdown.
         let target = window_target(self.handle).ok()?;
         let _verified = Binding::bind(&target, &intent, settings)?;
-        WindowAudioRequest::publish(&intent)
+        RecordingRequest::publish(&intent)
     }
 }

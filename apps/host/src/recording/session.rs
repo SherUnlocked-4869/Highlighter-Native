@@ -155,9 +155,26 @@ fn spawn_worker(
 }
 
 pub fn start() -> Result<(), &'static str> {
+    // Global full-screen shortcut. The workbench always supplies a request.
+    start_monitor(None)
+}
+
+pub(crate) fn start_display(payload: isize) -> Result<(), &'static str> {
+    start_monitor(Some(payload))
+}
+
+fn settings_for_start() -> Result<RecordingSettings, &'static str> {
+    RecordingSettings::load_for_recording().inspect_err(|_| set_error(ERROR_SETTINGS))
+}
+
+fn start_monitor(request: Option<isize>) -> Result<(), &'static str> {
     let rec = recorder();
     begin_recording(rec)?;
-    let settings = RecordingSettings::load();
+    let settings = settings_for_start()?;
+    if request.is_some_and(|payload| !process_audio::display_matches(payload, &settings)) {
+        set_error(ERROR_AUDIO_REQUEST);
+        return Err(error_key(ERROR_AUDIO_REQUEST));
+    }
     let monitor = if settings.last_display_id.is_empty() {
         cursor_monitor()
     } else {
@@ -193,7 +210,7 @@ pub fn start() -> Result<(), &'static str> {
 pub fn start_window(payload: isize) -> Result<(), &'static str> {
     let rec = recorder();
     begin_recording(rec)?;
-    let settings = RecordingSettings::load();
+    let settings = settings_for_start()?;
     let target = match process_audio::resolve(payload, &settings) {
         Ok(target) => target,
         Err(code) => {
@@ -259,7 +276,7 @@ pub(crate) fn start_region(prepared: RegionStart) -> Result<(), &'static str> {
         host,
         token,
     } = prepared;
-    if settings != RecordingSettings::load() {
+    if RecordingSettings::load_for_recording().as_ref() != Ok(&settings) {
         return Err("录制参数已变更，请重新开始区域录制");
     }
     begin_recording(rec)?;

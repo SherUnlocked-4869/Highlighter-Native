@@ -12,7 +12,7 @@ mod request;
 #[cfg(test)]
 mod tests;
 pub(super) use activation::activate;
-pub use request::WindowAudioRequest;
+pub use request::RecordingRequest;
 
 pub(super) fn created(process: HANDLE) -> Option<u64> {
     let mut start = FILETIME::default();
@@ -83,17 +83,19 @@ fn same_root(pid: u32, window_owner: Option<u32>, wait_result: u32) -> bool {
 }
 
 pub(super) fn resolve(payload: isize, settings: &RecordingSettings) -> Result<WindowTarget, u8> {
-    // A flagged command cannot degrade to a plain HWND even if the one-shot
-    // section expired or the host could not read the current preferences.
-    if request::scoped(payload) {
-        let intent = request::read(payload).ok_or(ERROR_APP_TARGET)?;
-        let mut target = window_target(intent.hwnd)?;
+    let intent = request::read(payload).ok_or(ERROR_AUDIO_REQUEST)?;
+    let hwnd = intent.window(settings).ok_or(ERROR_AUDIO_REQUEST)?;
+    let mut target = window_target(hwnd)?;
+    if settings.application_audio() {
         target.application =
             Some(Binding::bind(&target, &intent, settings).ok_or(ERROR_APP_TARGET)?);
-        return Ok(target);
+    } else if !intent.matches(&target, window_app(target.pid).1, settings) {
+        return Err(ERROR_AUDIO_REQUEST);
     }
-    if settings.application_audio() {
-        return Err(ERROR_APP_TARGET);
-    }
-    window_target(payload)
+    Ok(target)
+}
+
+pub(super) fn display_matches(payload: isize, settings: &RecordingSettings) -> bool {
+    !settings.last_display_id.is_empty()
+        && request::read(payload) == Some(request::Intent::display(settings))
 }

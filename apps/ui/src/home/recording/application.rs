@@ -37,20 +37,24 @@ impl Page {
     }
 
     pub(super) fn application_option(&self, cx: &mut Context<Self>) -> Div {
-        self.spot("仅录目标应用声音",toolbar::entry(false))
+        self.spot("仅录目标应用声音", toolbar::entry(false))
             .child(icon("\u{e8b7}"))
             .child(general::label(
                 "仅录目标应用声音",
                 "包含目标窗口所属进程及其子进程，可能录入同一应用的其他窗口或标签页。麦克风单独设置。",
             ))
-            .child(switch("record-application-audio","仅录目标应用声音",self.settings.audio_window_only)
-                .tab_index(0)
-                .on_click(cx.listener(|this,_,_,cx| {
-                    if !this.require_idle(cx) { return; }
-                    let mut next=this.settings.clone();
-                    next.audio_window_only=!next.audio_window_only;
-                    this.save_settings(next,cx);
-                })))
+            .child(
+                switch("record-application-audio", "仅录目标应用声音", self.settings.audio_window_only)
+                    .tab_index(0)
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        if !this.require_idle(cx) {
+                            return;
+                        }
+                        let mut next = this.settings.clone();
+                        next.audio_window_only = !next.audio_window_only;
+                        this.save_settings(next, cx);
+                    })),
+            )
     }
 
     pub(super) fn confirm_application(&mut self, w: &mut Window, cx: &mut Context<Self>) {
@@ -116,7 +120,7 @@ impl Page {
                             .iter()
                             .any(|candidate| window.same_target(candidate));
                     if valid && let Some(request) = window.application_request(&settings) {
-                        this.send_application_request(request, cx);
+                        this.send_start_request(request, cx);
                     } else {
                         this.message = Some("目标应用或录音设置已变更，请重新确认录制。".into());
                     }

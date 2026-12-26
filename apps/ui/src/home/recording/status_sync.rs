@@ -253,19 +253,19 @@ impl Page {
         self.send_with_scope(cmd, None, cx);
     }
 
-    pub(super) fn send_application_request(
+    pub(super) fn send_start_request(
         &mut self,
-        request: host_recording::WindowAudioRequest,
+        request: host_recording::RecordingRequest,
         cx: &mut Context<Self>,
     ) {
-        let command = RECORD_START_WINDOW | (request.payload() << 8);
+        let command = request.command();
         self.send_with_scope(command, Some(request), cx);
     }
 
     fn send_with_scope(
         &mut self,
         cmd: usize,
-        request: Option<host_recording::WindowAudioRequest>,
+        request: Option<host_recording::RecordingRequest>,
         cx: &mut Context<Self>,
     ) {
         if !self.visible || (!self.status_known && !matches!(cmd, RECORD_STOP | RECORD_SHOW_BAR)) {

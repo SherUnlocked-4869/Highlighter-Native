@@ -1,6 +1,8 @@
 //! Video recording workbench and first-slice status captions (zh-CN / en / zh-TW).
 pub(super) fn lookup(key: &str) -> Option<(&'static str, &'static str)> {
     Some(match key {
+        "无法读取录屏设置，未开始录制。请重新检查声音设置。" => ("Could not read recording settings. Check the audio settings and try again.", "無法讀取錄製設定，未開始錄製。請重新檢查聲音設定。"),
+        "录制目标或声音设置已变更，请确认后重新开始录制。" => ("The target or audio settings changed. Review them and start again.", "錄製目標或聲音設定已變更，請確認後重新開始錄製。"),
         "应用声音中断，未改录系统声音" => ("App audio interrupted. System mix off.", "應用程式聲音中斷，未改錄系統聲音"),
         "请先选择窗口录制，并开启播放声音。" => ("Choose Window recording and turn on playback audio first.", "請先選擇視窗錄製，並開啟播放聲音。"),
         "请先开启播放声音。" => ("Turn on playback audio first.", "請先開啟播放聲音。"),
@@ -553,6 +555,8 @@ fn application_consent_and_interrupted_audio_messages_are_translated_and_searcha
         "应用声音不可用，未改录系统声音",
         "应用声音中断，未改录系统声音",
         "应用声音与麦克风均不可用",
+        "录制目标或声音设置已变更，请确认后重新开始录制。",
+        "无法读取录屏设置，未开始录制。请重新检查声音设置。",
         "目标应用已变更或无法验证，请重新选择窗口。未改录系统声音。",
         "应用声音片段已另存至录制目录下的 PartialAudio，未混入视频。",
         "部分音轨暂未另存，请重试中断录制恢复。",

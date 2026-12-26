@@ -6,7 +6,7 @@ use frame_pipe::{Slot, WriterFrame};
 mod frame_probe;
 mod audio;
 mod process_audio;
-pub use process_audio::WindowAudioRequest;
+pub use process_audio::RecordingRequest;
 pub use audio::MicCheck;
 mod media;
 pub use media::*;
@@ -32,7 +32,7 @@ pub use session::{
     discard, packed_status, pause, resume, show_bar, shutdown, start, start_window, status, stop,
     toggle, toggle_pause,
 };
-pub(crate) use session::{prepare_region, start_region};
+pub(crate) use session::{prepare_region, start_display, start_region};
 use session::timestamp;
 mod status;
 pub use status::*;
