@@ -102,7 +102,7 @@ impl Page {
         let preview = if editing {
             None
         } else {
-            editor::suggestion(f.title.read(cx).query(), &f.ignore, self.at)
+            f.preview.current(f.title.read(cx).query())
         };
         let mut body = column()
             .gap(px(10.))
@@ -114,7 +114,7 @@ impl Page {
                 |d| d.child(muted(tr("已填写的备注会附在每一项后。"))),
             )
             .when_some(preview, |d, p| {
-                let mut label = editor::suggestion_label(&p, self.at);
+                let mut label = editor::suggestion_label(p, now());
                 if !f.date.read(cx).query().trim().is_empty() && p.due.is_some() {
                     label.push_str(tr(" · 以手填截止为准"));
                 }
@@ -124,8 +124,7 @@ impl Page {
                         .child(muted(label).flex_1().text_color(rgb(colors().link)))
                         .child(button("todo-verbatim", "保留原文", "\u{e711}").on_click(
                             cx.listener(|this, _, _, cx| {
-                                this.form.ignore =
-                                    Some(this.form.title.read(cx).query().to_owned());
+                                this.form.preview.dismiss();
                                 cx.notify();
                             }),
                         )),
@@ -491,8 +490,7 @@ impl Page {
                             .child(button(("snooze", i), "10 分钟后提醒", "\u{e823}").on_click(
                                 cx.listener(move |this, _, w, cx| {
                                     if let Some(mut task) = this.board.get(id).cloned() {
-                                        task.remind = Some(now() + 10);
-                                        task.notified = None;
+                                        task.snooze(now());
                                         this.save(Change::Edit(task), Then::Alert(id), w, cx);
                                     }
                                 }),

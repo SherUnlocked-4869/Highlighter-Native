@@ -30,7 +30,7 @@ pub(super) struct Form {
     pub repeat: Option<Repeat>,
     pub related: Vec<u64>,
     pub month: i64,
-    pub ignore: Option<String>,
+    pub preview: TitlePreview,
     pub list_open: bool,
     pub range: u8,
     pub all_lists: bool,
@@ -54,7 +54,7 @@ impl Form {
             repeat: None,
             related: Vec::new(),
             month: 0,
-            ignore: None,
+            preview: Default::default(),
             list_open: false,
             range: 7,
             all_lists: true,
@@ -157,23 +157,56 @@ pub(super) fn needs_review(raw: &str) -> bool {
     text.contains(['\n', '\r']) || text.chars().nth(model::TITLE_LIMIT).is_some()
 }
 
-pub(super) fn suggestion(raw: &str, ignored: &Option<String>, at: i64) -> Option<Task> {
-    if ignored.as_deref() == Some(raw) || needs_review(raw) {
-        return None;
+/// Relative dates are fixed when the user last changed the text. The time of
+/// the last list refresh can be hours earlier, or roll forward before Save.
+#[derive(Default)]
+pub(super) struct TitlePreview {
+    raw: String,
+    task: Option<Task>,
+}
+
+impl TitlePreview {
+    pub fn update(&mut self, text: &str, at: i64) {
+        if text == self.raw {
+            return;
+        }
+        if needs_review(text) || text.trim().is_empty() {
+            *self = Self::default();
+            return;
+        }
+        self.raw = text.to_owned();
+        self.task = model::recognize(text, at);
     }
-    model::recognize(raw, at)
+
+    pub fn current(&self, raw: &str) -> Option<&Task> {
+        self.task.as_ref().filter(|_| self.raw == raw)
+    }
+
+    pub fn dismiss(&mut self) {
+        self.task = None;
+    }
 }
 
 pub(super) fn suggestion_label(task: &Task, at: i64) -> String {
     let mut parts = Vec::new();
     if let Some(due) = task.due {
-        parts.push(format!("截止 {}", time_label(due, at)));
+        parts.push(platform_win::tr_format!(
+            "截止 {}",
+            "Due {}",
+            "截止 {}",
+            time_label(due, at)
+        ));
     }
     if !task.tags.is_empty() {
         parts.push(tags_text(task));
     }
     if let Some(t) = task.remind {
-        parts.push(format!("提醒 {}", time_label(t, at)));
+        parts.push(platform_win::tr_format!(
+            "提醒 {}",
+            "Remind {}",
+            "提醒 {}",
+            time_label(t, at)
+        ));
     }
     parts.join("  ·  ")
 }
@@ -196,7 +229,7 @@ impl Page {
         f.plan = self.view == View::Today;
         f.list = self.filter.list.unwrap_or_default();
         f.color = (self.board.lists.len() % 6) as u8;
-        f.ignore = None;
+        f.preview = Default::default();
         f.list_open = false;
         f.related.clear();
         f.repeat = None;
@@ -314,8 +347,8 @@ impl Page {
         cx.notify();
     }
 
-    fn parse_title(&self, raw: &str, ignore: &Option<String>) -> Task {
-        let mut task = suggestion(raw, ignore, self.at).unwrap_or_else(|| Task {
+    fn parse_title(&self, raw: &str, preview: &TitlePreview) -> Task {
+        let mut task = preview.current(raw).cloned().unwrap_or_else(|| Task {
             title: raw.trim().into(),
             ..Task::default()
         });
@@ -335,7 +368,7 @@ impl Page {
             self.review_input(field.query().to_owned(), Then::Inline, w, cx);
             return;
         }
-        let task = self.parse_title(field.query(), &self.inline_ignore);
+        let task = self.parse_title(field.query(), &self.inline_preview);
         if task.title.trim().is_empty() {
             self.fail("请填写任务标题", cx);
             return;
@@ -367,7 +400,7 @@ impl Page {
                     t.title = title;
                     t
                 } else {
-                    self.parse_title(raw, &f.ignore)
+                    self.parse_title(raw, &f.preview)
                 };
                 if task.title.trim().is_empty() {
                     return Err("请填写任务标题".into());
@@ -414,10 +447,7 @@ impl Page {
                 match slot {
                     DateSlot::Start(_) => task.start = value,
                     DateSlot::Due(_) => task.due = value,
-                    DateSlot::Reminder(_) => {
-                        task.remind = value;
-                        task.notified = None;
-                    }
+                    DateSlot::Reminder(_) => task.set_reminder(value),
                     _ => unreachable!(),
                 }
                 Change::Edit(task)
@@ -537,16 +567,35 @@ mod tests {
         assert!(!needs_review(&"字".repeat(model::TITLE_LIMIT)));
         assert!(needs_review(&"字".repeat(model::TITLE_LIMIT + 1)));
         assert!(needs_review("第一条\r\n第二条"));
-        assert!(suggestion("明天下午三点交稿\n第二条", &None, 0).is_none());
+        let mut preview = TitlePreview::default();
+        preview.update("明天下午三点交稿\n第二条", 0);
+        assert!(preview.task.is_none());
     }
     #[test]
     fn plain_title_opt_out_is_local_to_the_exact_text() {
         let title = "明天下午三点交稿 #工作";
-        assert!(suggestion(title, &Some(title.into()), 1000).is_none());
-        let draft = suggestion(title, &None, 1000).unwrap();
+        let mut preview = TitlePreview::default();
+        preview.update(title, 1000);
+        let draft = preview.current(title).unwrap();
         assert_eq!(draft.title, "交稿");
         assert_eq!(draft.due, Some(1440 + 15 * 60));
         assert_eq!(draft.tags, vec!["工作"]);
+        preview.dismiss();
+        preview.update(title, 1002);
+        assert!(preview.current(title).is_none());
+        preview.update("明天下午三点交稿", 1003);
+        assert!(preview.current("明天下午三点交稿").is_some());
+    }
+    #[test]
+    fn relative_reminders_use_typed_minute_and_save_the_visible_suggestion() {
+        let mut preview = TitlePreview::default();
+        let title = "10分钟后提醒我喝水";
+        preview.update("昨天的草稿", 100);
+        preview.update(title, 760);
+        assert_eq!(preview.current(title).unwrap().remind, Some(770));
+        preview.update(title, 763);
+        assert_eq!(preview.current(title).unwrap().remind, Some(770));
+        assert!(preview.current("刚改的内容").is_none());
     }
     #[test]
     fn tags_and_date_only_deadlines_round_trip() {

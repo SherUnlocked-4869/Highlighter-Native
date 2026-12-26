@@ -416,7 +416,7 @@ impl Page {
                         match then {
                             Then::Inline => {
                                 input::sync_text(&this.inline, "", w, cx);
-                                this.inline_ignore = None;
+                                this.inline_preview = Default::default();
                                 w.focus(&this.inline.focus_handle(cx), cx);
                             }
                             Then::Compose(true) => {

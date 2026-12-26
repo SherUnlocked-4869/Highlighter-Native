@@ -355,7 +355,11 @@ impl Page {
             time_label(done, self.at)
         } else if let Some(date) = t.due {
             let value = time_label(date, self.at);
-            value.strip_prefix("今天 ").unwrap_or(&value).to_owned()
+            value
+                .strip_prefix(tr("今天"))
+                .and_then(|rest| rest.strip_prefix(' '))
+                .unwrap_or(&value)
+                .to_owned()
         } else {
             String::new()
         };

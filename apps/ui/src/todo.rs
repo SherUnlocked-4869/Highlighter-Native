@@ -124,7 +124,7 @@ pub(crate) struct Page {
     checked: HashSet<u64>,
     search: Option<Input>,
     inline: Input,
-    inline_ignore: Option<String>,
+    inline_preview: editor::TitlePreview,
     menu: Option<Menu>,
     dialog: Option<Dialog>,
     dialog_first: FocusHandle,
@@ -164,7 +164,15 @@ impl Page {
         inline.update(cx, |f, _| f.preserve_pasted_lines(true));
         let form = Form::new(w, cx);
         for input in form.inputs().into_iter().chain([&inline]) {
-            cx.observe(input, |this, _, cx| {
+            cx.observe(input, |this, changed, cx| {
+                let field = changed.read(cx);
+                if !field.composing() {
+                    if changed == this.inline {
+                        this.inline_preview.update(field.query(), now());
+                    } else if changed == this.form.title && this.dialog == Some(Dialog::Compose) {
+                        this.form.preview.update(field.query(), now());
+                    }
+                }
                 this.mark(cx);
                 cx.notify();
             })
@@ -194,7 +202,7 @@ impl Page {
             checked: HashSet::new(),
             search: None,
             inline,
-            inline_ignore: None,
+            inline_preview: Default::default(),
             menu: None,
             dialog: None,
             dialog_first: cx.focus_handle().tab_index(0).tab_stop(true),

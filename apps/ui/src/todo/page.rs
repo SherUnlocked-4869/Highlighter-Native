@@ -263,7 +263,7 @@ impl Page {
     pub(super) fn inline(&self, cx: &Context<Self>) -> Div {
         let c = colors();
         let raw = self.inline.read(cx).query();
-        let preview = editor::suggestion(raw, &self.inline_ignore, self.at);
+        let preview = self.inline_preview.current(raw);
         column()
             .flex_none()
             .pt(px(5.))
@@ -275,13 +275,13 @@ impl Page {
                         .gap(px(6.))
                         .px(px(5.))
                         .child(
-                            muted(editor::suggestion_label(&s, self.at))
+                            muted(editor::suggestion_label(s, now()))
                                 .flex_1()
                                 .text_color(rgb(c.link)),
                         )
                         .child(small("ignore-inline", "保留原文", "\u{e711}").on_click(
                             cx.listener(|this, _, _, cx| {
-                                this.inline_ignore = Some(this.inline.read(cx).query().to_owned());
+                                this.inline_preview.dismiss();
                                 cx.notify();
                             }),
                         )),

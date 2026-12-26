@@ -235,13 +235,15 @@ impl Page {
                                 )
                             })),
                     )
-                    .child(
-                        small(("todo-step-promote", i), "转为独立任务", "\u{e8a7}").on_click(
-                            cx.listener(move |this, _, w, cx| {
-                                this.save(Change::Promote(id, i), Then::Stay, w, cx);
-                            }),
-                        ),
-                    )
+                    .when(t.active(), |row| {
+                        row.child(
+                            small(("todo-step-promote", i), "转为独立任务", "\u{e8a7}").on_click(
+                                cx.listener(move |this, _, w, cx| {
+                                    this.save(Change::Promote(id, i), Then::Stay, w, cx);
+                                }),
+                            ),
+                        )
+                    })
                     .child(
                         small(("todo-step-drop", i), "删除步骤", "\u{e711}").on_click(cx.listener(
                             move |this, _, w, cx| {
