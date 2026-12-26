@@ -321,8 +321,8 @@ pub(super) fn load(
         let rest = if !previous && header[20] & HAS_PAIRS != 0 {
             let (raw, rest) = rest.split_at_checked(PAIR_BYTES).ok_or_else(bad)?;
             let mut bits = Pairs::default();
-            for (word, chunk) in bits.iter_mut().zip(raw.chunks_exact(8)) {
-                *word = u64::from_le_bytes(chunk.try_into().unwrap());
+            for (word, &chunk) in bits.iter_mut().zip(raw.as_chunks::<8>().0) {
+                *word = u64::from_le_bytes(chunk);
             }
             let _ = pairs.set(bits);
             rest
