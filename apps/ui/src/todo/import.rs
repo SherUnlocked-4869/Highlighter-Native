@@ -35,6 +35,7 @@ pub(crate) struct Import {
     lists: Vec<List>,
     list: u64,
     list_open: bool,
+    reassigned: bool,
     star: bool,
     plan: bool,
     standalone: bool,
@@ -47,10 +48,24 @@ pub(crate) struct Import {
 
 impl EventEmitter<ImportEvent> for Import {}
 
+fn destinations(mut lists: Vec<List>, selected: u64) -> (Vec<List>, u64) {
+    lists.retain(|list| list.id != 0);
+    lists.insert(
+        0,
+        List {
+            id: 0,
+            name: platform_win::locale::tr("收件箱").into(),
+            color: 0,
+        },
+    );
+    let available = lists.iter().any(|list| list.id == selected);
+    (lists, if available { selected } else { 0 })
+}
+
 impl Import {
     pub(crate) fn new(
         transfer: Transfer,
-        mut lists: Vec<List>,
+        lists: Vec<List>,
         list: u64,
         w: &mut Window,
         cx: &mut Context<Self>,
@@ -79,19 +94,7 @@ impl Import {
             }
         })
         .detach();
-        lists.insert(
-            0,
-            List {
-                id: 0,
-                name: platform_win::locale::tr("收件箱").into(),
-                color: 0,
-            },
-        );
-        let list = if lists.iter().any(|l| l.id == list) {
-            list
-        } else {
-            0
-        };
+        let (lists, target) = destinations(lists, list);
         Self {
             source: transfer.source,
             attach: transfer.reference.is_some(),
@@ -101,8 +104,9 @@ impl Import {
             draft: Draft::new(raw),
             mode: ImportMode::One,
             lists,
-            list,
+            list: target,
             list_open: false,
+            reassigned: target != list,
             star: false,
             plan: false,
             standalone: false,
@@ -117,6 +121,21 @@ impl Import {
     pub(crate) fn standalone(mut self) -> Self {
         self.standalone = true;
         self
+    }
+
+    /// Another panel may rename or delete a list while this review is open.
+    /// Never replace the editor, its selection or the checked rows on reload.
+    pub(crate) fn set_lists(&mut self, lists: Vec<List>, cx: &mut Context<Self>) {
+        let (lists, target) = destinations(lists, self.list);
+        if self.lists == lists {
+            return;
+        }
+        self.lists = lists;
+        if target != self.list {
+            self.list = target;
+            self.reassigned = true;
+        }
+        cx.notify();
     }
 
     /// Keep unfinished date input visible and validate it only at submission.
@@ -239,4 +258,21 @@ impl Import {
             _ => (),
         }
     }
+}
+
+#[test]
+fn refreshed_destinations_preserve_valid_ids_and_offer_one_inbox() {
+    let named = |id, name: &str| List {
+        id,
+        name: name.into(),
+        color: 1,
+    };
+    let (lists, selected) = destinations(vec![named(8, "renamed"), named(0, "obsolete")], 8);
+    assert_eq!(selected, 8);
+    assert_eq!(lists.iter().map(|l| l.id).collect::<Vec<_>>(), [0, 8]);
+    assert_eq!(lists[1].name, "renamed");
+    let (lists, selected) = destinations(vec![named(9, "renamed")], 8);
+    assert_eq!(selected, 0);
+    assert_eq!(lists[0].id, 0);
+    assert_eq!(destinations(vec![], 0).1, 0);
 }

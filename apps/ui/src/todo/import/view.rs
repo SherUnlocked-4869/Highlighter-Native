@@ -217,6 +217,7 @@ impl Import {
                             choice(("conversion-list", id), item.name.clone(), id == self.list)
                                 .on_click(cx.listener(move |this, _, _, cx| {
                                     this.list = id;
+                                    this.reassigned = false;
                                     this.list_open = false;
                                     this.changed(cx);
                                 }))
@@ -341,10 +342,20 @@ impl Render for Import {
                     .on_click(cx.listener(|this, _, _, cx| this.cancel(cx))),
             );
         let foot = column()
+            .id(("conversion-footer", self.list))
             .flex_none()
             .gap(px(6.))
             .px(px(16.))
             .py(px(10.))
+            .when(self.reassigned && self.error.is_none(), |d| {
+                d.child(div().text_size(px(12.)).text_color(rgb(c.warning)).child(
+                    platform_win::locale::pick(
+                        "原清单已删除，已改为收件箱。请确认后创建。",
+                        "List removed. Confirm Inbox or choose another list.",
+                        "原清單已刪除，已改為收件匣。請確認後建立。",
+                    ),
+                ))
+            })
             .when_some(self.error.as_ref(), |d, message| {
                 d.child(
                     div()
