@@ -7,6 +7,34 @@ pub(super) fn relevant_alert(t: &Task, at: i64) -> bool {
     t.active() && t.remind.is_some_and(|minute| minute <= at)
 }
 
+/// A tool or a shell notification can request navigation during an editor.
+/// Keep the latest explicit jump separately from the combined alert set.
+#[derive(Default)]
+pub(super) struct PendingOpen {
+    alerts: Vec<u64>,
+    jump: Option<u64>,
+}
+
+impl PendingOpen {
+    fn enqueue(&mut self, ids: Vec<u64>, alerts: bool) {
+        if alerts {
+            let mut seen: HashSet<_> = self.alerts.iter().copied().collect();
+            self.alerts
+                .extend(ids.into_iter().filter(|id| seen.insert(*id)));
+        } else if let Some(id) = ids.first() {
+            self.jump = Some(*id);
+        }
+    }
+
+    fn take(&mut self) -> Option<(Vec<u64>, bool)> {
+        if self.alerts.is_empty() {
+            self.jump.take().map(|id| (vec![id], false))
+        } else {
+            Some((std::mem::take(&mut self.alerts), true))
+        }
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Then {
     Stay,
@@ -171,7 +199,7 @@ impl Page {
         if ids.is_empty() {
             return;
         }
-        self.opening = Some((ids, alerts));
+        self.opening.enqueue(ids, alerts);
         if self.modal() {
             self.toast("处理完当前草稿后会打开提醒或指定的任务", cx);
         }
@@ -179,19 +207,20 @@ impl Page {
     }
 
     pub(super) fn show_request(&mut self, w: &mut Window, cx: &mut Context<Self>) {
-        if self.modal() || !self.loaded {
+        if self.modal() || !self.loaded || self.loading || self.saving {
             return;
         }
-        let Some((mut ids, alerts)) = self.opening.take() else {
-            return;
-        };
-        let at = now();
-        ids.retain(|&id| {
-            self.rows
-                .task(&self.board, id)
-                .is_some_and(|t| !alerts || relevant_alert(t, at))
-        });
-        if let Some(&first) = ids.first() {
+        while let Some((mut ids, alerts)) = self.opening.take() {
+            let at = now();
+            ids.retain(|&id| {
+                self.rows
+                    .task(&self.board, id)
+                    .is_some_and(|t| !alerts || relevant_alert(t, at))
+            });
+            let Some(&first) = ids.first() else {
+                self.toast("此任务已处理或已被移除", cx);
+                continue;
+            };
             self.multi = false;
             self.checked.clear();
             self.open_task(first, w, cx);
@@ -200,8 +229,7 @@ impl Page {
                 self.alert_offset = 0;
                 self.open_dialog(Dialog::Alerts, w, cx);
             }
-        } else {
-            self.toast("此任务已处理或已被移除", cx);
+            break;
         }
     }
 
@@ -470,6 +498,18 @@ impl Page {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn queued_notifications_and_widget_jumps_survive_the_same_editor() {
+        let mut queue = PendingOpen::default();
+        queue.enqueue(vec![1, 3], true);
+        queue.enqueue(vec![4], false);
+        queue.enqueue(vec![3, 2, 2], true);
+        queue.enqueue(vec![7], false);
+        assert_eq!(queue.take(), Some((vec![1, 3, 2], true)));
+        assert_eq!(queue.take(), Some((vec![7], false)));
+        assert_eq!(queue.take(), None);
+    }
 
     #[test]
     fn stale_notice_drops_snoozed_completed_and_cancelled_tasks() {

@@ -131,6 +131,7 @@ impl Page {
         cx.subscribe_in(&preview, w, |this, _, _: &Closed, w, cx| {
             this.source_preview = None;
             w.focus(&this.focus, cx);
+            this.show_request(w, cx);
             cx.notify();
         })
         .detach();

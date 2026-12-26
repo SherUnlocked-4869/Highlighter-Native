@@ -459,6 +459,7 @@ impl Page {
                             .on_click(cx.listener(move |this, _, w, cx| {
                                 this.dialog = None;
                                 this.open_task(id, w, cx);
+                                this.show_request(w, cx);
                             })),
                     )
                     .when(blocked, |d| {
@@ -481,6 +482,7 @@ impl Page {
                                     move |this, _, w, cx| {
                                         this.dialog = None;
                                         this.open_task(target, w, cx);
+                                        this.show_request(w, cx);
                                     },
                                 )),
                             )

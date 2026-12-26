@@ -29,11 +29,11 @@ mod session;
 mod source;
 mod timeline;
 use action::Change;
-use model::Bulk;
 use controls::*;
 pub(crate) use desktop::launch;
 use editor::Form;
 use import::{Import, ImportEvent};
+use model::Bulk;
 use timeline::Timeline;
 
 type Input = Entity<input::TextInput>;
@@ -115,7 +115,7 @@ pub(crate) struct Page {
     at: i64,
     alert_ids: Vec<u64>,
     alert_offset: usize,
-    opening: Option<(Vec<u64>, bool)>,
+    opening: session::PendingOpen,
     view: View,
     sort: Sort,
     filter: Filter,
@@ -193,7 +193,7 @@ impl Page {
             at: now(),
             alert_ids: vec![],
             alert_offset: 0,
-            opening: None,
+            opening: Default::default(),
             view: View::Next,
             sort: Sort::Due,
             filter: Default::default(),
@@ -311,6 +311,7 @@ impl Page {
         } else {
             w.focus(self.return_focus.take().as_ref().unwrap_or(&self.focus), cx);
         }
+        self.show_request(w, cx);
         cx.notify();
     }
 
