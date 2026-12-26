@@ -1,8 +1,13 @@
 # Highlighter Native 新会话交接
 
-2026-12-26 · `Highlighter-Native` · `main` · Windows 11 x64 · Rust / GPUI 0.3.0 / Win32
+2026-12-27 · `Highlighter-Native` · `main` · Windows 11 x64 · Rust / GPUI 0.3.0 / Win32
 
 ## 新会话从这里接手
+
+<a id="todo-feedback-20261226"></a>
+**2026-12-27 · 待办六项实机反馈已修复源码，待用户复验。** 用户提供的《待办事项验证》未标注实测构建号。改动范围 `7585baa..e6c7c2f`。待办页内置清单侧栏，默认分类改为「未分类」。新建可加标签，日期改用紧凑日历和时分滑块。详情增加创建时间，查询栏直接组合关键字、已有标签及截止和创建日期区间。点击「桌面小窗」时主窗不再同步等候管道或托盘回复。
+
+**交付状态**　[开发与离线核验](progress.md#todo-feedback-20261226)通过。尚未为本轮修改制作 Setup，下面的 0.9.4.4 不包含修复。下次制包请同时更新宿主和主窗，保留手选安装目录。由用户安装后按[复验步骤](todo/validation.md#todo-feedback-20261226)先试首次和重复唤起小窗。升级前在「设置 → 数据与备份」勾选「待办清单」备份。旧任务和旧清单缺少创建时间时显示「未记录」。
 
 <a id="latest-build"></a>
 **2026-12-26 23:25 · 0.9.4.4 待办增强版已制包，用户自行安装。** [x64 安装包](../dist/history/0.9.4-20261226.2324.00004/Highlighter-Native-Setup-0.9.4-x64.exe) · [SHA-256](../dist/history/0.9.4-20261226.2324.00004/Highlighter-Native-Setup-0.9.4-x64.exe.sha256) · [构建清单](../dist/history/0.9.4-20261226.2324.00004/build.json)。构建号 **`20261226.2324.00004`**，源码 `89f0d80473a6`。在首版待办的基础上增加周历和月历、拖动排期、自定义智能清单、多次提醒、小窗透明度与贴边收起、依赖关系图。见[制包核验](progress.md#todo-enhancements-setup-20261226)和[六项实机验收步骤](todo/validation.md#todo-enhancements)。安装包未签名，未安装或启动产品，实机效果待用户确认。
