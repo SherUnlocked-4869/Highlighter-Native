@@ -152,10 +152,10 @@ impl Monitor {
             return View::Remaining(Limit::Tracks, 0);
         }
         // Known imminent format limits still matter if the volume goes away.
-        if let Some(seconds) = s.audio.wave_seconds.filter(|s| *s <= 300) {
-            if rate.is_none() || missing.is_some() {
-                return View::Remaining(Limit::Wave, seconds);
-            }
+        if let Some(seconds) = s.audio.wave_seconds.filter(|s| *s <= 300)
+            && (rate.is_none() || missing.is_some())
+        {
+            return View::Remaining(Limit::Wave, seconds);
         }
         if let Some(failure) = missing {
             return failure;

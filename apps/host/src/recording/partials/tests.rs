@@ -245,7 +245,7 @@ fn saved_video_is_not_republished_when_fragment_is_retried() {
     fs::write(session.join(RECOVERED_MARKER), b"done").unwrap();
     fs::write(case.0.join(PARTS), b"occupied").unwrap();
     let pending = || pending_sessions_in(&case.0.join(RECORDING_TMP_DIR));
-    assert_eq!(pending(), [session.clone()]);
+    assert_eq!(pending(), std::slice::from_ref(&session));
     let result = recovery::recover_sessions(pending(), &case.0);
     assert_eq!(result, RECOVERY_DONE | (1 << 56));
     fs::remove_file(case.0.join(PARTS)).unwrap();
