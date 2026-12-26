@@ -92,7 +92,7 @@ fn reselecting_preserves_unchecked_work_without_transferring_it_to_the_new_recip
     let mut t = sample();
     assert!(t.limit_to(choose(2, "NEVER_RESEND"), recipient()));
     apply_progress(&mut t, None, 1, vec![(2, "旧译文".into())]);
-    assert!(t.revise(2, "手工校正".into(), true));
+    assert!(t.revise(2, "手工校正", true));
     let mut next = recipient();
     next.address = "https://second.invalid".into();
     assert!(t.limit_to(choose(3, "Only new"), next.clone()));

@@ -492,8 +492,10 @@ impl View {
 
 #[test]
 fn first_translation_always_has_a_separate_text_review_action() {
-    let mut view = View::default();
-    view.visible = true;
+    let mut view = View {
+        visible: true,
+        ..Default::default()
+    };
     assert!(!view.can_proofread());
     view.result = Some(ResultText {
         text: "one".into(),
