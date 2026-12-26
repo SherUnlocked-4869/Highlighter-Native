@@ -57,7 +57,12 @@ pub(super) fn capture_one(
         completed: false,
     };
     let mut input = partials::Input::start(session, source).ok()?;
-    capture(&mut input.file).ok()?;
+    if let Err(error) = capture(&mut input.file) {
+        if error == audio::WAVE_LIMIT && let Ok(mut status) = status.lock() {
+            status.audio_warning = AUDIO_WARNING_WAVE_LIMIT;
+        }
+        return None;
+    }
     let path = input.complete().ok()?;
     guard.completed = true;
     Some(MixTrack { source, gain, path })

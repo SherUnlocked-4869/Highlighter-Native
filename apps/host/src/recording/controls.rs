@@ -60,6 +60,7 @@ struct Hud {
     style: ink::Style,
     ink_error: bool,
     status: Status,
+    space: space::View,
     markers: markers::Summary,
     confirm: bool,
     pressed: Option<Action>,
@@ -319,6 +320,20 @@ impl Hud {
                 },
                 DT_LEFT,
             );
+            if s.phase == PHASE_RECORDING && !self.more && !self.drawing && !self.confirm {
+                text(
+                    &self.space.label(),
+                    RECT {
+                        left: px(126),
+                        top: px(5),
+                        right: end,
+                        bottom: px(33),
+                    },
+                    if self.space.warn() { 0xffbe65 } else { 0xb5bdca },
+                    12,
+                    DT_LEFT,
+                );
+            }
             text(
                 detail,
                 RECT {
@@ -653,7 +668,13 @@ fn refresh(hwnd: HWND) {
             }
         }
         let marks = markers::summary();
-        changed = hud.status != current || hud.markers != marks;
+        let space = if current.phase == PHASE_RECORDING {
+            space::view()
+        } else {
+            space::View::default()
+        };
+        changed = hud.status != current || hud.markers != marks || hud.space != space;
+        hud.space = space;
         hud.markers = marks;
         hud.status = current.clone();
     });
@@ -956,6 +977,7 @@ pub(super) fn open(target: &RunTarget, settings: &RecordingSettings) -> bool {
         style: ink::Style::default(),
         ink_error: false,
         status: status(),
+        space: space::View::default(),
         markers: Default::default(),
         confirm: false,
         pressed: None,

@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
 use windows_sys::Win32::Storage::FileSystem::{FILE_ATTRIBUTE_REPARSE_POINT, FILE_SHARE_READ};
 
-const SPOOL: [&str; 2] = ["system.capture.wav", "mic.capture.wav"];
+pub(super) const SPOOL: [&str; 2] = ["system.capture.wav", "mic.capture.wav"];
 const CLAIM: [&str; 2] = ["system.capture.json", "mic.capture.json"];
 const PARTS: &str = "PartialAudio";
 #[cfg(test)]

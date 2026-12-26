@@ -36,6 +36,28 @@ use windows::{
 const SILENCE_STEP: usize = 16 * 1024;
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 const MIX_RATE: u32 = 48_000;
+pub(super) const WAVE_LIMIT: &str = "WAV size limit";
+
+struct WaveData {
+    bytes: u64,
+    capacity: u64,
+}
+
+impl WaveData {
+    fn new(header_bytes: usize) -> Self {
+        Self { bytes: 0, capacity: super::space::MAX_WAV_BYTES.saturating_sub(header_bytes as u64) }
+    }
+
+    // Never wrap the RIFF length or write half a sample frame at the limit.
+    // The interrupted-input path can then rescue all prior complete packets.
+    fn check(&self, packet: usize) -> Result<(), String> {
+        if packet as u64 > self.capacity.saturating_sub(self.bytes) {
+            Err(WAVE_LIMIT.to_owned())
+        } else {
+            Ok(())
+        }
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Source {
@@ -161,8 +183,15 @@ fn capture_endpoint(
     file.write_all(&header)
         .map_err(|e| format!("{name} wav header: {e}"))?;
     let data_size_pos = 24u64 + format_bytes.len() as u64;
-    let mut data_len = 0u64;
+    let mut data_len = WaveData::new(header.len());
     unsafe { client.Start() }.map_err(|e| format!("{name} start: {e}"))?;
+    struct Running<'a>(&'a IAudioClient);
+    impl Drop for Running<'_> {
+        fn drop(&mut self) {
+            let _ = unsafe { self.0.Stop() };
+        }
+    }
+    let running = Running(&client);
     super::inputs::report(source, true);
     loop {
         if stop.load(Ordering::Acquire) {
@@ -174,7 +203,7 @@ fn capture_endpoint(
             continue;
         }
         let target = clock.elapsed().saturating_sub(Duration::from_millis(8));
-        let written = Duration::from_secs_f64(data_len as f64 / average_rate as f64);
+        let written = Duration::from_secs_f64(data_len.bytes as f64 / average_rate as f64);
         if target > written + Duration::from_millis(45) {
             pad_silence(
                 file,
@@ -186,9 +215,9 @@ fn capture_endpoint(
         }
         thread::sleep(Duration::from_millis(5));
     }
-    let _ = unsafe { client.Stop() };
+    drop(running);
     let total_active = clock.elapsed();
-    let written = Duration::from_secs_f64(data_len as f64 / average_rate as f64);
+    let written = Duration::from_secs_f64(data_len.bytes as f64 / average_rate as f64);
     if total_active > written + Duration::from_millis(45) {
         pad_silence(
             file,
@@ -203,11 +232,13 @@ fn capture_endpoint(
         .map_err(|e| format!("{name} wav end: {e}"))?;
     file.seek(SeekFrom::Start(4))
         .map_err(|e| format!("{name} wav riff seek: {e}"))?;
-    file.write_all(&((file_len.saturating_sub(8)) as u32).to_le_bytes())
+    let riff = u32::try_from(file_len.saturating_sub(8)).map_err(|_| WAVE_LIMIT.to_owned())?;
+    file.write_all(&riff.to_le_bytes())
         .map_err(|e| format!("{name} wav riff size: {e}"))?;
     file.seek(SeekFrom::Start(data_size_pos))
         .map_err(|e| format!("{name} wav data seek: {e}"))?;
-    file.write_all(&(data_len.min(u64::from(u32::MAX)) as u32).to_le_bytes())
+    let data_size = u32::try_from(data_len.bytes).map_err(|_| WAVE_LIMIT.to_owned())?;
+    file.write_all(&data_size.to_le_bytes())
         .map_err(|e| format!("{name} wav data size: {e}"))?;
     file.flush().map_err(|e| format!("{name} wav flush: {e}"))?;
     Ok(())
@@ -474,7 +505,7 @@ pub(super) fn list_microphones() -> Vec<(String, String)> {
 
 fn drain(
     capture: &IAudioCaptureClient,
-    data_len: &mut u64,
+    data_len: &mut WaveData,
     file: &mut File,
     block_align: usize,
     source: Source,
@@ -505,16 +536,17 @@ fn drain(
                 && stamp >= after
                 && frames > 0
             {
-                let bytes = (frames as usize)
-                    .saturating_mul(block_align)
-                    .min(16 * 1024 * 1024);
+                let bytes = (frames as usize).checked_mul(block_align)
+                    .filter(|n| *n <= 16 * 1024 * 1024)
+                    .ok_or_else(|| format!("{name} invalid packet size"))?;
                 if muted || data.is_null() || flags & AUDCLNT_BUFFERFLAGS_SILENT.0 as u32 != 0 {
                     write_silence(file, data_len, bytes)?;
                 } else {
+                    data_len.check(bytes)?;
                     let slice = unsafe { std::slice::from_raw_parts(data, bytes) };
                     file.write_all(slice)
                         .map_err(|e| format!("{name} write audio: {e}"))?;
-                    *data_len += bytes as u64;
+                    data_len.bytes += bytes as u64;
                 }
             }
             Ok(())
@@ -527,7 +559,7 @@ fn drain(
 
 fn pad_silence(
     file: &mut File,
-    data_len: &mut u64,
+    data_len: &mut WaveData,
     block_align: usize,
     average_rate: u32,
     gap: Duration,
@@ -537,14 +569,15 @@ fn pad_silence(
     write_silence(file, data_len, bytes)
 }
 
-fn write_silence(file: &mut File, data_len: &mut u64, bytes: usize) -> Result<(), String> {
+fn write_silence(file: &mut File, data_len: &mut WaveData, bytes: usize) -> Result<(), String> {
+    data_len.check(bytes)?;
     let zeroes = [0u8; SILENCE_STEP];
     let mut left = bytes;
     while left > 0 {
         let step = left.min(SILENCE_STEP);
         file.write_all(&zeroes[..step])
             .map_err(|e| format!("silence: {e}"))?;
-        *data_len += step as u64;
+        data_len.bytes += step as u64;
         left -= step;
     }
     Ok(())
@@ -629,6 +662,19 @@ fn mix_filter(tracks: &[MixTrack]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn wave_capacity_counts_the_header_and_rejects_a_whole_packet_at_the_limit() {
+        for header in [44, 46, 68] {
+            let mut payload = WaveData::new(header);
+            payload.bytes = (payload.capacity / 8 - 1) * 8;
+            assert!(payload.check(8).is_ok());
+            let before = payload.bytes;
+            assert_eq!(payload.check(16).unwrap_err(), WAVE_LIMIT);
+            assert_eq!(payload.bytes, before);
+            assert!(payload.bytes + header as u64 + 8 <= super::super::space::MAX_WAV_BYTES);
+        }
+    }
 
     fn track(name: &str, gain: u32, source: Source) -> MixTrack {
         MixTrack {

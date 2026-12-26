@@ -19,6 +19,7 @@ use encoder::{
 mod publication;
 mod partials;
 mod inputs;
+mod space;
 mod recovery;
 pub use recovery::{RECOVERY_BUSY, RECOVERY_DONE, recovery_pending};
 pub(crate) use recovery::{begin_recovery, recovery_status};
@@ -1293,7 +1294,9 @@ fn run_recording(
         }
     }
     let paused = rec.paused.clone();
+    let requested = audio_requests.iter().fold(0u8, |mask, (source, _, _)| mask | source.bit());
     let audio_inputs = inputs::Group::start(&session_dir, audio_requests, rec);
+    let storage = space::Watch::start(rec, &session_dir, requested);
     let mut writer = WriterFrame::new(width, height, frame_bytes);
     let mut last_report = Instant::now();
     let mut failure = watchdog.is_err().then_some(ERROR_ENCODER);
@@ -1416,6 +1419,7 @@ fn run_recording(
             }
         }
     }
+    drop(storage);
     let user_stop = rec
         .status
         .lock()

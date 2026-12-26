@@ -1,6 +1,16 @@
 //! Video recording workbench and first-slice status captions (zh-CN / en / zh-TW).
 pub(super) fn lookup(key: &str) -> Option<(&'static str, &'static str)> {
     Some(match key {
+        "麦克风达到 WAV 时长上限" => ("Mic reached WAV limit", "麥克風達到 WAV 時長上限"),
+        "系统声达到 WAV 时长上限" => ("System audio reached WAV limit", "系統聲達到 WAV 時長上限"),
+        "音轨达到 WAV 时长上限" => ("Audio reached the WAV limit", "音軌達到 WAV 時長上限"),
+        "正在估算可录时长" => ("Estimating time left", "正在估算可錄時長"),
+        "分轨目录不可用" => ("Track folder unavailable", "分軌目錄無法使用"),
+        "可录时长未知" => ("Time left unknown", "可錄時長未知"),
+        "录制盘余量" => ("Disk left", "錄製磁碟餘量"),
+        "分轨盘余量" => ("Track disk left", "分軌磁碟餘量"),
+        "WAV 时长余量" => ("WAV time left", "WAV 時長餘量"),
+        "分钟" => ("min", "分鐘"),
         "无法读取 FFmpeg 导出组件，请检查 FFmpeg" => ("Could not query export components. Check FFmpeg.", "無法讀取 FFmpeg 匯出元件，請檢查 FFmpeg"),
         "无法写入导出目录，请检查权限和磁盘" => ("Could not write to the export folder. Check permissions and storage.", "無法寫入匯出目錄，請檢查權限和磁碟"),
         "导出磁盘空间不足" => ("Insufficient disk space for export", "匯出磁碟空間不足"),

@@ -378,7 +378,11 @@ pub fn shutdown() {
 
 fn apply_audio(status: &mut Status, audio: AudioOutcome) {
     status.audio_tracks = audio.tracks;
-    status.audio_warning = audio.warning;
+    if status.audio_warning != AUDIO_WARNING_WAVE_LIMIT
+        || !matches!(audio.warning, AUDIO_WARNING_SYSTEM_FAILED | AUDIO_WARNING_MIC_FAILED | AUDIO_WARNING_ALL_FAILED)
+    {
+        status.audio_warning = audio.warning;
+    }
     status.audio_known = audio.known;
 }
 

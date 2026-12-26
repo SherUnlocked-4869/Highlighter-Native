@@ -37,6 +37,7 @@ pub const AUDIO_WARNING_ALL_FAILED: u8 = 3;
 pub const AUDIO_WARNING_MIX_FAILED: u8 = 4;
 pub const AUDIO_WARNING_MUX_FAILED: u8 = 5;
 pub const AUDIO_WARNING_TRACK_SAVE: u8 = 6;
+pub const AUDIO_WARNING_WAVE_LIMIT: u8 = 7;
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Status {
@@ -55,6 +56,13 @@ pub struct Status {
 }
 impl Status {
     pub fn input_warning(&self) -> Option<&'static str> {
+        if self.audio_warning == AUDIO_WARNING_WAVE_LIMIT {
+            return Some(match self.capture_failed {
+                AUDIO_TRACK_MIC => "麦克风达到 WAV 时长上限",
+                AUDIO_TRACK_SYSTEM => "系统声达到 WAV 时长上限",
+                _ => "音轨达到 WAV 时长上限",
+            });
+        }
         match self.capture_failed {
             AUDIO_TRACK_MIC => Some("麦克风采集中断"),
             AUDIO_TRACK_SYSTEM => Some("系统声音采集中断"),
@@ -95,6 +103,7 @@ pub fn audio_warning_key(code: u8) -> &'static str {
         AUDIO_WARNING_MIX_FAILED => "混音失败，已回退为单一音轨",
         AUDIO_WARNING_MUX_FAILED => "音频合并失败，已保留无声视频",
         AUDIO_WARNING_TRACK_SAVE => "视频已保存，分轨未完整保存，请重试恢复",
+        AUDIO_WARNING_WAVE_LIMIT => "音轨达到 WAV 时长上限",
         _ => "",
     }
 }
