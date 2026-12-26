@@ -394,7 +394,7 @@ impl Page {
             .child(
                 small("todo-delete", "删除任务", "\u{e74d}").on_click(cx.listener(
                     move |this, _, w, cx| {
-                        if this.board.after(id).is_empty() {
+                        if this.board.deletion_dependents(id).is_empty() {
                             this.save(Change::Trash(id, false), Then::Stay, w, cx);
                         } else {
                             this.open_dialog(Dialog::Trash(id), w, cx);
@@ -623,6 +623,7 @@ impl Page {
             .child(
                 div()
                     .id("task-detail-scroll")
+                    .debug_selector(|| "task-detail-scroll".into())
                     .flex_1()
                     .min_h_0()
                     .overflow_y_scroll()

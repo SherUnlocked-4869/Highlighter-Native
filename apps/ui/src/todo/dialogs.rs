@@ -349,7 +349,15 @@ impl Page {
                 d.child(
                     gpui::uniform_list("todo-targets", n, move |range, _, _| {
                         range
-                            .map(|i| text(board.tasks[positions[i]].title.clone()).h(px(25.)))
+                            .map(|i| {
+                                let task = &board.tasks[positions[i]];
+                                text(if task.trash.is_some() {
+                                    format!("{} · {}", tr("回收站"), task.title)
+                                } else {
+                                    task.title.clone()
+                                })
+                                .h(px(25.))
+                            })
                             .collect::<Vec<_>>()
                     })
                     .w_full()
@@ -533,7 +541,7 @@ impl Page {
             Dialog::Trash(id) => column()
                 .gap(px(10.))
                 .child(div().child(tr("以下后续任务会保留，只解除它们与此项的先后关系。")))
-                .child(self.task_preview(self.board.after(id))),
+                .child(self.task_preview(self.board.deletion_dependents(id))),
             Dialog::Erase(id) => column()
                 .gap(px(8.))
                 .child(div().child(tr("永久删除后不能撤销。")))
@@ -696,6 +704,7 @@ impl Page {
             .child(
                 div()
                     .id("todo-dialog-body")
+                    .debug_selector(|| "todo-dialog-body".into())
                     .min_h_0()
                     .overflow_y_scroll()
                     .px(px(18.))
