@@ -10,6 +10,7 @@ pub(super) enum Change {
     Edit(Task),
     Duplicate(u64),
     Complete(u64),
+    Repeat(u64, Option<Repeat>),
     Reopen(u64),
     Skip(u64),
     Trash(u64, bool),
@@ -134,6 +135,10 @@ impl Change {
                 };
                 r.created.push(board.add(copy)?);
                 "已复制任务".into()
+            }
+            Self::Repeat(id, rule) => {
+                board.set_repeat(*id, *rule)?;
+                "已保存修改".into()
             }
             Self::Complete(id) => {
                 let unlocked = board.complete(*id, at)?;
@@ -270,6 +275,34 @@ mod tests {
             title: title.into(),
             ..Task::default()
         }
+    }
+
+    #[test]
+    fn stop_repeating_after_reopening_an_edited_series_is_undoable() {
+        let mut board = Board::default();
+        let first = board
+            .add(Task {
+                repeat: Some(Repeat::Daily),
+                due: Some(1000),
+                ..new_task("原计划")
+            })
+            .unwrap();
+        board.complete(first, 1000).unwrap();
+        let next = board
+            .tasks
+            .iter()
+            .find(|t| t.previous == Some(first))
+            .unwrap()
+            .id;
+        let task = board.get_mut(next).unwrap();
+        task.title = "改动已保留".into();
+        board.reopen(first).unwrap();
+        let (mut changed, _) = Change::Repeat(first, None).apply(&board, 1002).unwrap();
+        assert!(changed.tasks.iter().all(|t| t.repeat.is_none()));
+        assert_eq!(changed.get(next).unwrap().title, "改动已保留");
+        assert_eq!(changed.get(next).unwrap().due, board.get(next).unwrap().due);
+        changed.undo_from(&board);
+        assert_eq!(changed.tasks, board.tasks);
     }
 
     #[test]

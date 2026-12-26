@@ -463,8 +463,8 @@ impl Page {
                 Change::Edit(task)
             }
             Dialog::Repeat(id) => {
-                let mut task = self.form_task(id)?;
-                task.repeat = if matches!(f.repeat, Some(Repeat::After(_))) {
+                self.form_task(id)?;
+                let rule = if matches!(f.repeat, Some(Repeat::After(_))) {
                     let n = f
                         .extra
                         .read(cx)
@@ -478,10 +478,7 @@ impl Page {
                 } else {
                     f.repeat
                 };
-                if task.repeat != f.original.as_ref().and_then(|t| t.repeat) {
-                    task.month_day = None;
-                }
-                Change::Edit(task)
+                Change::Repeat(id, rule)
             }
             Dialog::Steps(id) => {
                 if title.is_empty() {

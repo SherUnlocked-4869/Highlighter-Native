@@ -252,7 +252,7 @@ impl Page {
         {
             let after = matches!(value, Some(Repeat::After(_)));
             let label = if after {
-                "完成后按间隔重复".into()
+                tr("完成后按间隔重复").into()
             } else {
                 detail::repeat_label(value)
             };
@@ -273,9 +273,14 @@ impl Page {
             div()
                 .text_size(px(12.))
                 .text_color(rgb(colors().secondary))
-                .child(
-                    "固定日历沿用原定时间。按间隔重复从本次完成时计算。改动适用于当前和以后各次。",
-                ),
+                .child(tr("固定日历沿用原定时间。按间隔重复从本次完成时计算。改动适用于当前和以后各次。"))
+                .when(self.form.original.as_ref().is_some_and(|t| self.board.tasks.iter().any(|child| child.previous == Some(t.id))), |d| {
+                    d.child(platform_win::locale::pick(
+                        "已生成的后续待办会保留日期和内容，只更新未完成任务的重复规则。",
+                        "Existing occurrences keep their dates and content. Only open tasks get the new rule.",
+                        "已產生的後續待辦會保留日期和內容，只更新未完成任務的重複規則。"
+                    ))
+                }),
         )
     }
 

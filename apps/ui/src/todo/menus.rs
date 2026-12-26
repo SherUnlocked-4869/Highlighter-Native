@@ -203,7 +203,9 @@ impl Page {
                     )
                     .child(
                         choice("todo-stop", tr("结束重复"), false).on_click(cx.listener(
-                            move |this, _, w, cx| this.edit(id, |t| t.repeat = None, w, cx),
+                            move |this, _, w, cx| {
+                                this.save(Change::Repeat(id, None), Then::Stay, w, cx)
+                            },
                         )),
                     );
             }
