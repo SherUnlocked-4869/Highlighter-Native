@@ -147,7 +147,7 @@ impl Page {
                 };
                 let chip = row()
                     .id(("agenda-chip", id as usize))
-                    .debug_selector(move || format!("agenda-chip-{id}").into())
+                    .debug_selector(move || format!("agenda-chip-{id}"))
                     .cursor(gpui::CursorStyle::OpenHand)
                     .on_drag(self.agenda_drag(t), |v, _, _, cx| cx.new(|_| v.clone()))
                     .gap(px(3.))

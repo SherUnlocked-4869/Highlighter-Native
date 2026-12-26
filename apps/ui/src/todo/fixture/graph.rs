@@ -22,6 +22,16 @@ fn graph_nodes_navigation_edit_refresh_and_return_to_detail() {
         assert!(cx.debug_bounds("设置前置").unwrap().right() <= px(width));
         assert!(cx.debug_bounds("查看任务").unwrap().bottom() <= px(height));
     }
+    let from = cx.debug_bounds("graph-plane").unwrap().center() + gpui::point(px(0.), px(112.));
+    let before = cx.debug_bounds("准备材料").unwrap().center();
+    cx.simulate_mouse_down(from, MouseButton::Left, Default::default());
+    let to = from + gpui::point(px(62.), px(0.));
+    cx.simulate_mouse_move(to, MouseButton::Left, Default::default());
+    cx.simulate_mouse_up(to, MouseButton::Left, Default::default());
+    cx.run_until_parked();
+    let after = cx.debug_bounds("准备材料").unwrap().center();
+    assert!(after.x > before.x + px(40.));
+    click(cx, "定位当前任务");
     click(cx, "核对订单");
     click(cx, "放大");
     click(cx, "缩小");
