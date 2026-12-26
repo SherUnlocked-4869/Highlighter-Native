@@ -457,8 +457,10 @@ mod tests {
                 assert_eq!(sample(&base).compare(&sample(&covered)).unwrap().3, 100);
                 assert_eq!(
                     covered
-                        .chunks_exact(4)
-                        .zip(clean.chunks_exact(4))
+                        .as_chunks::<4>()
+                        .0
+                        .iter()
+                        .zip(clean.as_chunks::<4>().0)
                         .filter(|(a, b)| a != b)
                         .count(),
                     7200

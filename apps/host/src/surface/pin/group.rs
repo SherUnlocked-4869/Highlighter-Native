@@ -123,10 +123,10 @@ pub(in crate::surface) fn link(hwnd: HWND) -> Option<Link> {
         }
         let others: Vec<_> = pins
             .iter()
-            .filter_map(|(&other, pin)| {
-                (other != hwnd && pin.editor.pin.group == Some(group) && available(other, pin))
-                    .then(|| Member::new(other, pin))
+            .filter(|(other, pin)| {
+                **other != hwnd && pin.editor.pin.group == Some(group) && available(**other, pin)
             })
+            .map(|(&other, pin)| Member::new(other, pin))
             .collect();
         (!others.is_empty()).then(|| Move {
             group,

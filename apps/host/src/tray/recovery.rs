@@ -71,10 +71,11 @@ impl Registration {
 fn ensure(reason: Reason, modify: impl FnOnce() -> bool, add: impl FnOnce() -> bool) -> bool {
     // Duplicate TaskbarCreated notifications can arrive with a healthy icon.
     // NIM_MODIFY also refreshes the full tooltip and callback without adding a copy.
-    if matches!(reason, Reason::Startup) {
-        add() || modify()
-    } else {
-        modify() || add()
+    // These callbacks perform shell operations. The order matters even
+    // though the boolean expression alone would be commutative.
+    match reason {
+        Reason::Startup => add() || modify(),
+        Reason::Shell | Reason::Timer | Reason::Manual | Reason::Tip => modify() || add(),
     }
 }
 
