@@ -57,6 +57,7 @@ fn destinations(mut lists: Vec<List>, selected: u64) -> (Vec<List>, u64) {
         0,
         List {
             id: 0,
+            created: None,
             name: platform_win::locale::tr("未分类").into(),
             color: 0,
         },
@@ -314,6 +315,7 @@ impl Import {
 fn refreshed_destinations_preserve_valid_ids_and_offer_one_inbox() {
     let named = |id, name: &str| List {
         id,
+        created: None,
         name: name.into(),
         color: 1,
     };

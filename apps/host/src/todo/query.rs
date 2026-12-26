@@ -244,6 +244,10 @@ impl Board {
                     && filter.list.is_none_or(|l| l == t.list)
                     && (!filter.star || t.star)
                     && (!filter.week || t.due.is_some_and(|d| day(d) < day(at) + 7))
+                    && filter.due_range.is_none_or(|range| range.covers(t.due))
+                    && filter
+                        .created_range
+                        .is_none_or(|range| range.covers(t.created))
                     && (filter.tag.is_empty() || t.tags.contains(&filter.tag))
                     && (query.is_empty()
                         || t.title.to_lowercase().contains(&query)

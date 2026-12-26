@@ -305,7 +305,7 @@ impl Page {
         )
     }
 
-    fn edit_list(&self, cx: &Context<Self>) -> Div {
+    fn edit_list(&self, id: u64, cx: &Context<Self>) -> Div {
         let mut palette = row().gap(px(7.));
         for i in 0..6u8 {
             palette = palette.child(
@@ -332,6 +332,9 @@ impl Page {
             .child(tag("清单名称", &self.form.title))
             .child(muted(tr("清单颜色")))
             .child(palette)
+            .when_some(self.board.lists.iter().find(|l| l.id == id), |d, list| {
+                d.child(creation_stamp(list.created))
+            })
     }
 
     fn batch_actions(&self, cx: &Context<Self>) -> Div {
@@ -550,7 +553,7 @@ impl Page {
                 .gap(px(8.))
                 .child(bold(self.form.smart.name.clone()))
                 .child(muted(tr("仅移除这组规则，保留所有任务。"))),
-            Dialog::List(_) => self.edit_list(cx),
+            Dialog::List(id) => self.edit_list(id, cx),
             Dialog::DeleteList(id) => column()
                 .gap(px(9.))
                 .child(div().child(platform_win::tr_format!(

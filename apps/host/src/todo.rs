@@ -50,6 +50,8 @@ pub struct Board {
 #[serde(deny_unknown_fields)]
 pub struct List {
     pub id: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub created: Option<i64>,
     pub name: String,
     pub color: u8,
 }
@@ -58,6 +60,9 @@ pub struct List {
 #[serde(deny_unknown_fields)]
 pub struct Task {
     pub id: u64,
+    /// Local minute of creation. Older records have no reliable timestamp.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub created: Option<i64>,
     pub title: String,
     pub notes: String,
     /// Zero means uncategorized. It is never stored as a named list.
@@ -133,6 +138,37 @@ pub struct Filter {
     pub week: bool,
     pub tag: String,
     pub query: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub due_range: Option<DateRange>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub created_range: Option<DateRange>,
+}
+
+/// Inclusive local calendar days. An absent timestamp never matches a range.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DateRange {
+    pub start: i64,
+    pub end: i64,
+}
+
+impl DateRange {
+    pub fn between(first: i64, second: i64) -> Self {
+        Self {
+            start: first.min(second),
+            end: first.max(second),
+        }
+    }
+
+    fn valid(self) -> bool {
+        self.start <= self.end
+            && clock::DAYS.contains(&self.start)
+            && clock::DAYS.contains(&self.end)
+    }
+
+    fn covers(self, timestamp: Option<i64>) -> bool {
+        timestamp.is_some_and(|t| (self.start..=self.end).contains(&day(t)))
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Hash)]

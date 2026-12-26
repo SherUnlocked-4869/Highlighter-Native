@@ -255,6 +255,15 @@ pub(super) fn tag(label: &'static str, input: &Input) -> Div {
     )
 }
 
+pub(super) fn creation_stamp(at: Option<i64>) -> Div {
+    let value = at
+        .map(format_time)
+        .unwrap_or_else(|| tr("未记录").to_owned());
+    muted(format!("{}  {value}", tr("创建时间")))
+        .debug_selector(|| "created-at".into())
+        .flex_none()
+}
+
 pub(super) fn list_label(board: &Board, id: u64) -> (&str, u8) {
     board
         .lists

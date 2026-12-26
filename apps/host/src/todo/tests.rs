@@ -9,6 +9,116 @@ fn task(name: &str) -> Task {
         ..Task::default()
     }
 }
+#[test]
+fn creation_is_immutable_and_new_occurrences_are_stamped_at_generation() {
+    let mut b = Board::default();
+    let list = b.add_list("项目", 1).unwrap();
+    let list_created = b.lists[0].created.unwrap();
+    b.rename_list(list, "项目二", 3).unwrap();
+    assert_eq!(b.lists[0].created, Some(list_created));
+    let id = b
+        .add(Task {
+            created: Some(0),
+            list,
+            repeat: Some(Repeat::Daily),
+            ..task("新任务")
+        })
+        .unwrap();
+    let mut t = b.get(id).unwrap().clone();
+    let stamp = t.created.unwrap();
+    assert_ne!(stamp, 0);
+    t.created = Some(17);
+    t.notes = "修改".into();
+    b.replace(t).unwrap();
+    assert_eq!(b.get(id).unwrap().created, Some(stamp));
+    let at = minute("2030-03-12 14:02");
+    b.complete(id, at).unwrap();
+    assert_eq!(b.tasks[0].previous, Some(id));
+    assert_eq!(b.tasks[0].created, Some(at));
+    let from = b
+        .import(
+            "一\n二",
+            ImportMode::Split,
+            Task {
+                created: Some(0),
+                ..Task::default()
+            },
+        )
+        .unwrap();
+    let first = b.get(from[0]).unwrap().created.unwrap();
+    assert_ne!(first, 0);
+    assert_eq!(b.get(from[1]).unwrap().created, Some(first));
+    let template = b.make_template("复用", &from).unwrap();
+    assert!(b.templates[0].tasks.iter().all(|t| t.created.is_none()));
+    for key in b.use_template(template).unwrap() {
+        assert!(b.get(key).unwrap().created.is_some());
+    }
+}
+
+#[test]
+fn inclusive_ranges_filter_due_and_created_independently_and_keep_old_records_readable() {
+    let mut b = Board::default();
+    let start = minute("2026-12-31 00:00");
+    let end = minute("2027-01-01 23:59");
+    let mut ids = Vec::new();
+    for (i, (created, due)) in [
+        (Some(start), Some(end)),
+        (Some(end), Some(start)),
+        (None, Some(start)),
+        (Some(start), None),
+        (Some(end + 1), Some(start)),
+        (Some(start), Some(start - 1)),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let id = b
+            .add(Task {
+                due,
+                tags: vec!["日程".into()],
+                ..task(&format!("跨年 {i}"))
+            })
+            .unwrap();
+        b.get_mut(id).unwrap().created = created;
+        ids.push(id);
+    }
+    let range = DateRange::between(day(end), day(start));
+    let mut f = Filter {
+        query: "跨年".into(),
+        tag: "日程".into(),
+        due_range: Some(range),
+        ..Default::default()
+    };
+    let results = |f: &Filter| {
+        let mut hits = b.ids(View::All, Sort::Due, f, start);
+        hits.sort();
+        hits
+    };
+    assert_eq!(results(&f), [ids[0], ids[1], ids[2], ids[4]]);
+    f.created_range = Some(range);
+    assert_eq!(results(&f), ids[..2]);
+    f.due_range = None;
+    assert_eq!(results(&f), [ids[0], ids[1], ids[3], ids[5]]);
+    f.created_range = Some(DateRange::between(day(end), day(end)));
+    assert_eq!(results(&f), [ids[1]]);
+    f.name = "跨年创建".into();
+    b.filters.push(f);
+    let old = b.get(ids[2]).unwrap();
+    let wire = serde_json::to_string(old).unwrap();
+    assert!(!wire.contains("\"created\""));
+    let roundtrip: Board = serde_json::from_slice(&serde_json::to_vec(&b).unwrap()).unwrap();
+    assert_eq!(roundtrip, b);
+    roundtrip.validate().unwrap();
+    b.filters[0].created_range = Some(DateRange {
+        start: day(end),
+        end: day(start),
+    });
+    assert!(b.validate().is_err());
+    b.filters[0].created_range = None;
+    b.get_mut(ids[0]).unwrap().created = Some(i64::MAX);
+    assert!(b.validate().is_err());
+}
+
 fn chain(b: &mut Board) -> [u64; 3] {
     b.import(
         "设计\n\n  开发  \r\n验收",

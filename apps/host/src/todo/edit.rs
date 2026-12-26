@@ -53,6 +53,7 @@ impl Board {
 
     pub fn add(&mut self, mut task: Task) -> Result<u64, String> {
         task.id = self.next_id()?;
+        task.created = Some(super::now());
         task.done = None;
         task.trash = None;
         task.reset_alarms(0);
@@ -71,6 +72,7 @@ impl Board {
         if current.done != task.done || current.trash != task.trash {
             return Err("请使用完成、重新打开或回收站操作更改任务状态。".into());
         }
+        task.created = current.created;
         task.previous = current.previous;
         task.skipped = current.skipped;
         task.align_receipts(current);
@@ -249,6 +251,7 @@ impl Board {
         let id = self.next_id()?;
         self.lists.push(List {
             id,
+            created: Some(super::now()),
             name: name.to_owned(),
             color,
         });

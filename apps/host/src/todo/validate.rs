@@ -38,6 +38,7 @@ impl Task {
         }
         if self.plan.is_some_and(|p| !DAYS.contains(&p))
             || [
+                self.created,
                 self.start,
                 self.due,
                 self.done,
@@ -141,7 +142,12 @@ impl Board {
         let mut lists = HashSet::new();
         let mut names = HashSet::new();
         for l in &self.lists {
-            if l.id == 0 || !named(&l.name) || !names.insert(l.name.trim()) || !lists.insert(l.id) {
+            if l.id == 0
+                || l.created.is_some_and(|at| !DAYS.contains(&day(at)))
+                || !named(&l.name)
+                || !names.insert(l.name.trim())
+                || !lists.insert(l.id)
+            {
                 return Err("清单名称或编号无效、重复。".into());
             }
         }
@@ -165,6 +171,8 @@ impl Board {
             !single(&f.name, 64)
                 || f.tag.chars().count() > 64
                 || f.query.chars().count() > 1024
+                || f.due_range.is_some_and(|r| !r.valid())
+                || f.created_range.is_some_and(|r| !r.valid())
                 || f.list.is_some_and(|id| id != 0 && !lists.contains(&id))
         }) {
             return Err("已保存的筛选条件无效或指向已移除的清单。".into());

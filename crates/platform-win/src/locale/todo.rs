@@ -223,6 +223,8 @@ pub(super) fn lookup(key: &str) -> Option<(&'static str, &'static str)> {
         "备注" => ("Notes", "備註"),
         "添加补充说明（可选）" => ("Add notes (optional)", "新增補充說明（選填）"),
         "时间" => ("Time", "時間"),
+        "创建时间" => ("Created", "建立時間"),
+        "未记录" => ("Not recorded", "未記錄"),
         "标签或间隔" => ("Tags or interval", "標籤或間隔"),
         "输入标签，用空格或逗号分隔" => ("Separate tags with spaces or commas", "輸入標籤，用空格或逗號分隔"),
         "标签，用空格分隔" => ("Tags, separated by spaces", "標籤，以空格分隔"),

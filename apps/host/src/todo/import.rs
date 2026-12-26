@@ -32,6 +32,7 @@ impl Board {
         let retain_excerpt = !base.original.is_empty();
         base.original.clear();
         base.title.clear();
+        base.created = Some(super::now());
         base.reset_alarms(0);
         let first = self.next_id()?;
         let mut tasks = Vec::with_capacity(lines.len());
@@ -124,10 +125,12 @@ impl Board {
             .clone();
         let first = self.next_id()?;
         let mut mapping = HashMap::new();
+        let created = super::now();
         for (i, t) in tasks.iter_mut().enumerate() {
             let next = first.checked_add(i as u64).ok_or("待办编号已满。")?;
             mapping.insert(t.id, next);
             t.id = next;
+            t.created = Some(created);
         }
         for t in &mut tasks {
             for d in &mut t.deps {

@@ -64,6 +64,7 @@ pub(super) fn successor(t: &Task, at: i64, new_id: u64, skip: bool) -> Result<Ta
     let occurrence = next_due(rule, anchor, base, &mut next.month_day)?;
     let delta = occurrence - anchor;
     next.id = new_id;
+    next.created = Some(at);
     next.previous = Some(t.id);
     next.done = None;
     next.skipped = false;

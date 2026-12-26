@@ -497,6 +497,7 @@ impl Page {
                         ))
                     }),
             )
+            .child(creation_stamp(t.created).pl(px(5.)))
             .child(
                 div()
                     .id("inspector-notes")
