@@ -223,7 +223,13 @@ impl View {
         let marking = self.marks.active();
         let ready = self.translated.is_some() && !self.translating && self.plain.is_null();
         let mut buttons = [(Action::HideText, "", 0); 7];
-        if marking {
+        if self.proof.is_some() {
+            buttons[0] = (
+                Action::Proofread,
+                "返回校对",
+                platform_win::locale::pick(80, 122, 80),
+            );
+        } else if marking {
             buttons[..4].copy_from_slice(if compact && screen.h < 120 {
                 &[
                     (Action::Annotate, "退出", 46),
@@ -592,6 +598,35 @@ fn notice(hwnd: HWND, text: &'static str) {
     }
 }
 
+// A proofreader owns the only editable copy. Do not tear down its job from
+// the pin, even before its first frame or while a submission is in flight.
+pub(super) fn protect_proof(hwnd: HWND) -> bool {
+    let Some(pid) =
+        CANVASES.with_borrow(|all| Some(all.get(&hwnd)?.editor.recognition.proof.as_ref()?.pid()))
+    else {
+        return false;
+    };
+    notice(
+        hwnd,
+        platform_win::locale::pick(
+            "请先完成或取消选段翻译",
+            "Finish or cancel the passage review first.",
+            "請先完成或取消選段翻譯",
+        ),
+    );
+    if unsafe { GetForegroundWindow() } == hwnd
+        && let Some(window) = pid.and_then(platform_win::draft::editor_window)
+    {
+        unsafe {
+            if IsIconic(window) != 0 {
+                ShowWindowAsync(window, SW_RESTORE);
+            }
+            SetForegroundWindow(window);
+        }
+    }
+    true
+}
+
 fn refresh_text(hwnd: HWND) {
     let plain = CANVASES.with_borrow(|all| {
         let view = &all.get(&hwnd)?.editor.recognition;
@@ -660,6 +695,9 @@ fn start(
     initial: Option<pin_snapshot::Initial>,
 ) {
     let translate = action == Action::Translate;
+    if matches!(action, Action::Annotate | Action::Translate) && protect_proof(hwnd) {
+        return;
+    }
     if !permit(hwnd, translate) {
         return;
     }
@@ -954,6 +992,9 @@ pub(super) fn action(hwnd: HWND, action: Action) {
     if !session::foreground(hwnd) || pin::interactive_id(hwnd).is_none() {
         return;
     }
+    if action != Action::CopyText && protect_proof(hwnd) {
+        return;
+    }
     if matches!(action, Action::OriginalImage | Action::InlineTranslation) {
         return reading::switch(hwnd, action);
     }
@@ -1065,7 +1106,9 @@ pub(super) fn mark_action(hwnd: HWND, action: Action) {
         return;
     }
     if action == Action::ScanText {
-        scan::begin(hwnd);
+        if !protect_proof(hwnd) {
+            scan::begin(hwnd);
+        }
         return;
     }
     let prior = unsafe { (GetClipboardSequenceNumber(), GetClipboardOwner()) };

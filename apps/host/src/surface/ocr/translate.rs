@@ -188,18 +188,8 @@ pub(super) fn start(hwnd: HWND, id: u64) {
     if !permit(hwnd, true) {
         return;
     }
-    if CANVASES.with_borrow(|all| {
-        all.get(&hwnd)
-            .is_some_and(|c| c.editor.recognition.proof.is_some())
-    }) {
-        return notice(
-            hwnd,
-            platform_win::locale::pick(
-                "请先完成或取消选段翻译",
-                "Finish or cancel the passage review first.",
-                "請先完成或取消選段翻譯",
-            ),
-        );
+    if protect_proof(hwnd) {
+        return;
     }
     let Some((source, supplements)) = CANVASES.with_borrow(|all| {
         let c = all.get(&hwnd)?;

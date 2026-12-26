@@ -129,6 +129,9 @@ pub(super) fn automatic(hwnd: HWND) {
 }
 
 fn show(hwnd: HWND, paragraph: Option<usize>, activate: bool) {
+    if protect_proof(hwnd) {
+        return;
+    }
     let Some(id) = pin::interactive_id(hwnd) else {
         return;
     };

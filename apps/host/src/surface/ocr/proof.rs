@@ -134,7 +134,7 @@ impl Session {
 }
 
 pub(in crate::surface) fn open(hwnd: HWND) {
-    if !session::foreground(hwnd) || !permit(hwnd, true) {
+    if !session::foreground(hwnd) || protect_proof(hwnd) || !permit(hwnd, true) {
         return;
     }
     let Some(id) = pin::interactive_id(hwnd) else {
@@ -187,6 +187,7 @@ pub(in crate::surface) fn open(hwnd: HWND) {
             v.proof = Some(session);
         }
     });
+    unsafe { InvalidateRect(hwnd, null_mut(), 0) };
 }
 
 fn stale() -> &'static str {
@@ -279,6 +280,7 @@ pub(super) fn poll() {
         let closed =
             CANVASES.with_borrow_mut(|all| all.get_mut(&hwnd)?.editor.recognition.proof.take());
         drop(closed);
+        unsafe { InvalidateRect(hwnd, null_mut(), 0) };
     }
 }
 
