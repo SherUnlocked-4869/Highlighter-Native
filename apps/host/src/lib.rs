@@ -673,6 +673,10 @@ unsafe extern "system" fn callback(hwnd: HWND, msg: u32, wp: usize, lp: isize) -
 }
 
 fn close_child(child: UiChild) {
+    close_children(vec![child]);
+}
+
+fn close_children(mut children: Vec<UiChild>) {
     unsafe extern "system" fn close(hwnd: HWND, id: isize) -> i32 {
         unsafe {
             let mut pid = 0;
@@ -694,19 +698,23 @@ fn close_child(child: UiChild) {
         }
         1
     }
+    // Parallel editor windows share the same grace period. Closing a group
+    // must not multiply the installer's exit wait by the editor count.
     for _ in 0..8 {
-        if child.exited() {
+        children.retain(|child| !child.exited());
+        if children.is_empty() {
             return;
         }
-        unsafe {
-            EnumWindows(Some(close), child.id() as _);
+        for child in &children {
+            unsafe {
+                EnumWindows(Some(close), child.id() as _);
+            }
         }
-        if child.wait_ms(250) {
+        if UiChild::wait_all(&children, 250) {
             return;
         }
     }
-    // Only terminate the owned child after its graceful shutdown deadline.
-    child.terminate();
+    UiChild::terminate_all(children);
 }
 fn application_icon() -> Option<HICON> {
     // Same resource as GPUI's window class, sized for the notification area.

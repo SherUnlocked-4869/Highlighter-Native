@@ -252,9 +252,7 @@ pub(crate) fn editors() -> Option<Vec<u32>> {
 }
 
 pub(crate) fn shutdown() {
-    for (_, child) in EDITORS.take() {
-        crate::close_child(child);
-    }
+    crate::close_children(EDITORS.take().into_iter().map(|(_, child)| child).collect());
 }
 
 /// A wake is a hint only. The host always reads its own store and clock.

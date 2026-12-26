@@ -313,11 +313,35 @@ impl UiChild {
         unsafe { WaitForSingleObject(self.process.as_raw_handle(), ms) == WAIT_OBJECT_0 }
     }
 
+    pub fn wait_all(children: &[Self], ms: u32) -> bool {
+        wait_all(children.iter().map(|child| &child.process), ms)
+    }
+
+    pub fn terminate_all(children: Vec<Self>) {
+        // Release all jobs before waiting for any one process to exit. The
+        // remaining process handles still identify the exact original children.
+        let processes: Vec<_> = children.into_iter().map(|child| child.process).collect();
+        if !wait_all(processes.iter(), 1000) {
+            eprintln!("UI exit not confirmed after job closure");
+        }
+    }
+
     pub fn terminate(self) {
         drop(self.job);
         if unsafe { WaitForSingleObject(self.process.as_raw_handle(), 1000) } != WAIT_OBJECT_0 {
             eprintln!("UI exit not confirmed after job closure");
         }
+    }
+}
+
+fn wait_all<'a>(handles: impl Iterator<Item = &'a OwnedHandle>, ms: u32) -> bool {
+    let raw: Vec<_> = handles.map(AsRawHandle::as_raw_handle).collect();
+    match raw.as_slice() {
+        [] => true,
+        [one] => unsafe { WaitForSingleObject(*one, ms) == WAIT_OBJECT_0 },
+        _ => unsafe {
+            WaitForMultipleObjects(raw.len() as u32, raw.as_ptr(), 1, ms) == WAIT_OBJECT_0
+        },
     }
 }
 
@@ -332,6 +356,25 @@ mod tests {
     };
 
     const OWNER: &str = "HL_TEST_UI_JOB_OWNER";
+
+    #[test]
+    fn editor_shutdown_waits_for_the_whole_group_on_one_deadline() {
+        // Manual-reset events stand in for process handles. No app is started.
+        let events: Vec<_> = (0..8)
+            .map(|_| {
+                let event = unsafe { CreateEventW(null(), 1, 0, null()) };
+                assert!(!event.is_null());
+                unsafe { OwnedHandle::from_raw_handle(event) }
+            })
+            .collect();
+        assert!(wait_all(events[..0].iter(), 0));
+        for event in &events {
+            assert!(!wait_all(events.iter(), 0));
+            assert_ne!(unsafe { SetEvent(event.as_raw_handle()) }, 0);
+        }
+        assert!(wait_all(events[..1].iter(), 0));
+        assert!(wait_all(events.iter(), 0));
+    }
 
     #[test]
     fn review_mapping_handle_is_readonly_and_not_inherited() {
