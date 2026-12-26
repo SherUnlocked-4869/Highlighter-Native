@@ -53,14 +53,19 @@ Function TryReserveForInstall
 
   matched:
     StrCpy $Problem "Highlighter Native 暂时没有响应，请等待当前操作完成。"
-    ; 0.9.3.8+ understands busy tasks, but the reply itself can close the
-    ; process before it checks any draft. Warn before that first request.
+    ; The first request can close a host immediately. 0.9.3.8+ checks busy
+    ; tasks, but 0.9.4.0 and .1 still omit annotated captures and long images.
     ClearErrors
     GetDLLVersion "$4" $5 $6
     IfErrors release
     IntCmpU $5 0x00000009 0 query_host query_host
     IntCmpU $6 0x00030008 warn_old_edits query_host 0
-    IntCmpU $6 0x00040000 query_host warn_old_edits query_host
+    IntCmpU $6 0x00040000 warn_partial_edits warn_old_edits 0
+    IntCmpU $6 0x00040001 warn_partial_edits warn_partial_edits query_host
+  warn_partial_edits:
+    StrCpy $Problem "当前版本无法完整检查截图、白板和长图。请保存工作并从托盘退出后重试。"
+    MessageBox MB_OKCANCEL|MB_ICONEXCLAMATION|MB_DEFBUTTON2 "运行中的版本可能漏报未保存的截图标注、白板或长图。请先保存这些内容。点击「确定」后将请求正常退出并继续安装。" /SD IDCANCEL IDOK query_host
+    Goto release
   warn_old_edits:
     StrCpy $Problem "旧版无法检查未保存的编辑。请保存工作并从托盘退出后重试。"
     MessageBox MB_OKCANCEL|MB_ICONEXCLAMATION|MB_DEFBUTTON2 "当前运行的旧版无法汇总未保存的编辑。请先处理截图、白板、贴图、长图、文档和译文草稿。点击「确定」请求正常退出旧版并继续安装。" /SD IDCANCEL IDOK query_host

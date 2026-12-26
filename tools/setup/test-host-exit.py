@@ -32,8 +32,15 @@ def compile_fixture(work, name, case=None):
         "old accept": "0.9.3.21",
         "old cancel": "0.9.3.21",
         "old first": "0.9.3.8",
-        "drafts": "0.9.4.0",
-        "pending write": "0.9.4.1",
+        "partial first": "0.9.4.0",
+        "partial cancel": "0.9.4.1",
+        "partial accept": "0.9.4.1",
+        "partial drafts": "0.9.4.1",
+        "partial recording": "0.9.4.1",
+        "drafts": "0.9.4.2",
+        "pending write": "0.9.4.2",
+        "current accept": "0.9.4.2",
+        "later accept": "0.9.5.0",
     }.get(case, "0.9.3.7")
     if case:
         # Substitute just the version resource (Python's own version is unrelated)
@@ -41,7 +48,7 @@ def compile_fixture(work, name, case=None):
         # process identity, recording checks and WM_CLOSE delivery.
         code = source.read_text(encoding="utf-8")
         code = code.replace('GetDLLVersion "$4"', 'GetDLLVersion "$EXEPATH"')
-        if case in {"old accept", "new zero"}:
+        if case in {"old accept", "new zero", "partial accept", "partial drafts", "partial recording"}:
             code = code.replace("/SD IDCANCEL IDOK query_host", "/SD IDOK IDOK query_host")
         if case != "legacy cancel":
             code = code.replace("/SD IDCANCEL IDOK legacy_approved", "/SD IDOK IDOK legacy_approved")
@@ -173,6 +180,8 @@ def run(work, name):
             "unresponsive": "没有响应", "still running": "尚未退出", "contended": "占用",
             "legacy recording": "录屏", "new zero": "无法确认退出状态",
             "old first": "旧版无法检查", "old cancel": "旧版无法检查",
+            "partial first": "无法完整检查", "partial cancel": "无法完整检查",
+            "partial drafts": "文档与录屏编辑 2，译文草稿 3", "partial recording": "录屏",
             "drafts": "截图、白板、贴图与长图 1，文档与录屏编辑 2，译文草稿 3",
             "pending write": "尚有未保存或正在处理",
         }.get(case, "")
@@ -187,9 +196,13 @@ def run(work, name):
         ("unresponsive", 4), ("still running", 1), ("contended", 1), ("accepted", 1),
         ("legacy accept", 0), ("legacy cancel", 0), ("legacy recording", 0), ("new zero", 0),
         ("old first", 1), ("old cancel", 1), ("old accept", 1),
-        ("drafts", 0x03020105), ("pending write", 5),
+        ("partial first", 1), ("partial cancel", 1), ("partial accept", 1),
+        ("partial drafts", 0x03020105), ("partial recording", 2),
+        ("drafts", 0x03020105), ("pending write", 5), ("current accept", 1), ("later accept", 1),
     ]:
-        if reply == 0 or case.startswith("old ") or case in {"drafts", "pending write"}:
+        if reply == 0 or case.startswith(("old ", "partial ")) or case in {
+            "drafts", "pending write", "current accept", "later accept"
+        }:
             compile_fixture(work, name, case)
         pipe, child = mp.Pipe()
         proc = mp.Process(target=host, args=(child, name, case, reply), daemon=True)
@@ -205,7 +218,9 @@ def run(work, name):
                 extra = kernel.OpenMutexW(0x100000, False, "Local\\" + name)
                 assert extra, case
             previous = {"wrong directory": work, "no previous": ""}.get(case, Path(sys.executable).parent)
-            success = case in ("accepted", "legacy accept", "old accept")
+            success = case in (
+                "accepted", "legacy accept", "old accept", "partial accept", "current accept", "later accept"
+            )
             probe(previous, 0 if success else 2 if case == "legacy cancel" else 10)
             assert proc.is_alive() == (not success and case != "contended"), case
         finally:
@@ -216,8 +231,8 @@ def run(work, name):
             proc.join(5)
         assert proc.exitcode == 0, (case, proc.exitcode)
         expected = [(REQUEST, proc.pid, 1)] if previous and previous != work and reply is not None else []
-        if case in {"old first", "old cancel"}:
-            # The very first request could exit a 0.9.3.8–21 host.
+        if case in {"old first", "old cancel", "partial first", "partial cancel"}:
+            # The first request can close releases that miss some drafts.
             expected = []
         if case == "legacy accept":
             expected.append((WM_CLOSE, 0, 0))
