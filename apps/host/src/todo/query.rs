@@ -300,14 +300,14 @@ fn today(t: &Task, at: i64) -> bool {
     t.active() && (t.due.is_some_and(|d| day(d) <= day(at)) || t.plan.is_some_and(|p| p <= day(at)))
 }
 
-struct Lookup<'a> {
+pub(super) struct Lookup<'a> {
     at: i64,
     tasks: HashMap<u64, &'a Task>,
     lists: HashMap<u64, (usize, &'a str)>,
 }
 
 impl<'a> Lookup<'a> {
-    fn new(b: &'a Board, at: i64) -> Self {
+    pub(super) fn new(b: &'a Board, at: i64) -> Self {
         Self {
             at,
             tasks: b.tasks.iter().map(|t| (t.id, t)).collect(),
@@ -324,7 +324,7 @@ impl<'a> Lookup<'a> {
             .iter()
             .any(|id| self.tasks.get(id).is_none_or(|p| p.active()))
     }
-    fn ready(&self, t: &Task) -> bool {
+    pub(super) fn ready(&self, t: &Task) -> bool {
         t.active() && t.start.is_none_or(|s| s <= self.at) && !self.blocked(t)
     }
     fn matches(&self, t: &Task, view: View) -> bool {
