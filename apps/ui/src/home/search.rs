@@ -304,6 +304,68 @@ pub(super) fn terms(key: &str) -> String {
     }
 }
 
+// Whole tokens only, bound to catalog entries. No fuzzy initials on paths,
+// user content or localized strings, and no expansion of individual letters.
+fn initials(anchor: Anchor, name: &str) -> &'static str {
+    if let Anchor::Command(id) = anchor {
+        return match id {
+            CAPTURE => "qyjt jt",
+            REGION_FULL => "jqqp qpjt",
+            REGION_FOCUS => "jqjdck ckjt",
+            REGION_DELAY => "ycjt",
+            REGION_LONG => "cjt gdjt",
+            REGION_PIN => "jttt",
+            REGION_TABLE => "bgsb jtbgsb",
+            REGION_OCR => "jtsz jtwzsb",
+            REGION_TRANSLATE => "jtfy",
+            REGION_IMAGE_TRANSLATE => "tpfy",
+            REGION_QR => "ewm sm",
+            REGION_COPY => "jtbfz",
+            REGION_FAST => "jtbksbc ksbc",
+            REGION_SAVE_AS => "jtblcw lcw",
+            CLIPBOARD => "jtb jtbls dkjtbls",
+            OPEN_GALLERY => "jtls dkjtls",
+            PIN_LOCAL => "bdtt tcbdtp",
+            LOCAL_SEARCH => "bdss wjss dkbdss",
+            RECORD_TOGGLE => "kslz tzlz",
+            RECORD_TOGGLE_PAUSE => "ztlz jxlz",
+            EXIT_THROUGH => "tcct",
+            TOGGLE_PROXY => "fydl",
+            _ => "",
+        };
+    }
+    match name {
+        "快捷操作" => "kjcz",
+        "截图历史" => "jtls",
+        "录屏" => "lp splz",
+        "设备电量" => "sbdl wsdl",
+        "用量统计" => "yltj",
+        "用量设置" => "ylsz",
+        "外观与语言" => "wgyyy wgyy",
+        "启动与托盘" => "tp qdytp",
+        "快捷键" => "kjj",
+        "截图与保存" => "jtybc jtbc",
+        "贴图" => "tt",
+        "文字识别" => "wzsb",
+        "录屏参数" => "lpcs lzcs",
+        "划词工具" => "hcgj",
+        "剪贴板" => "jtb",
+        "本地搜索" => "bdss wjss",
+        "模型与翻译" => "mxyfy mxfy",
+        "翻译代理" => "fydl",
+        "数据与备份" => "sjybf sjbf",
+        "诊断与重置" => "zdycz",
+        "关于与更新" => "gyygx gygx",
+        "启用自动划词" => "zdhc",
+        "精简截图工具栏" => "jjjtgjl jtgjl",
+        "双图对比" => "stdb",
+        "界面缩放" => "jmsf",
+        "游戏模式" => "yxms",
+        "录制保存目录" => "lzbcml",
+        _ => "",
+    }
+}
+
 impl Home {
     pub(super) fn find_hits(&self, query: &str) -> Vec<Hit> {
         Self::search_catalog(query, &self.keys, &self.key_labels)
@@ -341,18 +403,24 @@ impl Home {
                 format!("{} {group} {} {}", terms(section), terms(route.label()), route.aliases().to_lowercase())
             });
             let sources = [caption.as_str(), description.as_str(), path.as_str()];
+            let aliases = initials(anchor, name);
+            let mut abbreviation = false;
             let score: Option<usize> = tokens.iter().map(|token| {
                 sources.iter().enumerate().filter_map(|(index, source)| {
                     let offset = source.find(*token)?;
                     Some(index * 1000 + source[..offset].encode_utf16().count())
-                }).min()
+                }).min().or_else(|| {
+                    if !aliases.split_ascii_whitespace().any(|a| a == *token) { return None; }
+                    abbreviation = true;
+                    Some(0)
+                })
             }).sum();
             if let Some(score) = score {
                 let tier = if query == name.to_lowercase() || query == tr(name).to_lowercase() {
                     0
                 } else if matches!(anchor, Anchor::Command(cmd) if query == old_action_name(cmd).to_lowercase()) {
                     1
-                } else if score < 1000 { 2 } else { 3 };
+                } else if abbreviation { 4 } else if score < 1000 { 2 } else { 3 };
                 entries.push(((tier, score), Hit { route, anchor, caption: name }));
             }
         };
@@ -381,7 +449,8 @@ impl Home {
                 PIN_LOCAL => ["固定图片到屏幕", "", ""],
                 CLIPBOARD => ["时间筛选", "来源筛选", "近 7 天"],
                 REGION_LONG => ["撤回上一段", "接缝", ""],
-                REGION_TABLE => ["本地表格预览", "TSV", "XLSX"],
+                REGION_OCR => ["OCR", "文字识别", "识别图中文字"],
+                REGION_TABLE => ["本地表格预览", "TSV", "XLSX 导出选区 导出整个 匯出選取範圍 export selection"],
                 _ => ["", "", ""],
             };
             let detail = format!("{} {} {} {}", terms(desc), terms(old_action_name(cmd)),
@@ -705,6 +774,29 @@ mod tests {
             }
         }
         assert_eq!(seen.len(), KEY_COMMANDS.len());
+    }
+
+    #[test]
+    fn initials_are_whole_catalog_tokens_with_stable_destinations() {
+        for (query, label) in [
+            ("jtls", "截图历史"), ("JTB", "剪贴板"), ("hcgj", "划词工具"),
+            ("sbdl", "设备电量"), ("jjjtgjl", "精简截图工具栏"),
+            ("bdss", "本地搜索"), ("jtls 历史", "截图历史"),
+        ] {
+            let rows = hits(query);
+            assert_eq!(rows.first().map(|v| v.caption), Some(label), "{query}");
+            assert!(rows[0].alternate().is_none());
+        }
+        assert!(hits("jtl").iter().all(|h| h.caption != "截图历史"));
+        let matches: Vec<_> = hits("jtb 快捷键").into_iter()
+            .filter(|h| h.anchor == Anchor::Command(CLIPBOARD)).collect();
+        assert_eq!(matches.len(), 1);
+        assert_eq!(matches[0].route.1, SHORTCUTS_TAB);
+        assert_ne!(matches[0].alternate().unwrap().route.1, SHORTCUTS_TAB);
+        assert_eq!(hits("截图历史")[0].caption, "截图历史");
+        assert!(hits("OCR").iter().any(|v| v.anchor == Anchor::Command(REGION_OCR)));
+        assert!(hits("Ctrl+Shift+F7")[0].anchor == Anchor::Command(REGION_PIN));
+        assert!(hits("导出选区").iter().any(|v| v.anchor == Anchor::Command(REGION_TABLE)));
     }
 
     #[test]
