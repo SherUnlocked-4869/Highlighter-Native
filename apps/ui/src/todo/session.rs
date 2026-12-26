@@ -336,6 +336,7 @@ impl Page {
                         if compose {
                             draft.notes = this.form.notes.read(cx).query().trim().to_owned();
                             draft.tags = editor::parse_tags(this.form.extra.read(cx).query());
+                            draft.deps = this.form.related.clone();
                         }
                         this.save(Change::Import(text.clone(), *mode, draft), then, w, cx);
                     }

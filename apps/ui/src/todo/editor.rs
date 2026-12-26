@@ -53,6 +53,7 @@ pub(super) struct Form {
     pub color: u8,
     pub repeat: Option<Repeat>,
     pub related: Vec<u64>,
+    pub relation_draft: Option<Vec<u64>>,
     pub preview: TitlePreview,
     pub list_open: bool,
     pub review: Option<report::Preview>,
@@ -81,6 +82,7 @@ impl Form {
             color: 0,
             repeat: None,
             related: Vec::new(),
+            relation_draft: None,
             preview: Default::default(),
             list_open: false,
             review: None,
@@ -272,6 +274,7 @@ impl Page {
         f.preview = Default::default();
         f.list_open = false;
         f.related.clear();
+        f.relation_draft = None;
         f.repeat = None;
         f.original = None;
         f.alarm_unit = 1;
@@ -279,7 +282,11 @@ impl Page {
         f.smart = Default::default();
         let smart = matches!(dialog, Dialog::Smart(_));
         f.date.update(cx, |field, _| {
-            if smart {
+            if dialog == Dialog::Compose {
+                // The composer uses a calendar for due dates. Its spare text
+                // input can search prerequisites without touching the title.
+                field.describe("搜索其他任务", "")
+            } else if smart {
                 field.describe("关键词", "标题、备注或标签")
             } else {
                 field.describe("日期", "YYYY-MM-DD")
@@ -435,6 +442,20 @@ impl Page {
         cx.notify();
     }
 
+    fn finish_relations(&mut self, apply: bool, w: &mut Window, cx: &mut Context<Self>) -> bool {
+        let Some(links) = self.form.relation_draft.take() else {
+            return false;
+        };
+        if apply {
+            self.form.related = links;
+        }
+        input::sync_text(&self.form.date, "", w, cx);
+        w.focus(&self.form.title.focus_handle(cx), cx);
+        self.mark(cx);
+        cx.notify();
+        true
+    }
+
     pub(super) fn cancel_dialog(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         if let Some(Dialog::DeleteSmart(id)) = self.dialog
             && !self.saving
@@ -446,6 +467,9 @@ impl Page {
             return;
         }
         if self.saving {
+            return;
+        }
+        if self.finish_relations(false, w, cx) {
             return;
         }
         if self.form.list_open {
@@ -552,6 +576,7 @@ impl Page {
                             task.tags.push(tag);
                         }
                     }
+                    task.deps = f.related.clone();
                     then = Then::Compose(more);
                     Change::Create(task)
                 }
@@ -684,6 +709,9 @@ impl Page {
             return;
         };
         if self.form.inputs().iter().any(|f| f.read(cx).composing()) {
+            return;
+        }
+        if self.finish_relations(true, w, cx) {
             return;
         }
         if dialog == Dialog::Compose && needs_review(self.form.title.read(cx).query()) {

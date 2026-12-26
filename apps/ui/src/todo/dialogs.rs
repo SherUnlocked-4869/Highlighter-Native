@@ -161,7 +161,8 @@ impl Page {
                         f.due.resolve(preview.and_then(|p| p.due)),
                         f.picker.is_some(),
                         cx,
-                    )),
+                    ))
+                    .when(!editing, |d| d.child(self.relation_field(cx))),
             );
         body.child(
             row()
@@ -203,15 +204,72 @@ impl Page {
         )
     }
 
-    fn relation_picker(&self, id: u64, cx: &Context<Self>) -> Div {
-        let query = self.form.title.read(cx).query().trim().to_lowercase();
+    fn relation_field(&self, cx: &Context<Self>) -> Div {
+        let c = colors();
+        let value = match self.form.related.as_slice() {
+            [] => tr("选择前置任务").to_owned(),
+            [id] => self
+                .board
+                .get(*id)
+                .map(|t| t.title.clone())
+                .unwrap_or_else(|| tr("前置任务已不存在。").into()),
+            ids => platform_win::tr_format!("已选 {} 项", "{} selected", "已選 {} 項", ids.len()),
+        };
+        column()
+            .w(px(118.))
+            .flex_none()
+            .gap(px(5.))
+            .child(muted(tr("添加关系")))
+            .child(
+                tap("compose-relations", tr("添加关系"))
+                    .w_full()
+                    .bg(rgb(c.canvas))
+                    .border_color(rgb(c.divider))
+                    .child(
+                        text(value)
+                            .flex_1()
+                            .text_color(rgb(if self.form.related.is_empty() {
+                                c.secondary
+                            } else {
+                                c.link
+                            })),
+                    )
+                    .child(glyph("\u{e76c}", 10., rgb(c.secondary)))
+                    .on_click(cx.listener(|this, _, w, cx| {
+                        let f = &mut this.form;
+                        f.list_open = false;
+                        f.relation_draft = Some(
+                            f.related
+                                .iter()
+                                .copied()
+                                .filter(|&id| {
+                                    this.rows
+                                        .task(&this.board, id)
+                                        .is_some_and(|t| t.trash.is_none())
+                                })
+                                .collect(),
+                        );
+                        w.focus(&f.date.focus_handle(cx), cx);
+                        cx.notify();
+                    })),
+            )
+    }
+
+    fn relation_picker(&self, id: Option<u64>, cx: &Context<Self>) -> Div {
+        let filter = if id.is_some() {
+            &self.form.title
+        } else {
+            &self.form.date
+        };
+
+        let query = filter.read(cx).query().trim().to_lowercase();
         let candidates = self
             .board
             .tasks
             .iter()
             .enumerate()
             .filter_map(|(i, t)| {
-                (t.id != id
+                (Some(t.id) != id
                     && t.trash.is_none()
                     && (query.is_empty() || t.title.to_lowercase().contains(&query)))
                 .then_some(i)
@@ -219,14 +277,23 @@ impl Page {
             .collect::<Vec<_>>();
         let n = candidates.len();
         let board = self.board.clone();
-        let selected = self.form.related.iter().copied().collect::<HashSet<_>>();
+        let selected = self
+            .form
+            .relation_draft
+            .as_ref()
+            .unwrap_or(&self.form.related)
+            .iter()
+            .copied()
+            .collect::<HashSet<_>>();
         let owner = cx.weak_entity();
         let c = colors();
         column()
             .gap(px(9.))
-            .child(tag("搜索其他任务", &self.form.title))
-            .child(muted(format!(
+            .child(tag("搜索其他任务", filter))
+            .child(muted(platform_win::tr_format!(
                 "已选 {} 项 · 全部完成后才可开始",
+                "{} selected · Finish all prerequisites before starting",
+                "已選 {} 項 · 全部完成後才可開始",
                 selected.len()
             )))
             .when(n == 0, |d| d.child(muted(tr("没有匹配的任务"))))
@@ -249,9 +316,14 @@ impl Page {
                                             if this.saving {
                                                 return;
                                             }
-                                            let deps = &mut this.form.related;
+                                            let f = &mut this.form;
+                                            let deps =
+                                                f.relation_draft.as_mut().unwrap_or(&mut f.related);
                                             if let Some(pos) = deps.iter().position(|n| *n == id) {
                                                 deps.remove(pos);
+                                            } else if deps.len() >= 500 {
+                                                this.fail("最多选择 500 项前置任务。", cx);
+                                                return;
                                             } else {
                                                 deps.push(id);
                                             }
@@ -592,7 +664,7 @@ impl Page {
                 .gap(px(8.))
                 .child(div().child(tr("永久删除后不能撤销。")))
                 .child(self.task_preview(vec![id])),
-            Dialog::Relation(id) => self.relation_picker(id, cx),
+            Dialog::Relation(id) => self.relation_picker(Some(id), cx),
             Dialog::Alarms(_) => self.alarms(cx),
             Dialog::Advance(..) => self.advance_picker(cx),
             Dialog::When(_) => unreachable!("date fields have their own anchored picker"),
@@ -647,22 +719,31 @@ impl Page {
 
     pub(super) fn dialog_view(&mut self, dialog: Dialog, w: &Window, cx: &Context<Self>) -> Div {
         let c = colors();
-        let (label, submit) = caption(dialog);
-        let review =
-            dialog == Dialog::Compose && editor::needs_review(self.form.title.read(cx).query());
+        let linking = dialog == Dialog::Compose && self.form.relation_draft.is_some();
+        let (label, submit) = if linking {
+            ("选择前置任务", "确定")
+        } else {
+            caption(dialog)
+        };
+        let review = !linking
+            && dialog == Dialog::Compose
+            && editor::needs_review(self.form.title.read(cx).query());
         let submit = if review { "整理后创建" } else { submit };
         let quick = matches!(self.surface, Surface::Quick(_));
         let destructive = matches!(
             dialog,
             Dialog::DeleteList(_) | Dialog::DeleteSmart(_) | Dialog::Trash(_) | Dialog::Erase(_)
         );
-        let width = if matches!(dialog, Dialog::Review | Dialog::Alerts | Dialog::Templates) {
+        let width = if matches!(
+            dialog,
+            Dialog::Compose | Dialog::Review | Dialog::Alerts | Dialog::Templates
+        ) {
             534.
         } else {
             464.
         };
         let header = if quick {
-            self.bar("快记待办", cx)
+            self.bar(if linking { label } else { "快记待办" }, cx)
         } else {
             row()
                 .px(px(17.))
@@ -704,7 +785,7 @@ impl Page {
                     })),
             );
         }
-        if dialog == Dialog::Compose {
+        if dialog == Dialog::Compose && !linking {
             if self.undo.is_some() && !self.form.changed(self.dialog, cx) {
                 buttons = buttons.child(
                     small("compose-undo", "撤销上次操作", "\u{e7a7}")
@@ -755,7 +836,11 @@ impl Page {
         } else {
             (w.viewport_size().height - px(139.)).max(px(215.))
         };
-        let body = self.dialog_body(dialog, cx);
+        let body = if linking {
+            self.relation_picker(None, cx)
+        } else {
+            self.dialog_body(dialog, cx)
+        };
         let panel = column()
             .occlude()
             .bg(rgb(c.surface))
@@ -773,7 +858,11 @@ impl Page {
             .child(header)
             .child(
                 div()
-                    .id("todo-dialog-body")
+                    .id(if linking {
+                        "todo-pick-relations"
+                    } else {
+                        "todo-dialog-body"
+                    })
                     .debug_selector(|| "todo-dialog-body".into())
                     .min_h_0()
                     .overflow_y_scroll()

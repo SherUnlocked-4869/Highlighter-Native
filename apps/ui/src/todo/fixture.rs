@@ -459,6 +459,48 @@ fn tag_field_in_create_merges_recognized_tags_and_resets_between_tasks() {
 }
 
 #[test]
+fn compose_relations_are_searchable_cancellable_and_reset_on_continue() {
+    fixture();
+    let mut app = TestAppContext::single();
+    let (page, cx) = panel(&mut app, Surface::Main);
+    cx.simulate_resize(size(px(1024.), px(730.)));
+    click(cx, "新建待办");
+    cx.simulate_input("寄出样品");
+    cx.update(|w, cx| input::sync_text(&page.read(cx).form.notes.clone(), "检查地址", w, cx));
+    click(cx, "添加关系");
+    cx.simulate_input("核对");
+    click(cx, "核对订单");
+    click(cx, "确定");
+    click(cx, "添加关系");
+    click(cx, "待录入");
+    cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
+    cx.update(|_, cx| {
+        let p = page.read(cx);
+        assert_eq!(p.dialog, Some(Dialog::Compose));
+        assert_eq!(p.form.related, vec![3]);
+        assert_eq!(p.form.title.read(cx).query(), "寄出样品");
+        assert_eq!(p.form.notes.read(cx).query(), "检查地址");
+        assert!(p.form.date.read(cx).query().is_empty());
+    });
+    click(cx, "添加关系");
+    click(cx, "待录入");
+    click(cx, "确定");
+    click(cx, "保存并继续");
+    cx.update(|_, cx| {
+        let p = page.read(cx);
+        let t = &p.board.tasks[0];
+        assert_eq!(t.deps, vec![3, 4]);
+        assert_eq!(t.title, "寄出样品");
+        assert!(!p.board.ready(t.id, now()));
+        assert!(p.form.related.is_empty() && p.form.relation_draft.is_none());
+    });
+    cx.simulate_input("另一项");
+    click(cx, "创建待办");
+    assert!(load().unwrap().tasks[0].deps.is_empty());
+}
+
+#[test]
 fn review_keyboard_and_continuation() {
     fixture();
     let mut app = TestAppContext::single();
@@ -468,12 +510,15 @@ fn review_keyboard_and_continuation() {
     paste(cx, "记录一\r\n记录二\r\n记录三");
     cx.run_until_parked();
     let bottom = cx.debug_bounds("todo-dialog-body").unwrap().bottom();
-    for selector in ["加入今天", "标星", "compose-tags"] {
+    for selector in ["加入今天", "标星", "compose-tags", "添加关系"] {
         assert!(
             cx.debug_bounds(selector).unwrap().bottom() <= bottom,
             "{selector}"
         );
     }
+    click(cx, "添加关系");
+    click(cx, "准备材料");
+    click(cx, "确定");
     click(cx, "加入今天");
     click(cx, "标星");
     cx.update(|w, cx| {
@@ -524,7 +569,14 @@ fn review_keyboard_and_continuation() {
             assert_eq!(t.tags, ["转入", "工作"]);
             assert_eq!(t.plan, Some(day(now())));
             assert_eq!(t.due, parse_time("2030-05-15", true).unwrap());
-            assert_eq!(t.deps.is_empty(), t.title == "记录一");
+            assert_eq!(
+                t.deps,
+                if t.title == "记录一" {
+                    vec![2]
+                } else {
+                    vec![t.id - 1]
+                }
+            );
         }
     });
     click(cx, "撤销本次转入");
