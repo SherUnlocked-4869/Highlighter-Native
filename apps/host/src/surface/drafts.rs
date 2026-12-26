@@ -10,17 +10,24 @@ pub(super) fn next_id() -> u64 {
 }
 
 #[derive(Clone, Copy, PartialEq, Hash)]
-struct Version {
+pub(super) struct Version {
     crop: Area,
     key: u64,
 }
 
 impl Version {
-    fn of(c: &Canvas) -> Self {
+    pub(super) fn of(c: &Canvas) -> Self {
         Self {
             crop: c.selection,
             key: c.editor.content_key(),
         }
+    }
+
+    // The exit prompt and any operation that would replace the canvas must
+    // agree about the exact revision that still needs to be delivered.
+    pub(super) fn pending(self, c: &Canvas) -> (bool, bool) {
+        let (dirty, busy) = reannotate::pending(c, self.key);
+        (dirty || c.editor.delivery.pending(c, self), busy)
     }
 }
 
@@ -124,8 +131,8 @@ pub(crate) fn read(home_pid: Option<u32>) -> Option<Summary> {
         for (&hwnd, c) in items.iter() {
             if !c.pinned {
                 let version = Version::of(c);
-                let (dirty, busy) = reannotate::pending(c, version.key);
-                if dirty || c.editor.delivery.pending(c, version) {
+                let (dirty, busy) = version.pending(c);
+                if dirty {
                     let mut stamp = DefaultHasher::new();
                     (hwnd, c.bmp, version, c.editor.delivery.request).hash(&mut stamp);
                     summary.revision ^= stamp.finish();

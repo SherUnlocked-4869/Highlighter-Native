@@ -587,6 +587,26 @@ fn interrupt(hwnd: HWND, msg: u32) {
 fn execute(hwnd: HWND, action: Action) {
     dispatch(hwnd, action, None, false)
 }
+
+fn archive_pin(
+    hwnd: HWND,
+    action: Action,
+    source: gallery::Source,
+    revision: Option<gallery::Revision>,
+) -> Option<pin_snapshot::Initial> {
+    if action == Action::LivePin || !gallery::enabled() {
+        return None;
+    }
+    let (image, initial) = CANVASES.with_borrow(|all| {
+        let c = all.get(&hwnd).filter(|c| c.pinned && !c.editor.skip_history)?;
+        pin_snapshot::archive(c, action, source, revision.is_some())
+    })?;
+    gallery::Writes::history(source)
+        .with_revision(revision)
+        .submit(gallery::Frame::Image(image));
+    initial
+}
+
 fn dispatch(hwnd: HWND, action: Action, copy_start: Option<(u32, HWND)>, private_copy: bool) {
     let Some((skip, whiteboard)) = CANVASES.with_borrow(|all| {
         let c = all.get(&hwnd).filter(|c| {
@@ -670,7 +690,7 @@ fn dispatch(hwnd: HWND, action: Action, copy_start: Option<(u32, HWND)>, private
         return;
     }
     if matches!(action, Action::Ocr | Action::Translate | Action::Annotate)
-        && reannotate::recognize(hwnd, action)
+        && reannotate::recognize(hwnd, action, private_copy)
     {
         return;
     }
@@ -982,24 +1002,11 @@ fn dispatch(hwnd: HWND, action: Action, copy_start: Option<(u32, HWND)>, private
                         return;
                     }
                     pin::change(hwnd, pin::Request::Place(area));
-                    let mut first_ocr = None;
-                    if !skip
-                        && action != Action::LivePin
-                        && gallery::enabled()
-                        && let Some((image, initial)) = CANVASES.with_borrow(|all| {
-                            pin_snapshot::archive(
-                                all.get(&hwnd)?,
-                                action,
-                                source,
-                                revision.is_some(),
-                            )
-                        })
-                    {
-                        first_ocr = initial;
-                        gallery::Writes::history(source)
-                            .with_revision(revision)
-                            .submit(gallery::Frame::Image(image));
-                    }
+                    let first_ocr = if skip {
+                        None
+                    } else {
+                        archive_pin(hwnd, action, source, revision)
+                    };
                     if let Some(source) = binding
                         && let Some(id) = pin::interactive_id(hwnd)
                     {

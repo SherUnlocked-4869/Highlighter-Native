@@ -3,6 +3,8 @@
 //! teardown, and failed commits never overwrite the original.
 use super::*;
 use std::cell::Cell;
+mod recognition;
+pub(super) use recognition::{Origin, recognize};
 pub(super) mod reflow;
 
 const MAX_BASE: usize = 16 * 1024 * 1024;
@@ -888,50 +890,6 @@ fn position(old: &Canvas, new: &mut Canvas) {
     new.zoom.interrupt();
     new.editor.pin = pin::renew(&old.editor.pin);
     long_view::after_edit(old, new, before, after);
-}
-
-// Recognition uses a separate, undecorated result. The editor's shaped
-// window must not be converted to a pin or orphan the hidden original.
-pub(super) fn recognize(hwnd: HWND, action: Action) -> bool {
-    let view = CANVASES.with_borrow(|all| {
-        let c = all.get(&hwnd)?;
-        let v = c.editor.reedit.as_ref()?.view;
-        Some(Area {
-            x: c.screen.x + v.x,
-            y: c.screen.y + v.y,
-            ..v
-        })
-    });
-    let Some(view) = view else {
-        return false;
-    };
-    if !session::foreground(hwnd) {
-        return true;
-    }
-    let result = CANVASES.with_borrow(|all| {
-        let c = all.get(&hwnd)?;
-        let mut result = Snapshot::recognition(c)?.into_pin(c)?;
-        result.screen = view;
-        result.editor.skip_history = c.editor.skip_history;
-        Some(result)
-    });
-    let Some(result) = result else {
-        crate::tools::surface_notice("无法生成识字图片");
-        return true;
-    };
-    unsafe {
-        let window = show(GetWindow(hwnd, GW_OWNER), false, result);
-        if window.is_null() {
-            return true;
-        }
-        pin::change(window, pin::Request::Place(view));
-        if pin::interactive_id(window).is_some() {
-            DestroyWindow(hwnd);
-            SetForegroundWindow(window);
-            ocr::run(window, action);
-        }
-    }
-    true
 }
 
 pub(super) fn confirm(

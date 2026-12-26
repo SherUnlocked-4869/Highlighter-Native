@@ -62,6 +62,7 @@ struct Job {
     annotate: bool,
     region: Option<Area>,
     after: Option<AutoCopy>,
+    editor: Option<reannotate::Origin>,
 }
 thread_local! {static JOB:RefCell<Option<Job>>=const {RefCell::new(None)};}
 
@@ -610,7 +611,7 @@ fn recognize(image: pin_snapshot::Input, cancel: &AtomicBool) -> Answer {
     Ok(out)
 }
 
-fn notice(hwnd: HWND, text: &'static str) {
+pub(super) fn notice(hwnd: HWND, text: &'static str) {
     update(hwnd, |c| c.editor.status = Some(text));
     unsafe {
         SetTimer(hwnd, FEEDBACK, 2800, None);
@@ -720,6 +721,18 @@ pub(super) fn run(hwnd: HWND, action: Action) {
     start(hwnd, action, None, None);
 }
 
+// Avoid creating or recording a second result while OCR belongs to another pin.
+pub(super) fn prepare_detached(translate: bool) -> Result<(), &'static str> {
+    allowed(translate)?;
+    if JOB.with_borrow(Option::is_some) {
+        complete();
+    }
+    if JOB.with_borrow(Option::is_some) {
+        return Err("正在识别图片，请稍后再试");
+    }
+    Ok(())
+}
+
 fn start(
     hwnd: HWND,
     action: Action,
@@ -776,6 +789,8 @@ fn start(
             pending.translate = translate;
             pending.annotate = annotate;
             pending.after = None;
+            // An explicit action on the pin takes ownership of the result.
+            pending.editor = None;
         }
         Some(same)
     }) {
@@ -838,6 +853,7 @@ fn launch(
         annotate,
         region,
         after,
+        editor: None,
     }));
     update(hwnd, |c| {
         c.editor.recognition.loading = true;
@@ -845,6 +861,29 @@ fn launch(
     });
     unsafe {
         InvalidateRect(hwnd, null_mut(), 0);
+    }
+}
+
+// Link only a freshly created result. A failed launch has no job to poll.
+pub(super) fn track_editor(hwnd: HWND, id: u64, editor: reannotate::Origin) {
+    if JOB.with_borrow_mut(|slot| {
+        if let Some(job) = slot
+            .as_mut()
+            .filter(|j| j.pin == hwnd && j.id == id && j.region.is_none())
+        {
+            job.editor = Some(editor);
+            return true;
+        }
+        false
+    }) {
+        return;
+    }
+    let reason = CANVASES.with_borrow(|all| {
+        let c = all.get(&hwnd)?;
+        (!c.editor.recognition.ready()).then_some(c.editor.status.unwrap_or(ERROR))
+    });
+    if let Some(reason) = reason {
+        editor.failed(hwnd, id, reason);
     }
 }
 
@@ -904,6 +943,11 @@ pub(crate) fn complete() {
         }
     });
     if let Some(reason) = error {
+        if let Some(editor) = job.editor
+            && editor.failed(job.pin, job.id, reason)
+        {
+            return;
+        }
         notice(job.pin, reason);
     } else if job.region.is_some() {
         review::refresh(job.pin, None);
