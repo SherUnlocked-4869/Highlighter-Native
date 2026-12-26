@@ -4,6 +4,7 @@ pub mod diagnostics;
 pub mod favorites;
 pub mod mask;
 pub mod output;
+pub mod pinned_tools;
 mod privacy;
 pub mod recording;
 pub mod search;

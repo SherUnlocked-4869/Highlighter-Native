@@ -42,6 +42,7 @@ fn fields() -> impl Iterator<Item = (String, usize)> {
         TRANSLATION.0,
         DOUBLE_COPY.0,
         SIMPLE_TOOLBAR.0,
+        pinned_tools::KEY,
         COMPACT.0,
         SHUTTER.0,
         CAPTURE_CURSOR.0,
@@ -116,6 +117,10 @@ pub(super) fn valid(values: &Profile) -> bool {
                         })
                     } else if name == favorites::KEY {
                         favorites::Favorites::decode(v).is_some()
+                    } else if name == pinned_tools::KEY {
+                        <[u8; 4]>::try_from(v.as_slice()).is_ok_and(|bytes| {
+                            pinned_tools::Slots::decode(u32::from_le_bytes(bytes)).is_some()
+                        })
                     } else if name == TRAY_INSTANT.0 || name == SIMPLE_TOOLBAR.0 {
                         <[u8; 4]>::try_from(v.as_slice())
                             .is_ok_and(|bytes| u32::from_le_bytes(bytes) <= 1)
@@ -131,6 +136,16 @@ pub(super) fn valid(values: &Profile) -> bool {
                 })
             })
         })
+}
+
+#[test]
+fn screenshot_slots_are_optional_and_reject_unknown_or_duplicate_tools() {
+    let mut profile = Profile::from([(SIMPLE_TOOLBAR.0.to_owned(), None)]);
+    assert!(valid(&profile));
+    for (value, ok) in [(0u32, true), (0x102, true), (0x101, false), (0xff, false)] {
+        profile.insert(pinned_tools::KEY.to_owned(), Some(value.to_le_bytes().to_vec()));
+        assert_eq!(valid(&profile), ok);
+    }
 }
 
 #[test]

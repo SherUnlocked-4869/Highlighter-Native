@@ -2196,6 +2196,9 @@ fn show(owner: HWND, quiet: bool, mut c: Canvas) -> HWND {
         if !c.pinned {
             c.editor.toolbar_theme = platform_win::appearance::ToolbarTheme::load();
             c.editor.simple_toolbar = !quiet && crate::settings::enabled(crate::settings::SIMPLE_TOOLBAR);
+            if c.editor.simple_toolbar {
+                c.editor.pinned_tools = crate::settings::pinned_tools::Slots::load();
+            }
         }
         if opening_mask {
             c.smart = Some(smart::Regions::new(hwnd, a, c.editor.strip_dpi));
