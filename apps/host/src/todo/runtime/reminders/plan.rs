@@ -87,11 +87,12 @@ impl Plan {
     }
 }
 
-/// The notification was handed to the shell before this transaction. Do
-/// not acknowledge a new schedule or reactivate a concurrently removed item.
+/// The shell already accepted these reminders. A concurrent completion or
+/// move to trash must keep its receipt in case the user restores the task.
+/// Never recreate a removed task or acknowledge a changed schedule.
 fn acknowledge(board: &mut Board, sent: &[Receipt]) {
     let times = sent.iter().copied().collect::<HashMap<_, _>>();
-    for task in board.tasks.iter_mut().filter(|task| task.active()) {
+    for task in &mut board.tasks {
         if times.get(&task.id).is_some_and(|&t| task.remind == Some(t)) {
             task.notified = task.remind;
         }
@@ -201,18 +202,28 @@ mod tests {
     }
 
     #[test]
-    fn a_delayed_receipt_does_not_silence_a_snooze_or_change_a_closed_task() {
+    fn delayed_receipts_survive_restore_without_silencing_a_new_schedule() {
         let mut b = Board {
-            tasks: vec![item(1, 100), item(2, 100), item(3, 100)],
+            tasks: (1..=6).map(|id| item(id, 100)).collect(),
             ..Default::default()
         };
         let delivered = Plan::inspect(&b, 100).due;
         b.tasks[0].remind = Some(110);
         b.tasks[1].done = Some(101);
+        b.tasks[2].trash = Some(102);
+        b.tasks[3].remind = None;
+        b.tasks.pop();
         acknowledge(&mut b, &delivered);
+        assert_eq!(b.tasks.len(), 5);
         assert_eq!(b.tasks[0].notified, None);
-        assert_eq!(b.tasks[1].notified, None);
+        assert_eq!(b.tasks[1].done, Some(101));
+        assert_eq!(b.tasks[1].notified, Some(100));
+        assert_eq!(b.tasks[2].trash, Some(102));
         assert_eq!(b.tasks[2].notified, Some(100));
+        assert_eq!(b.tasks[3].notified, None);
+        assert_eq!(b.tasks[4].notified, Some(100));
+        b.tasks[1].done = None;
+        b.tasks[2].trash = None;
         assert_eq!(Plan::inspect(&b, 110).due, [(1, 110)]);
     }
 

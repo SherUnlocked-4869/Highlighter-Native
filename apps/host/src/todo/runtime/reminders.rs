@@ -185,6 +185,20 @@ impl Owner {
         self.sent = due;
         self.failures = 0;
     }
+
+    fn targets(&mut self, clicked: bool) -> Vec<u64> {
+        // A shell callback belongs to the latest unclaimed delivery. The
+        // explicit tray entry can still reopen outstanding reminders later.
+        if self.shown.take().is_none() && clicked {
+            return Vec::new();
+        }
+        let items = if clicked {
+            &self.latest
+        } else {
+            &self.outstanding
+        };
+        items.iter().map(|&(id, _)| id).collect()
+    }
 }
 
 pub(crate) fn start(hwnd: HWND) {
@@ -282,14 +296,7 @@ pub(crate) fn append(menu: HMENU) -> bool {
 }
 
 pub(crate) fn open(hwnd: HWND, clicked: bool) {
-    let (items, retry) = OWNER.with_borrow_mut(|s| {
-        s.shown = None;
-        let items = if clicked { &s.latest } else { &s.outstanding };
-        (
-            items.iter().map(|&(id, _)| id).collect::<Vec<_>>(),
-            s.failures != 0,
-        )
-    });
+    let (items, retry) = OWNER.with_borrow_mut(|s| (s.targets(clicked), s.failures != 0));
     if !items.is_empty() {
         exchange::open(hwnd, home::OPEN_TODO, items);
     }
@@ -326,6 +333,20 @@ mod tests {
         assert_eq!(owner.sent, [(11, 9), (12, 9)]);
         owner.delivered(vec![(14, 12)], now + Duration::from_secs(90));
         assert_eq!(owner.latest, [(14, 12)]);
+    }
+
+    #[test]
+    fn shell_clicks_are_single_use_but_manual_review_stays_available() {
+        let mut owner = Owner {
+            outstanding: vec![(7, 2), (8, 1)],
+            ..Default::default()
+        };
+        assert!(owner.targets(true).is_empty());
+        owner.delivered(vec![(7, 2)], Instant::now());
+        assert_eq!(owner.targets(true), [7]);
+        assert!(owner.targets(true).is_empty());
+        assert_eq!(owner.targets(false), [7, 8]);
+        assert_eq!(owner.targets(false), [7, 8]);
     }
 
     #[test]
