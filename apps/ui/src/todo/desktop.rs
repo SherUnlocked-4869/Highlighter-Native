@@ -43,6 +43,19 @@ pub(crate) fn launch() {
     );
 }
 
+pub(super) fn recover_if_lost(hwnd: HWND) {
+    if unsafe { IsIconic(hwnd) != 0 || IsZoomed(hwnd) != 0 } {
+        return;
+    }
+    let mut rect = RECT::default();
+    if unsafe {
+        GetWindowRect(hwnd, &mut rect) != 0
+            && MonitorFromRect(&rect, MONITOR_DEFAULTTONULL).is_null()
+    } {
+        recover(hwnd);
+    }
+}
+
 fn fitted(work: RECT, old: RECT) -> Option<(i32, i32, i32, i32)> {
     let (ww, wh) = (work.right - work.left, work.bottom - work.top);
     let (width, height) = (
@@ -78,10 +91,25 @@ fn recover(hwnd: HWND) {
             return;
         }
         let work = info.rcWork;
-        if rect.left >= work.left
-            && rect.top >= work.top
-            && rect.right <= work.right
-            && rect.bottom <= work.bottom
+        // The invisible resize frame extends beyond the work area when
+        // the widget is flush with an edge. Preserve a fully visible client.
+        let mut client = RECT::default();
+        let mut origin = POINT::default();
+        let visible =
+            if GetClientRect(hwnd, &mut client) != 0 && ClientToScreen(hwnd, &mut origin) != 0 {
+                RECT {
+                    left: origin.x,
+                    top: origin.y,
+                    right: origin.x + client.right,
+                    bottom: origin.y + client.bottom,
+                }
+            } else {
+                rect
+            };
+        if visible.left >= work.left
+            && visible.top >= work.top
+            && visible.right <= work.right
+            && visible.bottom <= work.bottom
         {
             return;
         }
@@ -100,13 +128,16 @@ fn recover(hwnd: HWND) {
 }
 
 impl Page {
-    pub(super) fn install_tool(&self, w: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn install_tool(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         let label = match self.surface {
             Surface::Widget => WIDGET,
             Surface::Quick(_) => QUICK,
             _ => IMPORT,
         };
         window_frame::install(w, cx, Some(label));
+        if self.surface == Surface::Widget {
+            self.install_widget(w, cx);
+        }
         let owner = cx.weak_entity();
         w.on_window_should_close(cx, move |w, cx| {
             owner
@@ -114,6 +145,7 @@ impl Page {
                 .unwrap_or(true)
         });
         home::updates::listen(w, runtime::PRESENT, cx, |this, cx| {
+            this.reveal_widget(cx);
             if let Some(hwnd) = this.handle() {
                 recover(hwnd);
             }
@@ -183,7 +215,24 @@ impl Page {
                     .child(bold(platform_win::locale::tr(label)).text_size(px(14.))),
             )
             .when(self.surface == Surface::Widget, |d| {
-                let d = d.when(self.undo.is_some(), |d| {
+                let d = d.child(
+                    small(
+                        "widget-options",
+                        if self.widget.settings {
+                            "返回待办"
+                        } else {
+                            "小窗设置"
+                        },
+                        if self.widget.settings {
+                            "\u{e72b}"
+                        } else {
+                            "\u{e713}"
+                        },
+                    )
+                    .when(self.widget.settings, |d| d.bg(rgb(c.selected)))
+                    .on_click(cx.listener(|this, _, w, cx| this.toggle_widget_options(w, cx))),
+                );
+                let d = d.when(self.undo.is_some() && !self.widget.settings, |d| {
                     d.child(
                         small("widget-undo", "撤销上次操作", "\u{e7a7}")
                             .on_click(cx.listener(|this, _, w, cx| this.undo(w, cx))),
@@ -222,6 +271,12 @@ impl Page {
     }
 
     pub(super) fn widget(&self, cx: &mut Context<Self>) -> Div {
+        if self.widget.folded() {
+            return self.widget.grip(cx);
+        }
+        if self.widget.settings {
+            return self.widget_settings(cx);
+        }
         let c = colors();
         let mut tabs = row()
             .flex_none()

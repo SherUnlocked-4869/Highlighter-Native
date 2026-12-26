@@ -8,6 +8,7 @@ static LOCAL: LazyLock<Mutex<Board>> = LazyLock::new(|| Mutex::new(Board::defaul
 static FAIL: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 mod agenda;
 mod alarms;
+mod desktop;
 mod smart;
 pub(super) fn save_from(base: &Board, b: &mut Board) -> Result<Board, String> {
     if FAIL.load(std::sync::atomic::Ordering::Relaxed) {

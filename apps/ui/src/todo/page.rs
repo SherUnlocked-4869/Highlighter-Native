@@ -596,7 +596,7 @@ impl Render for Page {
             .text_color(rgb(c.ink))
             .font_family("Segoe UI Variable Text")
             .when(standalone, |d| {
-                d.bg(rgb(c.surface))
+                d.bg(rgb(c.surface).alpha(self.widget.alpha()))
                     .capture_key_down(cx.listener(|this, e, w, cx| {
                         if this.handle_key(e, w, cx) {
                             cx.stop_propagation();
@@ -626,6 +626,8 @@ impl Render for Page {
             Surface::Import => root.child(self.import_status(cx)),
         };
         if !self.modal()
+            && !self.widget.folded()
+            && !self.widget.settings
             && self.message.is_some()
             && !self.standalone_success
             && self.surface != Surface::Import

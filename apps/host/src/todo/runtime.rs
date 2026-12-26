@@ -17,9 +17,11 @@ use zeroize::Zeroizing;
 mod exchange;
 pub(crate) mod reminders;
 mod watch;
+mod widget;
 pub(crate) use exchange::{REQUEST, TAKE, claim, receive};
 pub use exchange::{locate, panel_import, quick, restore_previous, take_reminders, widget};
 pub use watch::{Watch, watch};
+pub use widget::WidgetOptions;
 
 /// Already chosen text only. Opening a preview never creates a task.
 #[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize)]

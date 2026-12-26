@@ -1,0 +1,65 @@
+use super::*;
+
+#[test]
+fn desktop_settings_are_independent_of_tasks_and_guard_unsaved_text() {
+    fixture();
+    let mut app = TestAppContext::single();
+    let (page, cx) = panel(&mut app, Surface::Widget);
+    cx.simulate_resize(size(px(300.), px(224.)));
+    click(cx, "小窗设置");
+    for key in [
+        "0%",
+        "15%",
+        "30%",
+        "45%",
+        "60%",
+        "贴边收起",
+        "恢复默认",
+        "返回待办",
+    ] {
+        let b = cx
+            .debug_bounds(key)
+            .unwrap_or_else(|| panic!("missing {key}"));
+        assert!(
+            b.right() <= px(300.) && b.bottom() <= px(224.) && b.size.width >= px(24.),
+            "{key} {b:?}"
+        );
+    }
+    click(cx, "60%");
+    click(cx, "贴边收起");
+    cx.update(|w, cx| {
+        page.update(cx, |p, cx| {
+            assert_eq!(p.widget.options.transparency, 60);
+            assert!((p.widget.alpha() - 0.4).abs() < 0.01);
+            assert!(p.widget.options.tuck);
+            assert!(!widget::preview_fold(p, w, cx));
+            assert!(p.undo.is_none());
+            assert_eq!(p.board.revision, 0);
+        })
+    });
+    click(cx, "返回待办");
+    cx.update(|w, cx| {
+        page.update(cx, |p, cx| {
+            input::sync_text(&p.inline, "保留草稿", w, cx);
+            w.focus(&p.focus, cx);
+            assert!(!widget::preview_fold(p, w, cx));
+            input::sync_text(&p.inline, "", w, cx);
+            assert!(widget::preview_fold(p, w, cx));
+        })
+    });
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("待录入").is_none());
+    click(cx, "展开小窗");
+    cx.update(|_, cx| assert!(!page.read(cx).widget.folded()));
+    click(cx, "小窗设置");
+    click(cx, "恢复默认");
+    cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
+    cx.update(|_, cx| {
+        let p = page.read(cx);
+        assert_eq!(p.widget.options, runtime::WidgetOptions::default());
+        assert!(!p.widget.settings);
+        assert_eq!(p.widget.alpha(), 1.);
+        assert_eq!(p.board.revision, 0);
+    });
+}

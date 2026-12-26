@@ -33,6 +33,7 @@ mod session;
 mod smart;
 mod source;
 mod timeline;
+mod widget;
 use action::Change;
 use controls::*;
 pub(crate) use desktop::launch;
@@ -165,6 +166,7 @@ pub(crate) struct Page {
     message: Option<String>,
     toast: Option<gpui::Task<()>>,
     pinned: bool,
+    widget: widget::Widget,
     standalone_success: bool,
 }
 
@@ -250,6 +252,7 @@ impl Page {
             message: None,
             toast: None,
             pinned: false,
+            widget: Default::default(),
             standalone_success: false,
         };
         if TEST_PLATFORM {
@@ -274,6 +277,7 @@ impl Page {
         page.schedule(w, cx);
         cx.observe_window_activation(w, |this, w, cx| {
             if w.is_window_active() {
+                this.reveal_widget(cx);
                 if this.surface != Surface::Main {
                     palette::Palette::load(w);
                 }
@@ -551,6 +555,17 @@ impl Page {
         cx: &mut Context<Self>,
     ) -> bool {
         let key = e.keystroke.key.as_str();
+        if self.widget.folded() {
+            self.reveal_widget(cx);
+            return true;
+        }
+        if self.widget.settings {
+            if key == "escape" {
+                self.toggle_widget_options(w, cx);
+                return true;
+            }
+            return false;
+        }
         let m = e.keystroke.modifiers;
         if self.saving {
             return true;
