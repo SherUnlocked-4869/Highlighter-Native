@@ -29,6 +29,8 @@ pub(super) struct Queries {
     // Once a selected path disappears even a second refresh may not turn a
     // subsequent Enter into permission to open an unrelated first result.
     selection_lost: bool,
+    // Windows counts clicks by time and coordinates, even across a refresh.
+    first_click: Option<usize>,
 }
 
 impl Queries {
@@ -39,6 +41,7 @@ impl Queries {
     pub(super) fn invalidate(&mut self) {
         self.revision = self.revision.wrapping_add(1);
         self.pending = None;
+        self.first_click = None;
         // An IPC already in progress must finish before the next one starts.
     }
 
@@ -55,6 +58,12 @@ impl Queries {
 
     pub(super) fn selected(&mut self) {
         self.selection_lost = false;
+    }
+
+    pub(super) fn click_opens(&mut self, index: usize, active: Option<usize>, double: bool) -> bool {
+        let open = double && self.first_click == Some(index) && active == Some(index);
+        self.first_click = (!open).then_some(index);
+        open
     }
 
     pub(super) fn enter(&self, active: Option<usize>, len: usize) -> Option<usize> {
@@ -300,6 +309,23 @@ mod tests {
         q.replace(true, Mode::Typing, None, 30);
         assert_ne!(q.revision(), request.seq);
         assert_eq!(q.pending.unwrap().policy, CachePolicy::Recent);
+    }
+
+    #[test]
+    fn both_clicks_must_select_the_same_row_of_the_same_result() {
+        let mut q = Queries::default();
+        assert!(!q.click_opens(0, None, false));
+        q.replace(true, Mode::Refresh, Some("a.txt".into()), 30);
+        // Even a restored row cannot complete a gesture from the previous view.
+        assert!(!q.click_opens(0, Some(0), true));
+        assert!(!q.click_opens(1, Some(0), true));
+        assert!(!q.click_opens(1, Some(2), true));
+        assert!(q.click_opens(1, Some(1), true));
+        assert!(!q.click_opens(1, Some(1), true));
+        q.invalidate();
+        assert!(!q.click_opens(1, None, true));
+        assert!(!q.click_opens(1, Some(1), false));
+        assert!(q.click_opens(1, Some(1), true));
     }
 
     #[test]

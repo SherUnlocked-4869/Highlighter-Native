@@ -292,7 +292,7 @@ fn render_row(search: &Rows, weak: &RowTarget, index: usize) -> AnyElement {
                 if this.consume_click_suppress() {
                     return;
                 }
-                if double {
+                if this.queries.click_opens(index, this.active, double) {
                     this.activate(index, false, cx);
                 } else {
                     this.set_active(Some(index), cx);
@@ -473,7 +473,13 @@ impl Search {
             results: self.results.clone(), icons: self.icons.clone(), palette: p,
             keyword: self.result_keyword.clone().unwrap_or_default(), active: self.active,
         };
-        let list = gpui::uniform_list("local-search-results", loaded, move |range, _, _| {
+        // GPUI keeps a pending mouse-down in element state. Scope the list
+        // and its child buttons to one result, including during a refresh.
+        let list_id = match weak.seq {
+            Some(seq) => ("local-search-results", seq),
+            None => ("local-search-pending", self.queries.revision()),
+        };
+        let list = gpui::uniform_list(list_id, loaded, move |range, _, _| {
             range.map(|index| render_row(&rows, &weak, index)).collect()
         })
         .size_full()
