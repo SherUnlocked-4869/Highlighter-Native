@@ -1,6 +1,7 @@
 //! Standalone local search panel. Queries Everything through the read-only host
 //! client on the background executor, keeps the query window warm while hidden,
 //! and releases its process after one minute out of view.
+mod placement;
 mod preview;
 mod query;
 mod rows;
@@ -141,6 +142,7 @@ pub(super) struct Search {
 // Keep it in the normal z-order so switching away still dismisses it.
 fn present(hwnd: HWND) {
     unsafe {
+        placement::fit_hidden(hwnd);
         if IsIconic(hwnd) != 0 { ShowWindow(hwnd, SW_RESTORE); }
         SetWindowPos(hwnd, HWND_TOP, 0, 0, 0, 0,
             SWP_NOMOVE | SWP_NOSIZE | SWP_NOOWNERZORDER | SWP_SHOWWINDOW | SWP_NOACTIVATE);
@@ -153,13 +155,13 @@ fn present(hwnd: HWND) {
 pub(super) fn launch() {
     gpui_platform::application().run(move |cx: &mut App| {
         input::bind(cx);
-        let Some(display) = home::display(cx) else {
+        let Some(display) = placement::display(cx) else {
             cx.quit();
             return;
         };
         let area = display.visible_bounds();
-        let width = px(840.).min(area.size.width);
-        let height = px(620.).min(area.size.height);
+        let width = px(f32::from(placement::DEFAULT.0)).min(area.size.width);
+        let height = px(f32::from(placement::DEFAULT.1)).min(area.size.height);
         let x = area.origin.x + ((area.size.width - width) / 2.).max(px(0.));
         let y = area.origin.y + ((area.size.height - height) / 3.).max(px(0.));
         let bounds = Bounds::new(point(x, y), size(width, height));
@@ -168,6 +170,8 @@ pub(super) fn launch() {
         let opening = cx.open_window(
             WindowOptions {
                 display_id,
+                show: false,
+                focus: false,
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
                 window_min_size: Some(size(px(620.).min(width), px(420.).min(height))),
                 titlebar: window_frame::custom_titlebar("Highlighter 本地搜索"),
@@ -191,6 +195,7 @@ pub(super) fn launch() {
 impl Search {
     fn new(w: &mut Window, cx: &mut Context<Self>) -> Self {
         window_frame::install(w, cx, Some("Highlighter 本地搜索"));
+        window_frame::on_resized(w, placement::remember);
         if let Some(hwnd) = home::handle(w) {
             home::updates::listen(w, search::PRESENT_PANEL, cx, move |this, cx| {
                 this.reclaim_task = None;

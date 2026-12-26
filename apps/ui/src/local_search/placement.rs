@@ -1,0 +1,140 @@
+//! Both cold and warm opens use the display picked at invocation. Refit only
+//! while hidden, outside a GPUI entity borrow, so DPI messages can re-enter.
+use super::*;
+use std::cell::Cell;
+use windows_sys::Win32::{
+    Foundation::{POINT, RECT},
+    Graphics::Gdi::*,
+    UI::{
+        HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI},
+        WindowsAndMessaging::*,
+    },
+};
+
+pub(super) const DEFAULT: (u16, u16) = (840, 620);
+
+thread_local! {
+    static PREFERRED: Cell<(u16, u16)> = const { Cell::new(DEFAULT) };
+}
+
+pub(super) fn remember(hwnd: HWND) {
+    if let Some(size) = window_frame::logical_client_size(hwnd)
+        && size.0 > 0
+        && size.1 > 0
+    {
+        PREFERRED.set(size);
+    }
+}
+
+fn invocation() -> HMONITOR {
+    unsafe {
+        let host = FindWindowW(platform_win::HOST, std::ptr::null());
+        let mut info = MONITORINFO {
+            cbSize: size_of::<MONITORINFO>() as u32,
+            ..Default::default()
+        };
+        if !host.is_null() {
+            let monitor = GetPropW(host, search::PANEL_MONITOR);
+            if !monitor.is_null() && GetMonitorInfoW(monitor, &mut info) != 0 {
+                return monitor;
+            }
+        }
+        // The original monitor may have disappeared while the process started.
+        let mut cursor = POINT::default();
+        GetCursorPos(&mut cursor);
+        MonitorFromPoint(cursor, MONITOR_DEFAULTTONEAREST)
+    }
+}
+
+pub(super) fn display(cx: &App) -> Option<Rc<dyn gpui::PlatformDisplay>> {
+    let monitor = invocation();
+    cx.displays()
+        .into_iter()
+        .find(|d| u64::from(d.id()) == monitor as u64)
+        .or_else(|| home::display(cx))
+}
+
+fn layout(work: RECT, dpi: u32, size: (u16, u16)) -> Option<(i32, i32, i32, i32)> {
+    let w = work.right.checked_sub(work.left)?;
+    let h = work.bottom.checked_sub(work.top)?;
+    if w <= 0 || h <= 0 {
+        return None;
+    }
+    let scale = |n: u16| ((u32::from(n) * dpi.clamp(96, 960) + 48) / 96) as i32;
+    let width = scale(size.0).min(w);
+    let height = scale(size.1).min(h);
+    Some((
+        work.left + (w - width) / 2,
+        work.top + (h - height) / 3,
+        width,
+        height,
+    ))
+}
+
+pub(super) fn fit_hidden(hwnd: HWND) {
+    unsafe {
+        if IsWindowVisible(hwnd) != 0 {
+            return;
+        }
+        let monitor = invocation();
+        let mut info = MONITORINFO {
+            cbSize: size_of::<MONITORINFO>() as u32,
+            ..Default::default()
+        };
+        if GetMonitorInfoW(monitor, &mut info) == 0 {
+            return;
+        }
+        let (mut dpi, mut dy) = (96, 96);
+        GetDpiForMonitor(monitor, MDT_EFFECTIVE_DPI, &mut dpi, &mut dy);
+        let Some((x, y, w, h)) = layout(info.rcWork, dpi, PREFERRED.get()) else {
+            return;
+        };
+        let flags = SWP_NOZORDER | SWP_NOOWNERZORDER | SWP_NOACTIVATE;
+        SetWindowPos(hwnd, std::ptr::null_mut(), x, y, w, h, flags);
+        // A WM_DPICHANGED handler can replace our target with the suggested
+        // rectangle on a different scale. Correct it at most once.
+        let mut actual = RECT::default();
+        if GetWindowRect(hwnd, &mut actual) != 0
+            && (actual.left, actual.top, actual.right, actual.bottom) != (x, y, x + w, y + h)
+        {
+            SetWindowPos(hwnd, std::ptr::null_mut(), x, y, w, h, flags);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cold_and_warm_place_the_same_logical_size_on_the_target_display() {
+        let main = RECT {
+            left: 0,
+            top: 0,
+            right: 1920,
+            bottom: 1050,
+        };
+        let left = RECT {
+            left: -1600,
+            top: -120,
+            right: 0,
+            bottom: 780,
+        };
+        assert_eq!(layout(main, 144, DEFAULT), Some((330, 40, 1260, 930)));
+        assert_eq!(layout(left, 96, DEFAULT), Some((-1220, -27, 840, 620)));
+        assert_eq!(layout(left, 120, (960, 600)), Some((-1400, -70, 1200, 750)));
+    }
+
+    #[test]
+    fn small_screen_clips_without_mutating_preferred_size() {
+        let tiny = RECT {
+            left: -700,
+            top: 36,
+            right: -20,
+            bottom: 510,
+        };
+        assert_eq!(layout(tiny, 144, DEFAULT), Some((-700, 36, 680, 474)));
+        assert_eq!(layout(RECT::default(), 96, DEFAULT), None);
+        assert_eq!(PREFERRED.get(), DEFAULT);
+    }
+}

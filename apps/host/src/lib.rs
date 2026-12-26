@@ -893,6 +893,7 @@ pub fn run(embedded: Option<async_channel::Sender<()>>) {
             tools.stop(hwnd);
         }
         Shell_NotifyIconW(NIM_DELETE, &state.icon);
+        RemovePropW(hwnd, local_search::PANEL_MONITOR);
         if let Some(icon) = custom_icon {
             DestroyIcon(icon);
         }

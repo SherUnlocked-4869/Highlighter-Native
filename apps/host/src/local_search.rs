@@ -1419,6 +1419,7 @@ pub fn preview_file(target: &str) -> Preview {
 }
 
 pub const PANEL_PROPERTY: *const u16 = windows_sys::core::w!("Highlighter.Native.LocalSearchPanel");
+pub const PANEL_MONITOR: *const u16 = windows_sys::core::w!("Highlighter.Native.LocalSearchMonitor");
 pub const PRESENT_PANEL: u32 = WM_APP + 141;
 
 unsafe extern "system" fn find_child_window(hwnd: HWND, lp: isize) -> i32 {
@@ -1440,7 +1441,17 @@ fn child_window(pid: u32) -> Option<HWND> {
 }
 /// Show the existing search panel or launch one owned UI child. Only the user
 /// action path calls this; game mode is checked by the dispatch/tray/hotkey gates.
-pub(crate) fn open(_host: HWND) {
+pub(crate) fn open(host: HWND) {
+    // Capture the invocation display before starting Everything or the UI.
+    // Only the monitor handle survives the gesture, never a cursor history.
+    unsafe {
+        use windows_sys::Win32::Graphics::Gdi::{MonitorFromPoint, MONITOR_DEFAULTTONEAREST};
+        let mut point = POINT::default();
+        RemovePropW(host, PANEL_MONITOR);
+        if GetCursorPos(&mut point) != 0 {
+            SetPropW(host, PANEL_MONITOR, MonitorFromPoint(point, MONITOR_DEFAULTTONEAREST));
+        }
+    }
     let running = STATE.with_borrow_mut(|state| {
         if state.search.as_ref().is_some_and(UiChild::exited) {
             state.search = None;
