@@ -83,3 +83,83 @@ fn week_month_backlog_filters_and_date_defaults() {
         assert!(!page.read(cx).rows.ids.contains(&3));
     });
 }
+
+fn drag(cx: &mut VisualTestContext, source: &'static str, target: &'static str) {
+    cx.run_until_parked();
+    let from = cx
+        .debug_bounds(source)
+        .unwrap_or_else(|| panic!("missing {source}"))
+        .center();
+    let to = cx
+        .debug_bounds(target)
+        .unwrap_or_else(|| panic!("missing {target}"))
+        .center();
+    let button = MouseButton::Left;
+    cx.simulate_mouse_down(from, button, Default::default());
+    cx.simulate_mouse_move(
+        from + gpui::point(px(7.), px(2.)),
+        button,
+        Default::default(),
+    );
+    cx.run_until_parked();
+    cx.simulate_mouse_move(to, button, Default::default());
+    cx.run_until_parked();
+    cx.simulate_mouse_up(to, button, Default::default());
+    cx.run_until_parked();
+}
+
+#[test]
+fn drag_across_month_boundary_undo_and_drop_on_backlog() {
+    fixture();
+    let start = parse_time("2024-02-29 15:37", false).unwrap().unwrap();
+    {
+        let mut board = LOCAL.lock().unwrap();
+        let t = board.get_mut(2).unwrap();
+        t.due = Some(start);
+        t.plan = Some(day(start));
+        t.remind = Some(start - 15);
+    }
+    let mut app = TestAppContext::single();
+    let (page, cx) = panel(&mut app, Surface::Main);
+    cx.simulate_resize(size(px(1024.), px(730.)));
+    click(cx, "日历");
+    cx.update(|_, cx| {
+        page.update(cx, |p, cx| {
+            p.agenda.reveal(p.board.get(2).unwrap());
+            cx.notify();
+        })
+    });
+    drag(cx, "准备材料", "2024-03-01");
+    cx.update(|_, cx| {
+        let p = page.read(cx);
+        let t = p.board.get(2).unwrap();
+        assert_eq!(t.plan, Some(day(start) + 1));
+        assert_eq!(p.agenda.default_plan(), t.plan);
+        assert_eq!(t.due, Some(start));
+        assert_eq!(t.remind, Some(start - 15));
+        assert!(p.selected.is_none());
+    });
+    cx.simulate_keystrokes("ctrl-z");
+    cx.run_until_parked();
+    cx.update(|_, cx| assert_eq!(page.read(cx).board.get(2).unwrap().plan, Some(day(start))));
+    click(cx, "周历");
+    click(cx, "按截止");
+    drag(cx, "agenda-chip-2", "2024-03-02");
+    cx.update(|_, cx| {
+        let p = page.read(cx);
+        let t = p.board.get(2).unwrap();
+        assert_eq!(t.due, Some(start + 2 * 1440));
+        assert_eq!(t.plan, Some(day(start)));
+        assert_eq!(t.remind, Some(start - 15));
+    });
+    drag(cx, "准备材料", "无截止");
+    cx.update(|_, cx| assert_eq!(page.read(cx).board.get(2).unwrap().due, None));
+    drag(cx, "待录入", "2024-03-03");
+    cx.update(|_, cx| {
+        let p = page.read(cx);
+        assert_eq!(
+            p.board.get(4).unwrap().due,
+            parse_time("2024-03-03", true).unwrap()
+        );
+    });
+}

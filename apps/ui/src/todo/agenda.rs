@@ -6,6 +6,7 @@ use planner::{first_of_month, monday, month_step};
 use platform_win::locale::tr;
 use std::collections::HashMap;
 
+mod drag;
 mod grid;
 
 const MIN: i64 = -25_567;

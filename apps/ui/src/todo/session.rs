@@ -43,6 +43,7 @@ pub(super) enum Then {
     Imported,
     Alert(u64),
     Reopen(Dialog),
+    Reschedule(u64),
 }
 
 fn next_change(board: &Board, at: i64) -> i64 {
@@ -478,6 +479,12 @@ impl Page {
                                 }
                             }
                             Then::Reopen(dialog) => this.open_dialog(dialog, w, cx),
+                            Then::Reschedule(id) => {
+                                if let Some(t) = this.rows.task(&this.board, id) {
+                                    this.agenda.reveal(t);
+                                }
+                                w.focus(&this.focus, cx);
+                            }
                             _ => {
                                 w.focus(&this.focus, cx);
                             }

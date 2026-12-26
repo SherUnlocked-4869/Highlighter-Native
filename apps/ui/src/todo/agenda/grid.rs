@@ -146,6 +146,9 @@ impl Page {
                 };
                 let chip = row()
                     .id(("agenda-chip", id as usize))
+                    .debug_selector(move || format!("agenda-chip-{id}").into())
+                    .cursor(gpui::CursorStyle::OpenHand)
+                    .on_drag(self.agenda_drag(t), |v, _, _, cx| cx.new(|_| v.clone()))
                     .gap(px(3.))
                     .px(px(3.))
                     .h(px(19.))
@@ -161,7 +164,7 @@ impl Page {
                 cell = cell.child(chip);
             }
         }
-        cell
+        self.agenda_target(cell, Some(date), cx)
     }
 
     fn agenda_list(&self, cx: &Context<Self>) -> Div {
@@ -193,7 +196,7 @@ impl Page {
                             })),
                     )
                     .child(
-                        button("agenda-backlog", a.axis.empty(), "")
+                        self.agenda_target(button("agenda-backlog", a.axis.empty(), ""), None, cx)
                             .px(px(4.))
                             .when(a.backlog, |d| {
                                 d.bg(rgb(c.selected)).text_color(rgb(c.selected_ink))
@@ -250,7 +253,9 @@ impl Page {
                 .w_full(),
             );
         }
-        panel
+        panel.when(count > 0, |d| {
+            d.child(muted(tr("拖动任务到日期上")).text_center().flex_none())
+        })
     }
 
     fn agenda_item(&self, t: &Task, owner: &WeakEntity<Page>) -> Div {
@@ -274,6 +279,8 @@ impl Page {
             )
             .child(
                 tap(("agenda-open", id as usize), t.title.clone())
+                    .cursor(gpui::CursorStyle::OpenHand)
+                    .on_drag(self.agenda_drag(t), |v, _, _, cx| cx.new(|_| v.clone()))
                     .flex_1()
                     .h_full()
                     .px(px(1.))
