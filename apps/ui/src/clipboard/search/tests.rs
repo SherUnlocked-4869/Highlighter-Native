@@ -96,6 +96,42 @@ fn spaces_in_a_summary_are_exact_only_with_a_matching_full_text_fingerprint() {
 }
 
 #[test]
+fn complete_previews_obey_source_changes_and_known_failures() {
+    let mut sample = Samples::new(
+        (1..=8).map(|id| Content::Text(format!("find me {id}"))),
+        true,
+    );
+    let scope = filters::Scope::for_source("other.exe");
+    let stop = AtomicBool::new(false);
+    let rows = |h: &History| h.records_in(Category::Text, false, &scope);
+    let query = "find me";
+    sample.saved.recorded(7, Some("other.exe".into()), false);
+    let first = scan(rows(&sample.saved), query, &stop);
+    assert_eq!(first.ids, HashSet::from([7]));
+    let plan = sample
+        .saved
+        .removal_plan(&scope, query, Category::Text, false, |id| {
+            first.ids.contains(&id)
+        });
+    sample.saved.recorded(7, None, false);
+    sample.saved.recorded(8, Some("other.exe".into()), false);
+    let next = scan(rows(&sample.saved), query, &stop);
+    assert_eq!(next.ids, HashSet::from([8]));
+    assert!(
+        !sample
+            .saved
+            .remove_reviewed(&plan, &scope, query, Category::Text, false, |id| {
+                next.ids.contains(&id)
+            })
+    );
+    sample.corrupt(8);
+    let saved = rows(&sample.saved);
+    assert!(saved[0].1.original().is_err());
+    let failed = scan(saved, query, &stop);
+    assert!(failed.failed && failed.ids.is_empty());
+}
+
+#[test]
 fn prioritize_current_tab_and_pins_stop_before_reading_the_tail() {
     let sample = mixed(500, false);
     let records = sample.saved.records(Category::Files, true);

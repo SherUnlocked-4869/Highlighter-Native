@@ -161,6 +161,32 @@ fn packed_summaries_bind_to_the_index_and_never_skip_cleanup_verification() {
 }
 
 #[test]
+fn a_complete_preview_never_authorizes_cleanup_of_a_damaged_original() {
+    use crate::clipboard::filters::Scope;
+    use std::sync::atomic::AtomicBool;
+    let sample = Sample::new("unreadable-match");
+    let Loaded(mut h, mut writer, _) = sample.open(500);
+    let id = add(&mut h, Content::Text("find me".into()));
+    save(&mut writer, &h);
+    drop((h, writer));
+    // The optional summary still matches the committed index. Detect the
+    // damaged backing during the mandatory check before any deletion.
+    fs::write(sample.data(id), b"broken").unwrap();
+    let Loaded(mut h, _writer, _) = sample.open(500);
+    let scope = Scope::for_source("sample.exe");
+    let rows = h.records_in(Category::Text, false, &scope);
+    assert_eq!(rows.len(), 1);
+    assert!(rows[0].1.complete_preview());
+    let plan = h.removal_plan(&scope, "find me", Category::Text, false, |i| i == id);
+    assert_eq!(plan.counts(), (1, 1, 0));
+    assert!(!plan.readable(&AtomicBool::new(false)));
+    assert!(!h.remove_reviewed(&plan, &scope, "find me", Category::Text, false, |i| i == id));
+    assert!(h.collect_failures());
+    assert_eq!((h.len(), h.anomalies()), (0, 1));
+    assert_eq!(fs::read(sample.data(id)).unwrap(), b"broken");
+}
+
+#[test]
 fn cleanup_checks_backings_directory_and_the_committed_generation_before_mutation() {
     use crate::clipboard::filters::Scope;
     use std::sync::atomic::AtomicBool;

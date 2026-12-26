@@ -173,7 +173,7 @@ impl Record {
     pub(in crate::clipboard) fn original(&self) -> Result<Content, &'static str> {
         self.read_original().inspect_err(|_| self.0.fault.report())
     }
-    pub(super) fn failed(&self) -> bool {
+    pub(in crate::clipboard) fn failed(&self) -> bool {
         self.0.fault.failed()
     }
     fn read_original(&self) -> Result<Content, &'static str> {

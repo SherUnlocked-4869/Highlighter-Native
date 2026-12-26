@@ -201,7 +201,11 @@ impl<'a> Reader<'a> {
             if self.stop.load(Ordering::Acquire) {
                 return None;
             }
-            if self.verify || record.possible(&self.mask) {
+            // An earlier reader may have reported a fault before the UI
+            // moves the row into isolation. Do not serve its cached title.
+            if record.failed() {
+                results.failed = true;
+            } else if self.verify || record.possible(&self.mask) {
                 match find(&record, self.query, self.verify) {
                     Ok(Some(hit)) => {
                         results.ids.insert(id);

@@ -59,6 +59,14 @@ pub(super) struct Scope {
 }
 
 impl Scope {
+    #[cfg(test)]
+    pub(super) fn for_source(name: &str) -> Self {
+        Self {
+            source: Source::Application(name.into()),
+            ..Default::default()
+        }
+    }
+
     pub(super) fn active(&self) -> bool {
         self.source != Source::All || self.period != Period::All
     }
