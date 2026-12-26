@@ -145,6 +145,7 @@ impl Board {
             }
         }
         check_graph(&self.tasks, &lists)?;
+        super::series::check(&self.tasks)?;
         let mut templates = HashSet::new();
         for t in &self.templates {
             if t.id == 0
@@ -152,6 +153,7 @@ impl Board {
                 || !single(&t.name, 64)
                 || t.tasks.is_empty()
                 || t.tasks.len() > LIMIT
+                || t.tasks.iter().any(|task| task.previous.is_some())
             {
                 return Err("模板名称或任务数量无效。".into());
             }

@@ -13,6 +13,7 @@ mod recognize;
 pub use recognize::recognize;
 mod repeat;
 pub mod runtime;
+mod series;
 mod store;
 #[cfg(test)]
 mod tests;
