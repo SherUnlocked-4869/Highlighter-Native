@@ -1,0 +1,522 @@
+//! Variable height virtual rows. Group headers and task rows share a single
+//! scroll state. Editing an unrelated item preserves the first visible task.
+use super::*;
+use gpui::{ClickEvent, WeakEntity};
+use std::collections::HashMap;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Line {
+    Heading(String, usize),
+    Task(u64),
+}
+
+pub(super) struct Timeline {
+    pub ids: Vec<u64>,
+    pub folded: HashSet<String>,
+    pub counts: HashMap<View, usize>,
+    pub lists: HashMap<u64, usize>,
+    pub today_done: usize,
+    lines: Vec<Line>,
+    index: HashMap<u64, usize>,
+    state: ListState,
+}
+
+impl Timeline {
+    pub fn task<'a>(&self, board: &'a Board, id: u64) -> Option<&'a Task> {
+        self.index
+            .get(&id)
+            .and_then(|&i| board.tasks.get(i))
+            .filter(|t| t.id == id)
+    }
+    pub fn new() -> Self {
+        Self {
+            ids: vec![],
+            folded: HashSet::new(),
+            counts: HashMap::new(),
+            lists: HashMap::new(),
+            today_done: 0,
+            lines: vec![],
+            index: HashMap::new(),
+            state: ListState::new(0, ListAlignment::Top, px(110.)),
+        }
+    }
+
+    pub fn reveal(&self, id: u64) {
+        if let Some(i) = self.lines.iter().position(|l| *l == Line::Task(id)) {
+            self.state.scroll_to_reveal_item(i);
+        }
+    }
+
+    pub fn next(&self, selected: Option<u64>, down: bool) -> u64 {
+        let mut visible = self
+            .lines
+            .iter()
+            .filter_map(|l| {
+                if let Line::Task(id) = l {
+                    Some(*id)
+                } else {
+                    None
+                }
+            })
+            .peekable();
+        let mut last = None;
+        while let Some(id) = visible.next() {
+            if selected.is_none() {
+                return id;
+            }
+            if Some(id) == selected {
+                return if down {
+                    visible.peek().copied().unwrap_or(id)
+                } else {
+                    last.unwrap_or(id)
+                };
+            }
+            last = Some(id);
+        }
+        self.ids[0]
+    }
+}
+
+#[derive(Clone)]
+struct Drag(u64, String);
+
+impl Render for Drag {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        card()
+            .shadow_md()
+            .max_w(px(310.))
+            .py(px(9.))
+            .px(px(14.))
+            .text_color(rgb(colors().link))
+            .child(text(self.1.clone()))
+    }
+}
+
+fn click<F: Fn(&mut Page, &mut Window, &mut Context<Page>) + 'static>(
+    owner: &WeakEntity<Page>,
+    act: F,
+) -> impl Fn(&ClickEvent, &mut Window, &mut App) + use<F> {
+    let owner = owner.clone();
+    move |_, w, cx| {
+        cx.stop_propagation();
+        let _ = owner.update(cx, |page, cx| {
+            if !page.saving && !page.modal() {
+                act(page, w, cx);
+            }
+        });
+    }
+}
+
+impl Page {
+    pub(super) fn refresh(&mut self, keep_position: bool, cx: &mut Context<Self>) {
+        self.at = now();
+        let board = &self.board;
+        let rows = &mut self.rows;
+        let mut top = rows.state.logical_scroll_top();
+        let anchor = rows.lines.get(top.item_ix).cloned();
+        rows.lines.clear();
+        rows.ids.clear();
+        rows.lists.clear();
+        rows.index.clear();
+        rows.today_done = 0;
+        for (i, t) in board.tasks.iter().enumerate() {
+            rows.index.insert(t.id, i);
+            if t.active() {
+                *rows.lists.entry(t.list).or_default() += 1;
+            }
+            if t.done.is_some_and(|d| day(d) == day(self.at)) && t.trash.is_none() && !t.skipped {
+                rows.today_done += 1;
+            }
+        }
+        rows.counts = board.counts(self.at);
+        self.alert_ids.retain(|&id| {
+            rows.task(board, id)
+                .is_some_and(|t| session::relevant_alert(t, self.at))
+        });
+        for (name, ids) in board.groups(self.view, self.sort, &self.filter, self.at) {
+            let mini = self.surface == Surface::Widget;
+            if !mini {
+                rows.lines.push(Line::Heading(name.clone(), ids.len()));
+            }
+            if mini || !rows.folded.contains(&name) {
+                rows.lines.extend(ids.iter().copied().map(Line::Task));
+            }
+            rows.ids.extend(ids);
+        }
+        let total = rows.lines.len();
+        rows.state.reset_with_uniform_height(
+            total,
+            px(if self.surface == Surface::Widget {
+                44.
+            } else {
+                56.
+            }),
+        );
+        if keep_position && total > 0 {
+            top.item_ix = anchor
+                .and_then(|old| rows.lines.iter().position(|l| *l == old))
+                .unwrap_or(top.item_ix.min(total - 1));
+            rows.state.scroll_to(top);
+        }
+        if !self.checked.is_empty() {
+            let shown = rows.ids.iter().copied().collect::<HashSet<_>>();
+            self.checked.retain(|id| shown.contains(id));
+        }
+        if self.selected.is_some_and(|id| !rows.ids.contains(&id)) {
+            self.selected = None;
+        }
+        if self.surface == Surface::Main {
+            cx.emit(Event::Sidebar);
+        }
+        cx.notify();
+    }
+
+    pub(super) fn list_view(&self, cx: &mut Context<Self>) -> Div {
+        if self.rows.lines.is_empty() {
+            let filtering = self.filter != Filter::default();
+            let message = if !self.loaded {
+                "正在读取待办…"
+            } else if filtering {
+                "没有符合条件的任务"
+            } else {
+                match self.view {
+                    View::Next
+                        if self
+                            .rows
+                            .counts
+                            .get(&View::Wait)
+                            .copied()
+                            .unwrap_or_default()
+                            > 0 =>
+                    {
+                        "其余任务还在等待"
+                    }
+                    View::Next => "还没有待办",
+                    View::Today => "今天暂时没有安排",
+                    View::Inbox => "收件箱已清空",
+                    View::All => "没有未完成的任务",
+                    View::Wait => "没有等待中的任务",
+                    View::Done => "还没有完成记录",
+                    View::Trash => "回收站是空的",
+                }
+            };
+            return column()
+                .flex_1()
+                .items_center()
+                .justify_center()
+                .gap(px(9.))
+                .child(glyph(view_label(self.view).1, 26., rgb(colors().outline)))
+                .child(bold(message))
+                .when(filtering, |d| {
+                    d.child(
+                        button("reset-empty", "清除筛选", "")
+                            .text_color(rgb(colors().link))
+                            .on_click(cx.listener(|this, _, _, cx| this.reset_filters(cx))),
+                    )
+                })
+                .when(
+                    !filtering
+                        && self.loaded
+                        && matches!(
+                            self.view,
+                            View::Next | View::Today | View::Inbox | View::All
+                        ),
+                    |d| d.child(muted("在下方输入任务，回车添加")),
+                );
+        }
+        let owner = cx.weak_entity();
+        div().flex_1().min_h_0().w_full().child(
+            list(self.rows.state.clone(), move |i, _, cx| {
+                let Some(page) = owner.upgrade() else {
+                    return div().into_any_element();
+                };
+                page.read(cx).line_view(i, &owner).into_any_element()
+            })
+            .size_full(),
+        )
+    }
+
+    fn line_view(&self, i: usize, owner: &WeakEntity<Self>) -> Div {
+        let c = colors();
+        let Some(line) = self.rows.lines.get(i) else {
+            return div();
+        };
+        let id = match line {
+            Line::Heading(title, n) => {
+                let name = title.clone();
+                let folded = self.rows.folded.contains(title);
+                return div().pt(px(if i == 0 { 4. } else { 6. })).child(
+                    tap(("todo-group", i), format!("{title} {n} 项"))
+                        .w_full()
+                        .gap(px(9.))
+                        .h(px(if compact() { 26. } else { 31. }))
+                        .aria_toggled(if folded {
+                            Toggled::False
+                        } else {
+                            Toggled::True
+                        })
+                        .child(glyph(
+                            if folded { "\u{e76c}" } else { "\u{e70d}" },
+                            10.,
+                            rgb(c.secondary),
+                        ))
+                        .child(bold(title.clone()).text_color(rgb(if title == "已逾期" {
+                            c.danger
+                        } else {
+                            c.ink
+                        })))
+                        .child(muted(n.to_string()))
+                        .on_click(click(owner, move |this, _, cx| {
+                            if !this.rows.folded.remove(&name) {
+                                this.rows.folded.insert(name.clone());
+                            }
+                            this.refresh(true, cx);
+                        })),
+                );
+            }
+            Line::Task(id) => *id,
+        };
+        let Some(t) = self
+            .rows
+            .index
+            .get(&id)
+            .and_then(|i| self.board.tasks.get(*i))
+        else {
+            return div();
+        };
+        let mini = self.surface == Surface::Widget;
+        let selected = if self.multi {
+            self.checked.contains(&id)
+        } else {
+            self.selected == Some(id)
+        };
+        let open = t.active();
+        let waiting = open && !self.board.ready(id, self.at);
+        let manual = self.sort == Sort::Manual && !mini && !self.multi && open;
+        let title_color = if selected {
+            c.selected_ink
+        } else if t.done.is_some() {
+            c.secondary
+        } else {
+            c.ink
+        };
+        let h = match (mini, compact()) {
+            (true, true) => 38.,
+            (true, false) => 46.,
+            (false, true) => 50.,
+            _ => 62.,
+        };
+        let title = text(t.title.clone())
+            .text_size(px(if mini { 13. } else { 14. }))
+            .text_color(rgb(title_color))
+            .when(selected, |d| d.font_weight(gpui::FontWeight::SEMIBOLD))
+            .when(t.done.is_some(), |d| d.line_through());
+        let center = column()
+            .flex_1()
+            .gap(px(4.))
+            .child(title)
+            .when(!mini, |d| d.child(self.meta(t, waiting)));
+        let due = if let Some(done) = t.done.filter(|_| t.trash.is_none()) {
+            time_label(done, self.at)
+        } else if let Some(date) = t.due {
+            let value = time_label(date, self.at);
+            value.strip_prefix("今天 ").unwrap_or(&value).to_owned()
+        } else {
+            String::new()
+        };
+        let color = if self.board.overdue(id, self.at) {
+            c.danger
+        } else if open && t.due.is_some_and(|d| day(d) == day(self.at)) {
+            c.link
+        } else {
+            c.secondary
+        };
+        let body = tap(("task-open", i), t.title.clone())
+            .flex_1()
+            .min_w_0()
+            .h_full()
+            .px_0()
+            .gap(px(6.))
+            .child(center)
+            .when(t.remind.is_some() && open, |d| {
+                d.child(glyph("\u{ea8f}", 12., rgb(c.secondary)))
+            })
+            .when(!due.is_empty(), |d| {
+                d.child(
+                    text(due)
+                        .text_size(px(12.))
+                        .text_color(rgb(color))
+                        .max_w(px(if mini { 92. } else { 122. })),
+                )
+            })
+            .on_click(click(owner, move |this, w, cx| this.choose(id, w, cx)));
+        let target = owner.clone();
+        let drag_id = id;
+        let content = row()
+            .id(("todo-line", i))
+            .h(px(h))
+            .w_full()
+            .px(px(4.))
+            .rounded(edge(8.))
+            .when(selected, |d| d.bg(rgb(c.selected)))
+            .when(!selected, |d| d.hover(move |s| s.bg(rgb(c.hover))))
+            .when(manual, |d| {
+                d.drag_over::<Drag>(move |s, _, _, _| {
+                    s.bg(rgb(c.selected)).border_b_2().border_color(rgb(c.link))
+                })
+                .on_drop::<Drag>(move |drag, w, cx| {
+                    let _ = target.update(cx, |this, cx| {
+                        if drag.0 == drag_id || this.sort != Sort::Manual || this.modal() {
+                            return;
+                        }
+                        let pos = |id| this.rows.ids.iter().position(|n| *n == id);
+                        let (Some(from), Some(to)) = (pos(drag.0), pos(drag_id)) else {
+                            return;
+                        };
+                        this.save(
+                            Change::Reorder(drag.0, drag_id, from < to),
+                            session::Then::Stay,
+                            w,
+                            cx,
+                        );
+                    });
+                })
+                .child(
+                    glyph("\u{e7c2}", 13., rgb(c.secondary))
+                        .id(("drag-task", i))
+                        .cursor(gpui::CursorStyle::OpenHand)
+                        .on_drag(Drag(id, t.title.clone()), |v, _, _, cx| {
+                            cx.new(|_| v.clone())
+                        }),
+                )
+            })
+            .child(
+                self.checkbox(t, ("task-done", i))
+                    .on_click(click(owner, move |this, w, cx| this.check(id, w, cx))),
+            )
+            .child(body)
+            .when(!mini && t.trash.is_none(), |d| {
+                d.child(
+                    star_button(("task-star", i), t.star)
+                        .on_click(click(owner, move |this, w, cx| {
+                            this.edit(id, |t| t.star = !t.star, w, cx)
+                        })),
+                )
+            });
+        div().w_full().child(content).when(!selected, |d| {
+            d.child(
+                div()
+                    .h(px(1.))
+                    .ml(px(38.))
+                    .mr(px(9.))
+                    .bg(rgb(c.divider).alpha(0.65)),
+            )
+        })
+    }
+
+    pub(super) fn checkbox(&self, t: &Task, id: impl Into<gpui::ElementId>) -> Button {
+        let c = colors();
+        let checked = if self.multi {
+            self.checked.contains(&t.id)
+        } else {
+            t.done.is_some()
+        };
+        let waiting = !self.multi && t.active() && !self.board.ready(t.id, self.at);
+        let trash = t.trash.is_some();
+        let label = if self.multi {
+            "选择任务"
+        } else if trash {
+            "恢复任务"
+        } else if checked {
+            "重新打开"
+        } else if waiting {
+            "查看等待原因"
+        } else {
+            "完成任务"
+        };
+        tap(id, format!("{label} · {}", t.title))
+            .flex_none()
+            .justify_center()
+            .size(px(30.))
+            .px_0()
+            .aria_toggled(if checked {
+                Toggled::True
+            } else {
+                Toggled::False
+            })
+            .when(waiting || trash, |v| {
+                v.child(glyph(
+                    if trash { "\u{e7a7}" } else { "\u{e72e}" },
+                    15.,
+                    rgb(c.secondary),
+                ))
+            })
+            .when(!waiting && !trash, |v| {
+                v.child(
+                    row()
+                        .justify_center()
+                        .size(px(17.))
+                        .border_1()
+                        .rounded(px(if self.multi { 4. } else { 9. }))
+                        .border_color(rgb(if checked { c.success } else { c.outline }))
+                        .when(checked, |d| d.child(glyph("\u{e73e}", 10., rgb(c.success)))),
+                )
+            })
+    }
+
+    fn meta(&self, t: &Task, waiting: bool) -> Div {
+        let c = colors();
+        let mut info = row()
+            .w_full()
+            .gap(px(8.))
+            .overflow_hidden()
+            .text_size(px(12.))
+            .text_color(rgb(c.secondary));
+        if waiting {
+            info = info.child(text(self.board.waiting(t.id, self.at)).text_color(rgb(c.warning)));
+        } else {
+            info = info.child(folder(&self.board, t.list).max_w(px(128.)));
+            if t.active() {
+                let count = self.board.unlocks(t.id, self.at).len();
+                if count > 0 {
+                    info = info.child(muted(format!("解锁 {count} 项")).text_color(rgb(c.link)));
+                }
+            }
+            if !t.source.is_empty() {
+                info = info.child(muted(t.source.clone()));
+            }
+        }
+        if t.plan == Some(day(self.at)) && t.active() {
+            info = info.child(glyph("\u{e706}", 12., rgb(c.link)));
+        }
+        if t.repeat.is_some() {
+            info = info.child(glyph("\u{e8ee}", 12., rgb(c.secondary)));
+        }
+        if !t.steps.is_empty() {
+            info = info.child(muted(format!(
+                "{}/{}",
+                t.steps.iter().filter(|s| s.done).count(),
+                t.steps.len()
+            )));
+        }
+        if let Some(first) = t.tags.first() {
+            info = info.child(muted(format!("#{first}")));
+        }
+        info
+    }
+}
+
+pub(super) fn star_button(id: impl Into<gpui::ElementId>, star: bool) -> Button {
+    let c = colors();
+    tap(id, if star { "取消星标" } else { "标星" })
+        .flex_none()
+        .px_0()
+        .justify_center()
+        .size(px(28.))
+        .aria_toggled(if star { Toggled::True } else { Toggled::False })
+        .child(glyph(
+            if star { "\u{e735}" } else { "\u{e734}" },
+            15.,
+            rgb(if star { c.warning } else { c.outline }),
+        ))
+}
