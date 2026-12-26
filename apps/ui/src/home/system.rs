@@ -86,9 +86,9 @@ impl Home {
                 gpui::PromptLevel::Warning,
                 tr("更改软件数据目录并重启？"),
                 Some(&platform_win::tr_format!(
-                    "将剪贴板和截图历史、已保存的对话、录屏项目与分轨、用量和日志复制到 {}。原目录会保留，视频位置不变。重启将关闭贴图和编辑窗口，请先保存工作。",
-                    "Copy clipboard and capture history, saved conversations, recording projects and audio tracks, usage and logs to {}. The original folder and videos stay in place. Save your work before restarting. Pinned images and editors will close.",
-                    "將剪貼簿與截圖歷史、已儲存的對話、錄製專案與分軌、用量和記錄檔複製到 {}。保留原目錄，影片位置不變。重新啟動將關閉貼圖和編輯視窗，請先儲存工作。",
+                    "将剪贴板和截图历史、待办清单、已保存的对话、录屏项目与分轨、用量和日志复制到 {}。原目录会保留，视频位置不变。重启将关闭贴图和编辑窗口，请先保存工作。",
+                    "Copy clipboard and capture history, tasks, saved conversations, recording projects and audio tracks, usage and logs to {}. The original folder and videos stay in place. Save your work before restarting. Pinned images and editors will close.",
+                    "將剪貼簿與截圖歷史、待辦清單、已儲存的對話、錄製專案與分軌、用量和記錄檔複製到 {}。保留原目錄，影片位置不變。重新啟動將關閉貼圖和編輯視窗，請先儲存工作。",
                     dest.display()
                 )),
                 &[tr("更改并重启"), tr("取消")],

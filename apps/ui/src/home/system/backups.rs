@@ -10,7 +10,7 @@ use std::sync::{
 use zeroize::Zeroizing;
 
 pub(super) struct Backups {
-    modules: [bool; 5],
+    modules: [bool; Module::ALL.len()],
     target: Option<PathBuf>,
     source: Option<PathBuf>,
     external: Option<PathBuf>,
@@ -26,7 +26,7 @@ pub(super) struct Backups {
 impl Default for Backups {
     fn default() -> Self {
         Self {
-            modules: [true, true, false, true, true],
+            modules: Module::ALL.map(|m| !matches!(m, Module::Conversations | Module::Todo)),
             target: None,
             source: None,
             external: None,
@@ -39,6 +39,14 @@ impl Default for Backups {
             cancel: None,
             closing: false,
         }
+    }
+}
+
+#[test]
+fn only_conversations_and_tasks_require_opt_in() {
+    let state = Backups::default();
+    for (module, selected) in Module::ALL.into_iter().zip(state.modules) {
+        assert_eq!(selected, matches!(module, Module::Captures | Module::Clipboard | Module::Settings | Module::Usage));
     }
 }
 
@@ -227,6 +235,13 @@ fn preview_card(info: &Preview) -> Div {
     if info.has(Module::Usage) {
         card = card.child(note(tr(
             "用量统计仅包含账本与导入快照，不包含原始 CLI 会话日志。",
+        )));
+    }
+    if info.has(Module::Todo) {
+        card = card.child(note(platform_win::locale::pick(
+            "待办清单含任务原文、回收站、模板和已保存的筛选。只保存引用地址，不复制引用的文件。",
+            "Tasks include source text, trash, templates and saved filters. References store locations only. Linked files are excluded.",
+            "待辦清單含任務原文、資源回收筒、範本與已儲存的篩選。只儲存參照位址，不複製參照的檔案。",
         )));
     }
     if !info.is_archive() && info.has(Module::Captures) {
@@ -749,6 +764,13 @@ impl Home {
                 "用量统计将恢复账本与导入快照，不包含原始会话日志，也不会与当前账本合并。",
             ));
         }
+        if info.has(Module::Todo) {
+            detail.push_str(platform_win::locale::pick(
+                "备份中的待办清单将整体替换当前待办，不会合并。原目录仍会保留。",
+                "The backup will replace all current tasks without merging. The original folder will be preserved. ",
+                "備份中的待辦清單將整體取代目前的待辦，不會合併。原目錄仍會保留。",
+            ));
+        }
         detail.push_str(tr("重启会关闭贴图和编辑窗口，请先保存工作。"));
         let answer = w.prompt(
             gpui::PromptLevel::Warning,
@@ -859,6 +881,11 @@ impl Home {
             .child(self.spot("备份模块", line()).flex_col().items_start()
                 .child(tr("备份模块")).child(options)
                 .child(note("勾选项用于创建目录备份和导出单文件。目录备份中的截图和识别文字未加密。设置不含供应商、API 密钥和自启动。用量统计仅含账本与导入快照，不含原始 CLI 会话日志。"))
+                .child(note(platform_win::locale::pick(
+                    "待办清单默认不勾选。勾选后会备份任务原文与回收站，不会复制引用的文件。",
+                    "Tasks are optional. Selecting them includes source text and trash, but excludes linked files.",
+                    "待辦清單預設不勾選。勾選後會備份任務原文與資源回收筒，不會複製參照的檔案。",
+                )))
                 .child(note(platform_win::locale::pick(
                     "备份不含录屏项目、成片和分轨。请在录屏页单独导出项目记录，并另存视频和音轨文件。",
                     "Backups exclude recording projects, videos and separate audio tracks. Export project records from Recordings and copy the media files separately.",
