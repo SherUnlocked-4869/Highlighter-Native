@@ -250,16 +250,7 @@ impl Page {
                 },
             )));
         }
-        bar.child(
-            small("agenda-search", "搜索待办", "\u{e721}")
-                .when(self.search.is_some(), |d| d.bg(rgb(c.selected)))
-                .on_click(cx.listener(|this, _, w, cx| this.toggle_search(w, cx))),
-        )
-        .child(
-            small("agenda-filter", "筛选", "\u{e71c}")
-                .when(self.filter != Filter::default(), |d| d.bg(rgb(c.selected)))
-                .on_click(cx.listener(|this, _, _, cx| this.menu(Menu::Filter, cx))),
-        )
+        bar
     }
 }
 

@@ -6,6 +6,7 @@ pub(super) type Button = Stateful<Div>;
 #[derive(Clone, Copy)]
 pub(super) struct Layout {
     pub width: f32,
+    pub rail: f32,
     pub split: bool,
     pub detail: f32,
     pub dense: bool,
@@ -18,14 +19,17 @@ fn measure(full: f32, dense: bool) -> Layout {
     let rail = home::workspace_rail(full);
     let width = (full - rail - if rail == 0. { 14. } else { 8. }).min(1320.)
         - if full < 800. { 32. } else { 40. };
-    let split = width >= 716.;
+    let rail = (width * 0.20).clamp(144., 186.);
+    let remaining = width - rail - 12.;
+    let split = remaining >= 604.;
     let detail = if split {
-        (width * 0.32).clamp(284., 396.)
+        (remaining * 0.36).clamp(284., 382.)
     } else {
-        width.min(384.)
+        remaining.min(384.)
     };
     Layout {
         width,
+        rail,
         split,
         detail,
         dense,
@@ -313,8 +317,9 @@ mod tests {
         for width in 680..=2560 {
             let l = measure(width as f32, false);
             assert!(l.width >= 576.);
+            assert!(l.width - l.rail - 12. >= 420.);
             if l.split {
-                assert!(l.width - l.detail - 16. >= 410.);
+                assert!(l.width - l.rail - 12. - l.detail - 10. >= 310.);
                 assert!((284.0..=396.).contains(&l.detail));
             }
         }

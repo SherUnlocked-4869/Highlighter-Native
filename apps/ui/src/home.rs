@@ -936,11 +936,6 @@ impl Home {
             let tasks = cx.new(|cx| todo::Page::new(w, cx));
             cx.subscribe_in(&tasks, w, |this, _, event, w, cx| {
                 match *event {
-                    todo::Event::Sidebar => cx.notify(),
-                    todo::Event::DismissDrawer => {
-                        this.drawer = false;
-                        cx.notify();
-                    }
                     todo::Event::Command(cmd) => this.send(cmd, w, cx),
                     todo::Event::Leave(todo::Leave::Page(page, tab)) => this.navigate(page, tab, w, cx),
                     todo::Event::Leave(todo::Leave::Close) => {

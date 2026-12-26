@@ -27,6 +27,7 @@ mod fixture;
 mod graph;
 pub(crate) mod import;
 mod menus;
+mod navigation;
 mod page;
 mod planner;
 mod report;
@@ -60,8 +61,6 @@ pub(crate) enum Leave {
 }
 #[derive(Clone, Copy)]
 pub(crate) enum Event {
-    Sidebar,
-    DismissDrawer,
     Command(usize),
     Leave(Leave),
 }

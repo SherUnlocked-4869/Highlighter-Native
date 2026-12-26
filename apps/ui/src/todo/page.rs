@@ -2,87 +2,6 @@ use super::*;
 use platform_win::locale::tr;
 
 impl Page {
-    pub(crate) fn sidebar(&self, owner: &Entity<Self>, _: &App) -> Div {
-        let c = colors();
-        let weak = owner.downgrade();
-        let add = weak.clone();
-        let mut rail = column().pt(px(10.)).gap(px(2.)).child(
-            row()
-                .pl(px(13.))
-                .pr(px(4.))
-                .child(
-                    muted(tr("我的清单"))
-                        .flex_1()
-                        .font_weight(gpui::FontWeight::SEMIBOLD),
-                )
-                .child(
-                    small("new-todo-list", "新建清单", "\u{e710}").on_click(move |_, w, cx| {
-                        let _ = add.update(cx, |this, cx| {
-                            if this.modal() || this.saving {
-                                return;
-                            }
-                            cx.emit(Event::DismissDrawer);
-                            this.open_dialog(Dialog::List(0), w, cx);
-                        });
-                    }),
-                ),
-        );
-        for list in &self.board.lists {
-            let id = list.id;
-            let i = id as usize;
-            let on = self.filter.list == Some(id);
-            let go = weak.clone();
-            let edit = weak.clone();
-            let name = list.name.clone();
-            rail = rail.child(
-                row()
-                    .w_full()
-                    .rounded(edge(7.))
-                    .when(on, |d| d.bg(rgb(c.selected)))
-                    .child(
-                        tap(("todo-list", i), name.clone())
-                            .flex_1()
-                            .gap(px(8.))
-                            .px(px(9.))
-                            .child(glyph("\u{e8b7}", 15., tool_ink(list.color as usize)))
-                            .child(text(name).flex_1())
-                            .child(muted(
-                                self.rows.lists.get(&id).copied().unwrap_or(0).to_string(),
-                            ))
-                            .on_click(move |_, w, cx| {
-                                let _ = go.update(cx, |page, cx| {
-                                    if page.modal() || page.saving {
-                                        return;
-                                    }
-                                    cx.emit(Event::DismissDrawer);
-                                    page.switch(View::All, w, cx);
-                                    page.filter = Filter {
-                                        list: (!on).then_some(id),
-                                        ..Filter::default()
-                                    };
-                                    page.search = None;
-                                    page.refresh(false, cx);
-                                });
-                            }),
-                    )
-                    .child(
-                        small(("edit-todo-list", i), "编辑清单", "\u{e712}")
-                            .size(px(22.))
-                            .on_click(move |_, w, cx| {
-                                let _ = edit.update(cx, |page, cx| {
-                                    if page.modal() || page.saving {
-                                        return;
-                                    }
-                                    cx.emit(Event::DismissDrawer);
-                                    page.open_dialog(Dialog::List(id), w, cx);
-                                });
-                            }),
-                    ),
-            );
-        }
-        rail.child(self.smart_rail(owner))
-    }
-
     fn header(&self, l: Layout, cx: &Context<Self>) -> Div {
         let date = format_day(day(self.at));
         let weekday =
@@ -101,8 +20,9 @@ impl Page {
             .gap(px(8.))
             .py(px(if l.dense { 8. } else { 13. }))
             .child(bold(tr("待办清单")).text_size(px(if l.narrow { 20. } else { 22. })))
-            .when(l.width > 810., |d| d.child(muted(date)))
+            .when(l.width > 900., |d| d.child(muted(date)))
             .child(fill())
+            .child(self.toolbar(cx))
             .child(
                 button(
                     "todo-agenda",
@@ -152,79 +72,22 @@ impl Page {
             )
     }
 
-    fn tabs(&self, l: Layout, cx: &Context<Self>) -> Div {
+    fn toolbar(&self, cx: &Context<Self>) -> Div {
         let c = colors();
-        let mut bar = row()
+        row()
+            .gap(px(3.))
             .flex_none()
-            .gap(px(if l.narrow { 1. } else { 6. }))
-            .border_b_1()
-            .border_color(rgb(c.divider));
-        for (i, view) in [View::Next, View::Today, View::Inbox, View::All]
-            .into_iter()
-            .enumerate()
-        {
-            let (name, mark) = view_label(view);
-            let active = self.view == view
-                || (view == View::All
-                    && matches!(self.view, View::Wait | View::Done | View::Trash));
-            let count = self.rows.counts.get(&view).copied().unwrap_or_default();
-            let ink = rgb(if active { c.link } else { c.secondary });
-            bar = bar.child(
-                tap(("todo-tab", i), format!("{name} {count}"))
-                    .flex_none()
-                    .text_size(px(14.))
-                    .h(px(if l.dense { 34. } else { 40. }))
-                    .px(px(if l.narrow { 6. } else { 9. }))
-                    .text_color(ink)
-                    .aria_toggled(if active {
-                        Toggled::True
-                    } else {
-                        Toggled::False
-                    })
-                    .when(!l.narrow, |d| d.child(glyph(mark, 15., ink)))
-                    .child(text(name))
-                    .child(
-                        text(count.to_string())
-                            .text_size(px(11.))
-                            .px(px(5.))
-                            .rounded(edge(5.))
-                            .bg(rgb(if active { c.selected } else { c.raised })),
-                    )
-                    .when(active, |d| {
-                        d.font_weight(gpui::FontWeight::SEMIBOLD)
-                            .border_b_2()
-                            .border_color(ink)
-                            .border_l_0()
-                            .border_r_0()
-                            .border_t_0()
-                            .rounded_none()
-                    })
-                    .on_click(cx.listener(move |this, _, w, cx| this.switch(view, w, cx))),
-            );
-        }
-        let filter = if l.narrow {
-            small("todo-filter", "筛选", "\u{e71c}")
-        } else {
-            button("todo-filter", "筛选", "\u{e71c}")
-        };
-        let sort = if l.narrow {
-            small("todo-sort", "排序", "\u{e8cb}")
-        } else {
-            button("todo-sort", "排序", "\u{e8cb}")
-        };
-        bar.child(fill())
             .child(
-                small("todo-search", "搜索标题或备注", "\u{e721}")
-                    .when(self.search.is_some(), |d| d.bg(rgb(c.selected)))
+                small("todo-search", "搜索待办", "\u{e721}")
                     .on_click(cx.listener(|this, _, w, cx| this.toggle_search(w, cx))),
             )
             .child(
-                filter
-                    .when(self.filter != Filter::default(), |d| d.bg(rgb(c.selected)))
+                small("todo-filter", "筛选", "\u{e71c}")
                     .on_click(cx.listener(|this, _, _, cx| this.menu(Menu::Filter, cx))),
             )
             .child(
-                sort.when(self.sort != Sort::Due, |d| d.bg(rgb(c.selected)))
+                small("todo-sort", "排序", "\u{e8cb}")
+                    .when(self.sort != Sort::Due, |d| d.bg(rgb(c.selected)))
                     .on_click(cx.listener(|this, _, _, cx| this.menu(Menu::Sort, cx))),
             )
             .child(
@@ -403,30 +266,12 @@ impl Page {
     }
 
     fn status(&self, l: Layout, cx: &Context<Self>) -> Div {
-        let mut footer = row()
+        let footer = row()
             .flex_none()
             .py(px(if l.dense { 3. } else { 6. }))
             .gap(px(3.))
             .text_size(px(12.));
         let c = colors();
-        for (i, view) in [View::Wait, View::Done, View::Trash]
-            .into_iter()
-            .enumerate()
-        {
-            let (label, mark) = view_label(view);
-            let n = self.rows.counts.get(&view).copied().unwrap_or_default();
-            footer = footer.child(
-                button(("todo-status", i), label, mark)
-                    .h(px(27.))
-                    .px(px(5.))
-                    .text_color(rgb(c.secondary))
-                    .when(!self.agenda.open && view == self.view, |d| {
-                        d.bg(rgb(c.selected)).text_color(rgb(c.selected_ink))
-                    })
-                    .child(text(n.to_string()))
-                    .on_click(cx.listener(move |this, _, w, cx| this.switch(view, w, cx))),
-            );
-        }
         footer
             .child(
                 button("daily-review", "今日完成", "\u{e73e}")
@@ -471,11 +316,12 @@ impl Page {
             tasks
         };
         let mut area = row()
+            .debug_selector(|| "todo-task-area".into())
             .flex_1()
             .relative()
             .min_h_0()
-            .gap(px(16.))
-            .mt(px(if l.dense { 8. } else { 13. }))
+            .gap(px(10.))
+            .mt(px(8.))
             .child(tasks);
         if let Some(task) = selected {
             let detail = self.detail(task, cx).w(px(l.detail)).h_full().flex_none();
@@ -493,20 +339,25 @@ impl Page {
                 .child(detail.absolute().right_0().top_0().occlude().shadow_lg())
             };
         }
-        column()
-            .size_full()
-            .child(self.header(l, cx))
-            .child(if self.agenda.open {
-                self.agenda_bar(l, cx)
-            } else {
-                self.tabs(l, cx)
-            })
+        let rail = self.rail_width(l);
+        let content = column()
+            .flex_1()
+            .h_full()
+            .when(self.agenda.open, |d| d.child(self.agenda_bar(l, cx)))
             .when(
                 self.search.is_some() || self.smart.is_some() || self.filter != Filter::default(),
                 |d| d.child(self.filters(cx)),
             )
             .child(area)
-            .child(self.status(l, cx))
+            .child(self.status(l, cx));
+        column().size_full().child(self.header(l, cx)).child(
+            row()
+                .flex_1()
+                .min_h_0()
+                .gap(px(12.))
+                .when(rail > 0., |d| d.child(self.navigation(rail, cx)))
+                .child(content),
+        )
     }
 
     pub(super) fn error_bar(&self, cx: &Context<Self>) -> Div {

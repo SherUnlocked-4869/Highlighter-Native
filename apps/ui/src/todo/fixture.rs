@@ -707,8 +707,7 @@ impl Render for Frame {
                                 .w(px(rail))
                                 .flex_none()
                                 .overflow_y_scroll()
-                                .child(div().h(px(306.)).flex_none())
-                                .child(self.0.read(cx).sidebar(&self.0, cx)),
+                                .child(div().h(px(306.)).flex_none()),
                         )
                     })
                     .child(
@@ -753,6 +752,18 @@ fn content_box_and_lists() {
         cx.simulate_resize(size(px(width), px(height)));
         cx.run_until_parked();
         let rail = home::workspace_rail(width);
+        let navigation = cx.debug_bounds("todo-local-navigation").unwrap();
+        let task_area = cx.debug_bounds("todo-task-area").unwrap();
+        assert!(navigation.left() >= px(rail) && navigation.right() < task_area.left());
+        for selector in ["新建清单", "本地合成", "未分类 1", "接下来 2"] {
+            let b = cx
+                .debug_bounds(selector)
+                .unwrap_or_else(|| panic!("missing {selector}"));
+            assert!(
+                navigation.contains(&b.center()),
+                "{selector} {width} {b:?} {navigation:?}"
+            );
+        }
         for label in ["新建待办", "更多操作", "添加", "今日完成"] {
             let b = cx
                 .debug_bounds(label)
@@ -771,6 +782,7 @@ fn content_box_and_lists() {
         let detail = cx.debug_bounds("task-detail-scroll").expect("detail");
 
         assert!(f32::from(detail.size.width) > 230. && f32::from(detail.size.height) > 110.);
+        assert!(cx.debug_bounds("created-at").is_some());
         click(cx, "新建待办");
         let b = cx.debug_bounds("创建待办").unwrap();
         assert!(f32::from(b.bottom()) < height - 6.);

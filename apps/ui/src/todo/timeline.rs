@@ -245,9 +245,6 @@ impl Page {
             self.selected = None;
         }
         self.sync_graph(false, cx);
-        if self.surface == Surface::Main {
-            cx.emit(Event::Sidebar);
-        }
         cx.notify();
     }
 

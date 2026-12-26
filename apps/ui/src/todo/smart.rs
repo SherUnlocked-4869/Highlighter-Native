@@ -25,26 +25,24 @@ pub(super) fn from_filter(f: &Filter) -> SmartList {
 }
 
 impl Page {
-    pub(super) fn smart_rail(&self, owner: &Entity<Self>) -> Div {
+    pub(super) fn smart_rail(&self, cx: &Context<Self>) -> Div {
         let c = colors();
-        let weak = owner.downgrade();
+        let weak = cx.weak_entity();
         let mut rail = column().pt(px(7.)).gap(px(2.)).child(
             row()
-                .pl(px(13.))
-                .pr(px(4.))
+                .pl(px(8.))
+                .pr_0()
                 .child(
                     muted(tr("智能清单"))
                         .flex_1()
                         .font_weight(gpui::FontWeight::SEMIBOLD),
                 )
                 .child(
-                    small("new-smart-list", "新建智能清单", "\u{e710}").on_click(timeline::click(
-                        &weak,
-                        |this, w, cx| {
-                            cx.emit(Event::DismissDrawer);
+                    small("new-smart-list", "新建智能清单", "\u{e710}")
+                        .size(px(25.))
+                        .on_click(timeline::click(&weak, |this, w, cx| {
                             this.open_dialog(Dialog::Smart(0), w, cx);
-                        },
-                    )),
+                        })),
                 ),
         );
         for s in &self.board.smart_lists {
@@ -62,26 +60,13 @@ impl Page {
                             .child(text(s.name.clone()).flex_1())
                             .child(muted(self.rows.smart.count(id).to_string()))
                             .on_click(timeline::click(&weak, move |this, w, cx| {
-                                cx.emit(Event::DismissDrawer);
-                                this.graph = None;
-                                this.selected = None;
-                                this.view = View::All;
-                                this.menu = None;
-                                this.search = None;
-                                this.multi = false;
-                                this.checked.clear();
-                                this.rows.folded.clear();
-                                this.filter = Filter::default();
-                                this.smart = (!active).then_some(id);
-                                this.refresh(false, cx);
-                                w.focus(&this.focus, cx);
+                                this.select_scope(None, (!active).then_some(id), w, cx);
                             })),
                     )
                     .child(
                         small(("smart-edit", id as usize), "编辑智能清单", "\u{e712}")
                             .size(px(22.))
                             .on_click(timeline::click(&weak, move |this, w, cx| {
-                                cx.emit(Event::DismissDrawer);
                                 this.open_dialog(Dialog::Smart(id), w, cx);
                             })),
                     ),

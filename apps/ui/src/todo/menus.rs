@@ -389,11 +389,11 @@ impl Page {
     pub(super) fn menu_view(&mut self, menu: Menu, w: &Window, cx: &Context<Self>) -> Div {
         let (right, top) = match menu {
             Menu::Convert => (116., 49.),
-            Menu::Filter | Menu::Saved | Menu::NewList => (58., 86.),
+            Menu::Filter | Menu::Saved | Menu::NewList => (102., 50.),
+            Menu::Sort | Menu::Options => (104., 50.),
             Menu::Detail => (36., 141.),
             Menu::Move => (36., 177.),
             Menu::BatchList => (94., 104.),
-            _ => (0., 87.),
         };
         let high = (w.viewport_size().height - px(top + 145.))
             .max(px(110.))

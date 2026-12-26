@@ -326,9 +326,6 @@ impl Home {
                 index += 1;
             }
         }
-        if self.page == TODO_PAGE && let Some(page) = &self.todo {
-            nav = nav.child(page.read(cx).sidebar(page, cx));
-        }
         div()
             .w(px(width))
             .h_full()
