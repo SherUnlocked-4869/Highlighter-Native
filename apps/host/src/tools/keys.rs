@@ -70,6 +70,14 @@ impl Keys {
     fn state(&self, i: usize) -> Option<bool> {
         (self.values[i] != 0).then_some(self.registered[i])
     }
+    fn command(&self, id: usize, lp: isize) -> Option<usize> {
+        if self.recording {
+            return None;
+        }
+        let index = IDS.iter().position(|v| *v as usize == id)?;
+        let chord = u32::try_from(lp).ok()? & !MOD_NOREPEAT;
+        (self.registered[index] && chord == self.values[index]).then_some(KEY_COMMANDS[index])
+    }
     fn release(&mut self, hwnd: HWND, i: usize) -> bool {
         if self.registered[i] {
             unsafe {
@@ -103,6 +111,11 @@ impl Keys {
         persist: impl FnOnce(u32) -> bool,
     ) -> Option<&'static str> {
         let old = self.values[i];
+        // A conflicting action may itself be temporarily unregistered.
+        // Do not give its saved chord to another action on the next restart.
+        if code != 0 && code != old && self.values.contains(&code) {
+            return Some("新快捷键不可用，已保留原设置");
+        }
         if code != old && !release(self) {
             return Some("无法释放原快捷键");
         }
@@ -267,15 +280,7 @@ fn pressed(lp: isize) -> bool {
 }
 
 pub(crate) fn handle(hwnd: HWND, id: usize, lp: isize) {
-    let command = STATE.with_borrow(|state| {
-        let keys = &state.tools.as_ref()?.keys;
-        if keys.recording {
-            return None;
-        }
-        let index = IDS.iter().position(|v| *v as usize == id)?;
-        (keys.registered[index] && (lp as u32 & !MOD_NOREPEAT) == keys.values[index])
-            .then_some(KEY_COMMANDS[index])
-    });
+    let command = STATE.with_borrow(|state| state.tools.as_ref()?.keys.command(id, lp));
     match command {
         Some(SELECTION_KEY) => show_selection(Target::current()),
         Some(CLIPBOARD) => open_clipboard(None),
@@ -381,7 +386,16 @@ mod tests {
 
     #[test]
     fn quick_todo_is_opt_in_and_keeps_the_home_search_chord_local() {
-        let i = KEY_COMMANDS.iter().position(|&c| c == home::TODO_QUICK).unwrap();
+        let i = KEY_COMMANDS
+            .iter()
+            .position(|&c| c == home::TODO_QUICK)
+            .unwrap();
+        assert!(!KEY_COMMANDS.contains(&home::REGION_TODO));
+        assert!(
+            !home::REGION_ACTIONS
+                .iter()
+                .any(|&(c, _)| c == home::REGION_TODO)
+        );
         assert_eq!(default_chord(i), 0);
         assert!(home::valid_shortcut(home::TODO_QUICK, 0));
         let search = ((VK_K as u32) << 16) | MOD_CONTROL;
@@ -391,6 +405,41 @@ mod tests {
             assert!(!IDS[..pos].contains(&id));
             assert!(!KEY_COMMANDS[..pos].contains(&KEY_COMMANDS[pos]));
         }
+    }
+
+    #[test]
+    fn quick_todo_rejects_a_suspended_binding_and_stale_hotkey_events() {
+        let i = KEY_COMMANDS
+            .iter()
+            .position(|&c| c == home::TODO_QUICK)
+            .unwrap();
+        let id = IDS[i] as usize;
+        let old = ((VK_K as u32) << 16) | MOD_CONTROL | MOD_ALT;
+        let mut keys = Keys::default();
+        keys.values[0] = default_chord(0);
+        keys.values[i] = old;
+        keys.registered[i] = true;
+        let conflict = keys.replace(
+            i,
+            default_chord(0),
+            |_| panic!("must not release a good key"),
+            |_| panic!("must not claim another action's chord"),
+            |_| panic!("must not persist a duplicate"),
+        );
+        assert!(conflict.is_some());
+        assert_eq!(
+            keys.command(id, (old | MOD_NOREPEAT) as isize),
+            Some(home::TODO_QUICK)
+        );
+        assert_eq!(keys.command(id, default_chord(0) as isize), None);
+        assert_eq!(keys.command(id, old as isize | (1 << 40)), None);
+        keys.recording = true;
+        assert_eq!(keys.command(id, old as isize), None);
+        keys.recording = false;
+        keys.registered[i] = false;
+        assert_eq!(keys.command(id, old as isize), None);
+        assert_eq!(keys.answer(i, true) & (1 << 32), 0);
+        assert_ne!(keys.answer(i, false) & (1 << 32), 0);
     }
 
     #[test]
