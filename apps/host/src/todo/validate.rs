@@ -52,6 +52,7 @@ impl Task {
         {
             return Err("待办日期须在 1900 至 9999 年之间。".into());
         }
+        self.validate_alarms()?;
         if self.start.zip(self.due).is_some_and(|(s, d)| s > d) {
             return Err("可做时间不能晚于截止时间。".into());
         }

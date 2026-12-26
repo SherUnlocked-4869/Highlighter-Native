@@ -40,7 +40,7 @@ impl Rule {
             Criterion::Starred => t.star,
             Criterion::Ready => status.ready,
             Criterion::Waiting => !status.ready,
-            Criterion::HasReminder => t.remind.is_some(),
+            Criterion::HasReminder => t.reminders().next().is_some(),
             Criterion::Recurring => t.repeat.is_some(),
             Criterion::HasDependencies => !t.deps.is_empty(),
             Criterion::PlannedToday => t.plan == Some(today),

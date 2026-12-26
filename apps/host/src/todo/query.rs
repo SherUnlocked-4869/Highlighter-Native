@@ -292,17 +292,23 @@ impl Board {
         let mut items = self
             .tasks
             .iter()
-            .filter(|t| t.active() && t.remind.is_some_and(|m| m <= at) && t.notified != t.remind)
+            .filter(|t| t.active())
+            .filter_map(|t| {
+                t.pending_reminders()
+                    .min()
+                    .filter(|&m| m <= at)
+                    .map(|m| (m, t.id))
+            })
             .collect::<Vec<_>>();
-        items.sort_by_key(|t| t.remind);
-        items.into_iter().map(|t| t.id).collect()
+        items.sort_by_key(|v| v.0);
+        items.into_iter().map(|(_, id)| id).collect()
     }
 
     pub fn next_reminder(&self) -> Option<i64> {
         self.tasks
             .iter()
-            .filter(|t| t.active() && t.notified != t.remind)
-            .filter_map(|t| t.remind)
+            .filter(|t| t.active())
+            .flat_map(Task::pending_reminders)
             .min()
     }
 }

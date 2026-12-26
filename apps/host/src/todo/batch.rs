@@ -20,6 +20,7 @@ struct Prior {
     plan: Option<i64>,
     done: Option<i64>,
     month_day: Option<u8>,
+    alarms: Option<Vec<super::Alarm>>,
 }
 
 impl Prior {
@@ -31,11 +32,13 @@ impl Prior {
             plan: t.plan,
             done: t.done,
             month_day: t.month_day,
+            alarms: (matches!(action, Bulk::Due(_)) && !t.alarms.is_empty())
+                .then(|| t.alarms.clone()),
         };
         let anchor = repeat::anchor(t);
         match action {
             Bulk::Move(list) => t.list = list,
-            Bulk::Due(due) => t.due = due,
+            Bulk::Due(due) => t.reschedule_deadline(due),
             Bulk::Plan => t.plan = Some(day(at)),
             Bulk::Finish => t.done = Some(at),
         }
@@ -52,6 +55,9 @@ impl Prior {
         t.plan = self.plan;
         t.done = self.done;
         t.month_day = self.month_day;
+        if let Some(alarms) = self.alarms {
+            t.alarms = alarms;
+        }
     }
 }
 

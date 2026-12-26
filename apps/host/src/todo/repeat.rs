@@ -50,7 +50,7 @@ fn next_due(rule: Repeat, anchor: i64, at: i64, preferred: &mut Option<u8>) -> R
 pub(super) fn anchor(t: &Task) -> Option<i64> {
     t.due
         .or(t.start)
-        .or(t.scheduled_reminder())
+        .or_else(|| t.first_schedule())
         .or_else(|| t.plan.map(|p| p * DAY))
 }
 
@@ -67,7 +67,6 @@ pub(super) fn successor(t: &Task, at: i64, new_id: u64, skip: bool) -> Result<Ta
     next.previous = Some(t.id);
     next.done = None;
     next.skipped = false;
-    next.notified = None;
     // A recurrence without a deadline becomes available at its next
     // occurrence. It must never acquire an overdue flag from a reminder.
     next.plan = (t.due.is_none() && t.plan.is_some()).then(|| day(occurrence));
@@ -77,8 +76,7 @@ pub(super) fn successor(t: &Task, at: i64, new_id: u64, skip: bool) -> Result<Ta
         (None, Some(_)) => day(occurrence) * DAY,
         (None, None) => occurrence,
     });
-    next.remind = t.scheduled_reminder().map(|m| m + delta);
-    next.snoozed_from = None;
+    next.reset_alarms(delta);
     for s in &mut next.steps {
         s.done = false;
     }

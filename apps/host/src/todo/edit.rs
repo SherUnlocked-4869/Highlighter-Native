@@ -55,9 +55,7 @@ impl Board {
         task.id = self.next_id()?;
         task.done = None;
         task.trash = None;
-        task.remind = task.scheduled_reminder();
-        task.snoozed_from = None;
-        task.notified = None;
+        task.reset_alarms(0);
         task.previous = None;
         task.skipped = false;
         let id = task.id;
@@ -68,7 +66,6 @@ impl Board {
     /// Editing text or schedule must not overwrite completion, recurrence lineage
     /// or reminder claims that changed while the editor was open.
     pub fn replace(&mut self, mut task: Task) -> Result<(), String> {
-        self.check_task(&task)?;
         let id = task.id;
         let current = self.live(id)?;
         if current.done != task.done || current.trash != task.trash {
@@ -76,7 +73,8 @@ impl Board {
         }
         task.previous = current.previous;
         task.skipped = current.skipped;
-        task.notified = current.receipt_for(task.remind);
+        task.align_receipts(current);
+        self.check_task(&task)?;
         task.month_day = if task.repeat == current.repeat
             && super::repeat::anchor(&task) == super::repeat::anchor(current)
         {

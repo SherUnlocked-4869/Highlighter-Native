@@ -32,8 +32,7 @@ impl Board {
         let retain_excerpt = !base.original.is_empty();
         base.original.clear();
         base.title.clear();
-        base.remind = base.scheduled_reminder();
-        base.snoozed_from = None;
+        base.reset_alarms(0);
         let first = self.next_id()?;
         let mut tasks = Vec::with_capacity(lines.len());
         for (i, part) in lines.into_iter().enumerate() {
@@ -60,7 +59,6 @@ impl Board {
             }
             t.done = None;
             t.trash = None;
-            t.notified = None;
             t.previous = None;
             t.skipped = false;
             tasks.push(t);

@@ -2,6 +2,8 @@
 //! See `clock` for the wall-clock representation and `store` for write coordination.
 use serde::{Deserialize, Serialize};
 
+mod alarm;
+pub use alarm::{Alarm, AlarmTime, MAX_ADVANCE, MAX_REMINDERS};
 mod batch;
 mod clock;
 mod edit;
@@ -72,6 +74,8 @@ pub struct Task {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub snoozed_from: Option<i64>,
     pub notified: Option<i64>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub alarms: Vec<Alarm>,
     pub done: Option<i64>,
     pub trash: Option<i64>,
     pub deps: Vec<u64>,
@@ -169,16 +173,6 @@ impl Task {
         self.snoozed_from.or(self.remind)
     }
 
-    /// A stale alert must not shift a newer reminder or a closed task.
-    pub fn snooze(&mut self, at: i64) {
-        let Some(minute) = self.remind.filter(|&m| m <= at && self.active()) else {
-            return;
-        };
-        self.snoozed_from.get_or_insert(minute);
-        self.remind = Some(at.saturating_add(10));
-        self.notified = None;
-    }
-
     fn receipt_for(&self, value: Option<i64>) -> Option<i64> {
         if value == self.remind {
             self.notified
@@ -199,12 +193,7 @@ impl Task {
     /// The notification scheduler changes only the delivery receipt. Keep
     /// derived equality for every other field, including future additions.
     pub fn same_content(&self, other: &Self) -> bool {
-        if self.notified == other.notified {
-            return self == other;
-        }
-        let mut comparable = self.clone();
-        comparable.notified = other.notified;
-        comparable == *other
+        self.same_except_receipts(other)
     }
 }
 
@@ -258,18 +247,11 @@ impl Board {
         let claims: std::collections::HashSet<_> = self
             .tasks
             .iter()
-            .flat_map(|t| {
-                [t.notified.filter(|&m| t.remind == Some(m)), t.snoozed_from]
-                    .into_iter()
-                    .flatten()
-                    .map(move |m| (t.id, m))
-            })
+            .flat_map(|t| t.receipts().map(move |m| (t.id, m)))
             .collect();
         self.clone_from(snapshot);
         for task in &mut self.tasks {
-            task.notified = task
-                .remind
-                .filter(|&m| task.notified == Some(m) || claims.contains(&(task.id, m)));
+            task.acknowledge(&claims);
         }
         self.high_water = floor;
         self.revision = revision;

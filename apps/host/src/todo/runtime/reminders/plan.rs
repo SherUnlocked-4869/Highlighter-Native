@@ -5,7 +5,7 @@ use crate::{
     usage::time,
 };
 use platform_win::locale::pick;
-use std::{collections::HashMap, time::Duration};
+use std::{collections::HashSet, time::Duration};
 use windows_sys::Win32::{Foundation::SYSTEMTIME, System::Time::TzSpecificLocalTimeToSystemTime};
 
 pub(super) type Receipt = (u64, i64);
@@ -17,6 +17,7 @@ pub(super) struct Plan {
     pub publication: Option<todo::store::Publication>,
     title: Option<String>,
     waiting: bool,
+    task_count: usize,
 }
 
 impl Plan {
@@ -25,21 +26,31 @@ impl Plan {
         let mut due = Vec::new();
         let mut first: Option<&Task> = None;
         let mut next: Option<i64> = None;
+        let mut task_count = 0;
         for task in board.tasks.iter().filter(|task| task.active()) {
-            let Some(time) = task.remind else { continue };
-            if time <= now {
-                all.push((task.id, time));
-                if task.notified != Some(time) {
-                    first.get_or_insert(task);
-                    due.push((task.id, time));
+            let mut latest = None;
+            let start = due.len();
+            for (time, delivered) in task.reminders() {
+                if time <= now {
+                    latest = Some(latest.map_or(time, |v: i64| v.max(time)));
+                    if !delivered && !due[start..].contains(&(task.id, time)) {
+                        due.push((task.id, time));
+                    }
+                } else if !delivered {
+                    next = Some(next.map_or(time, |n| n.min(time)));
                 }
-            } else if task.notified != Some(time) {
-                next = Some(next.map_or(time, |n| n.min(time)));
+            }
+            if let Some(m) = latest {
+                all.push((task.id, m));
+            }
+            if due.len() > start {
+                first.get_or_insert(task);
+                task_count += 1;
             }
         }
         all.sort_by_key(|&(_, time)| std::cmp::Reverse(time));
         due.sort_by_key(|&(_, time)| time);
-        let one = first.filter(|_| due.len() == 1);
+        let one = first.filter(|_| task_count == 1);
         let title = one.filter(|_| !board.hide_title).map(|task| {
             // Reserve room for the action or waiting hint in szInfo.
             let mut chars = task.title.chars();
@@ -57,11 +68,12 @@ impl Plan {
             publication: None,
             title,
             waiting,
+            task_count,
         }
     }
 
     pub fn text(&self) -> String {
-        let count = self.due.len();
+        let count = self.task_count;
         if count > 1 {
             return platform_win::tr_format!(
                 "{count} 项待办到了提醒时间，点击查看",
@@ -93,11 +105,9 @@ impl Plan {
 /// move to trash must keep its receipt in case the user restores the task.
 /// Never recreate a removed task or acknowledge a changed schedule.
 pub(super) fn acknowledge(board: &mut Board, sent: &[Receipt]) {
-    let times = sent.iter().copied().collect::<HashMap<_, _>>();
+    let times = sent.iter().copied().collect::<HashSet<_>>();
     for task in &mut board.tasks {
-        if times.get(&task.id).is_some_and(|&t| task.remind == Some(t)) {
-            task.notified = task.remind;
-        }
+        task.acknowledge(&times);
     }
 }
 
@@ -165,6 +175,34 @@ mod tests {
             remind: Some(at),
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn one_notification_per_task_claims_every_elapsed_minute_only_once() {
+        use crate::todo::{Alarm, AlarmTime};
+        let mut b = Board::default();
+        let mut t = item(1, 100);
+        t.due = Some(120);
+        t.alarms = vec![
+            Alarm::new(AlarmTime::BeforeDue(20)),
+            Alarm::new(AlarmTime::BeforeDue(30)),
+            Alarm::new(AlarmTime::Fixed(150)),
+        ];
+        b.tasks.push(t);
+        let plan = Plan::inspect(&b, 120);
+        assert_eq!(plan.all, [(1, 100)]);
+        assert_eq!(plan.due, [(1, 90), (1, 100)]);
+        assert_eq!(plan.next, Some(150));
+        assert_eq!(plan.task_count, 1);
+        assert!(plan.text().contains("私密任务1"));
+        acknowledge(&mut b, &plan.due);
+        assert!(Plan::inspect(&b, 121).due.is_empty());
+        assert_eq!(Plan::inspect(&b, 150).due, [(1, 150)]);
+        let mut changed = b.tasks[0].clone();
+        changed.due = Some(135);
+        b.replace(changed).unwrap();
+        acknowledge(&mut b, &plan.due);
+        assert_eq!(Plan::inspect(&b, 120).due, [(1, 105), (1, 115)]);
     }
 
     #[test]

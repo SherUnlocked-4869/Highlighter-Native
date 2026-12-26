@@ -200,7 +200,12 @@ impl Owner {
         } else {
             &self.outstanding
         };
-        items.iter().map(|&(id, _)| id).collect()
+        let mut seen = HashSet::new();
+        items
+            .iter()
+            .map(|&(id, _)| id)
+            .filter(|id| seen.insert(*id))
+            .collect()
     }
 
     fn finish(mut self) -> Option<Closing> {
@@ -389,6 +394,15 @@ mod tests {
         assert_eq!(owner.sent, [(11, 9), (12, 9)]);
         owner.delivered(vec![(14, 12)], now + Duration::from_secs(90));
         assert_eq!(owner.latest, [(14, 12)]);
+    }
+
+    #[test]
+    fn overlapping_alert_minutes_open_each_task_once() {
+        let mut owner = Owner::default();
+        let t = Instant::now();
+        owner.delivered(vec![(4, 12), (4, 21)], t);
+        owner.delivered(vec![(4, 25), (2, 24)], t);
+        assert_eq!(owner.targets(true), [4, 2]);
     }
 
     #[test]
