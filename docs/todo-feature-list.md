@@ -1,8 +1,8 @@
 # Highlighter Native 待办清单功能建议
 
-2026-12-26 · GitHub 调研与功能选型 · 调研基线为本仓库 `9759ed6` 和 [0.9.4.2 交付记录](handoff.md#latest-build)
+2026-12-26 · GitHub 调研与功能选型 · 调研基线为本仓库 `9759ed6` 和 [0.9.4.2 交付记录](handoff.md#setup-0942)
 
-**开发进展**　原型确认后，01–19 已接入原生源码。运行入口、数据规则、验证范围与实机待确认项见[待办清单实现与验收](todo/validation.md)。以下演示说明只描述网页原型。
+**开发进展**　原型确认后，01–19 已纳入 [Setup 0.9.4.3](progress.md#todo-setup-20261226)。运行入口、数据规则、验证范围与实机待确认项见[待办清单实现与验收](todo/validation.md)。以下演示说明只描述网页原型。
 
 **[打开交互原型](todo/preview.html)**　用 Edge 或 Chrome 直接打开这一个 HTML 文件即可离线操作。也可以查看[待办主页](todo/preview.png)、[深色「今天」](todo/today-dark.png)、[截图转待办](todo/convert-preview.png)和[桌面小窗](todo/desktop-widget.png)。
 
