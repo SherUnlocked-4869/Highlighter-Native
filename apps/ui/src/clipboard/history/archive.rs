@@ -274,6 +274,7 @@ impl Archive {
     }
 
     fn save(&mut self, batch: Batch) -> io::Result<usize> {
+        let _directory = records::watch::hold_for_save(&self.root)?;
         self.check_generation()?;
         // Reserve a valid empty generation before writing the very first
         // original. A crash must not leave an ambiguous, indexless library.

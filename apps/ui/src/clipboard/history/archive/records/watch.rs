@@ -10,14 +10,27 @@ use windows_sys::Win32::{
     Foundation::{INVALID_HANDLE_VALUE, WAIT_TIMEOUT},
     Storage::FileSystem::{
         BY_HANDLE_FILE_INFORMATION, FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_BACKUP_SEMANTICS,
-        FILE_FLAG_OPEN_REPARSE_POINT, FILE_NOTIFY_CHANGE_ATTRIBUTES, FILE_NOTIFY_CHANGE_FILE_NAME,
-        FILE_NOTIFY_CHANGE_LAST_WRITE, FILE_NOTIFY_CHANGE_SIZE, FILE_READ_ATTRIBUTES,
-        FindCloseChangeNotification, FindFirstChangeNotificationW, GetFileInformationByHandle,
+        FILE_FLAG_OPEN_REPARSE_POINT, FILE_LIST_DIRECTORY, FILE_NOTIFY_CHANGE_ATTRIBUTES,
+        FILE_NOTIFY_CHANGE_FILE_NAME, FILE_NOTIFY_CHANGE_LAST_WRITE, FILE_NOTIFY_CHANGE_SIZE,
+        FILE_READ_ATTRIBUTES, FILE_SHARE_READ, FILE_SHARE_WRITE, FindCloseChangeNotification,
+        FindFirstChangeNotificationW, GetFileInformationByHandle,
     },
     System::Threading::WaitForSingleObject,
 };
 
 pub(in crate::clipboard::history::archive) type Root = (u32, u32, u32);
+
+// Hold the directory without delete sharing only during a commit. Checking
+// its ID alone cannot prevent a rename between publishing the index and
+// unlinking originals by name. Child files must remain writable.
+pub(in crate::clipboard::history::archive) fn hold_for_save(root: &Path) -> io::Result<fs::File> {
+    fs::File::options()
+        .access_mode(FILE_LIST_DIRECTORY)
+        .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
+        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS)
+        .open(root)
+}
+
 pub(in crate::clipboard::history::archive) fn identity(root: &Path) -> Option<Root> {
     let file = fs::File::options()
         .access_mode(FILE_READ_ATTRIBUTES)

@@ -236,6 +236,21 @@ fn cleanup_checks_backings_directory_and_the_committed_generation_before_mutatio
 }
 
 #[test]
+fn cleanup_holds_the_directory_through_child_writes_and_removal() {
+    let sample = Sample::new("review-directory");
+    let root = sample.0.join("History-v1");
+    let moved = sample.0.join("moved");
+    fs::create_dir(&root).unwrap();
+    let guard = records::watch::hold_for_save(&root).unwrap();
+    assert!(fs::rename(&root, &moved).is_err());
+    fs::write(root.join("stage"), b"child").unwrap();
+    fs::rename(root.join("stage"), root.join("published")).unwrap();
+    fs::remove_file(root.join("published")).unwrap();
+    drop(guard);
+    fs::rename(&root, &moved).unwrap();
+}
+
+#[test]
 fn cleanup_refuses_a_new_directory_even_if_its_index_bytes_match() {
     let first = Sample::new("review-first");
     let replacement = Sample::new("review-replacement");
