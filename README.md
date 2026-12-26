@@ -20,7 +20,7 @@ Windows 11 x64 桌面应用，使用 Rust、GPUI 和 Win32 重写 Highlighter。
 
 ## 当前开发范围
 
-**12 月 26 日源码进度**　[GitHub 同类项目调研](docs/experience-20261226/README.md)中的 21 项改进已按[五批计划](docs/experience-20261226/development-plan.md#status)在本地实现。包括长截图遮挡暂停、录音中断保全、截图切屏、选段翻译、按筛选清理剪贴板、历史找不同、仅录目标应用声音和贴图编组。详见[逐项验收与未测边界](docs/experience-20261226/validation.md)。这些改动还未制包，现有 0.9.4.1 安装包不包含它们。
+**12 月 26 日交付**　[GitHub 同类项目调研](docs/experience-20261226/README.md)中的 21 项改进已按[五批计划](docs/experience-20261226/development-plan.md#status)纳入 0.9.4.2。包括长截图遮挡暂停、录音中断保全、截图切屏、选段翻译、按筛选清理剪贴板、历史找不同、仅录目标应用声音和贴图编组。详见[逐项验收与未测边界](docs/experience-20261226/validation.md)。
 
 开发按[交接清单](docs/handoff.md)推进，使用合成或脱敏样本做离线检查。以下列出交互目标，安装与实机体验以用户反馈为准。
 
@@ -35,7 +35,7 @@ Windows 11 x64 桌面应用，使用 Rust、GPUI 和 Win32 重写 Highlighter。
 
 ## 现有版本
 
-- [Highlighter Native 0.9.4 安装包](dist/Highlighter-Native-Setup-0.9.4-x64.exe) · [SHA-256](dist/Highlighter-Native-Setup-0.9.4-x64.exe.sha256)。本地未签名。请先保存工作，向导允许手动选择目录。升级运行中的 0.9.3.8 至 0.9.3.21 时，向导会在请求退出前提醒保存。
+- [Highlighter Native 0.9.4.2 安装包](dist/Highlighter-Native-Setup-0.9.4-x64.exe) · [SHA-256](dist/Highlighter-Native-Setup-0.9.4-x64.exe.sha256) · [构建记录](docs/progress.md#experience-setup-20261226)。构建号 `20261226.1929.00002`，本地未签名。向导允许手动选择目录。升级前请先保存工作，特别是 0.9.4.1 中的截图标注、白板和长图。
 - 单文件备份 `.hnbackup` 绑定当前 Windows 账户，可另设密码。密码无法找回，不支持跨账户恢复。可在「设置 → 数据与备份」预览未加密原版 ZIP 中的截图并选择导入。普通目录备份中的截图、缩略图、标签和识别文字均为明文。
 - [主窗导航](apps/ui/src/home/navigation.rs)有 7 个主入口和 16 个设置入口。「工作区」包含快捷操作、截图历史、录屏，「工具」包含剪贴板历史、本地搜索，「概览」包含用量统计、设备电量。独立 AI 对话页和独立翻译页继续排除。
 - 「设置 → 快捷键」管理 [27 条命令](apps/host/src/home.rs)。新装默认不绑定本地搜索，旧版升级保留已有选择。Ctrl+K 可搜索，Shift+Enter 定位改键。Ctrl+Shift+F10 可退出全部贴图穿透。
@@ -44,6 +44,7 @@ Windows 11 x64 桌面应用，使用 Rust、GPUI 和 Win32 重写 Highlighter。
 
 ### 历史版本
 
+- [Highlighter Native 0.9.4.1 安装包](dist/history/0.9.4-20261225.1806.00001/Highlighter-Native-Setup-0.9.4-x64.exe) · [SHA-256](dist/history/0.9.4-20261225.1806.00001/Highlighter-Native-Setup-0.9.4-x64.exe.sha256) · [构建记录](docs/progress.md#experience-setup-20261225)。构建号 `20261225.1806.00001`，未签名。
 - [Highlighter Native 0.9.3.21 安装包](dist/history/0.9.3-20261225.1435.00021/Highlighter-Native-Setup-0.9.3-x64.exe) · [SHA-256](dist/history/0.9.3-20261225.1435.00021/Highlighter-Native-Setup-0.9.3-x64.exe.sha256)。已核对 17 项包内文件，含 MITNC-1.1 许可及截图、划词工具栏文字优化。未签名。
 
 - [Highlighter Native 0.9.2 安装包](dist/Highlighter-Native-Setup-0.9.2-x64.exe) · [SHA-256](dist/Highlighter-Native-Setup-0.9.2-x64.exe.sha256)。截图悬停吸附、贴图缩放定位与重绘、剪贴板搜索框圆角和鼠标划词选区查找。
