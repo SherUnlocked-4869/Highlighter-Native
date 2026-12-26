@@ -288,19 +288,22 @@ impl Page {
         let mut palette = row().gap(px(7.));
         for i in 0..6u8 {
             palette = palette.child(
-                tap(("todo-color", i as usize), format!("颜色 {}", i + 1))
-                    .size(px(32.))
-                    .justify_center()
-                    .px_0()
-                    .when(self.form.color == i, |d| {
-                        d.border_color(tool_ink(i as usize))
-                    })
-                    .child(glyph("\u{e8b7}", 17., tool_ink(i as usize)))
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.form.color = i;
-                        this.mark(cx);
-                        cx.notify();
-                    })),
+                tap(
+                    ("todo-color", i as usize),
+                    platform_win::tr_format!("颜色 {}", "Color {}", "顏色 {}", i + 1),
+                )
+                .size(px(32.))
+                .justify_center()
+                .px_0()
+                .when(self.form.color == i, |d| {
+                    d.border_color(tool_ink(i as usize))
+                })
+                .child(glyph("\u{e8b7}", 17., tool_ink(i as usize)))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.form.color = i;
+                    this.mark(cx);
+                    cx.notify();
+                })),
             );
         }
         column()
@@ -524,8 +527,10 @@ impl Page {
             Dialog::List(_) => self.edit_list(cx),
             Dialog::DeleteList(id) => column()
                 .gap(px(9.))
-                .child(div().child(format!(
+                .child(div().child(platform_win::tr_format!(
                     "删除「{}」后，清单内任务将移到收件箱。",
+                    "Deleting “{}” will move its tasks to the inbox.",
+                    "刪除「{}」後，清單內的任務會移至收件匣。",
                     list_label(&self.board, id).0
                 )))
                 .child(
@@ -554,7 +559,12 @@ impl Page {
                 .gap(px(9.))
                 .child(tag("子步骤", &self.form.title))
                 .when_some(self.board.get(id), |d, t| {
-                    d.child(muted(format!("已有 {} 项，回车可连续添加", t.steps.len())))
+                    d.child(muted(platform_win::tr_format!(
+                        "已有 {} 项，回车可连续添加",
+                        "{} steps · Press Enter to add another",
+                        "已有 {} 項，按 Enter 可連續新增",
+                        t.steps.len()
+                    )))
                 }),
             Dialog::SaveFilter => tag("筛选名称", &self.form.title),
             Dialog::Batch => self.batch_actions(cx),
@@ -566,10 +576,15 @@ impl Page {
                         "移動到「{}」",
                         list_label(&self.board, id).0
                     ),
-                    Bulk::Plan => "加入今天，保留原截止时间".into(),
-                    Bulk::Finish => "标记为已完成".into(),
-                    Bulk::Due(None) => "清除截止时间".into(),
-                    Bulk::Due(Some(t)) => format!("截止时间改为 {}", time_label(t, self.at)),
+                    Bulk::Plan => tr("加入今天，保留原截止时间").into(),
+                    Bulk::Finish => tr("标记为已完成").into(),
+                    Bulk::Due(None) => tr("清除截止时间").into(),
+                    Bulk::Due(Some(t)) => platform_win::tr_format!(
+                        "截止时间改为 {}",
+                        "Set due date to {}",
+                        "截止時間改為 {}",
+                        time_label(t, self.at)
+                    ),
                 };
                 column()
                     .gap(px(10.))

@@ -102,11 +102,22 @@ impl Page {
             row()
                 .justify_between()
                 .child(nav(false))
-                .child(bold(format!("{} 年 {} 月", &label[..4], &label[5..7])))
+                .child(bold(platform_win::tr_format!(
+                    "{} 年 {} 月",
+                    "{}-{}",
+                    "{} 年 {} 月",
+                    &label[..4],
+                    &label[5..7]
+                )))
                 .child(nav(true)),
         );
         let mut days = row();
-        for name in ["一", "二", "三", "四", "五", "六", "日"] {
+        let weekdays = ["一", "二", "三", "四", "五", "六", "日"];
+        for name in platform_win::locale::pick(
+            weekdays,
+            ["Mo", "Tu", "We", "Th", "Fr", "Sa", "Su"],
+            weekdays,
+        ) {
             days = days.child(muted(name).flex_1().text_center());
         }
         let mut grid = column().gap(px(2.)).child(days);
