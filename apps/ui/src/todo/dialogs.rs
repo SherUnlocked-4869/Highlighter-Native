@@ -1,0 +1,714 @@
+use super::*;
+use platform_win::locale::tr;
+use session::Then;
+
+fn caption(dialog: Dialog) -> (&'static str, &'static str) {
+    match dialog {
+        Dialog::Compose => ("新建待办", "创建待办"),
+        Dialog::Edit(_) => ("编辑待办", "保存"),
+        Dialog::List(0) => ("新建清单", "创建清单"),
+        Dialog::List(_) => ("编辑清单", "保存"),
+        Dialog::DeleteList(_) => ("删除清单", "移到收件箱并删除清单"),
+        Dialog::Trash(_) => ("解除先后关系？", "解除关系并删除此项"),
+        Dialog::Erase(_) => ("永久删除任务？", "永久删除"),
+        Dialog::Relation(_) => ("选择前置任务", "保存关系"),
+        Dialog::When(DateSlot::Start(_)) => ("可做时间", "确定"),
+        Dialog::When(DateSlot::Due(_)) => ("截止时间", "确定"),
+        Dialog::When(DateSlot::Reminder(_)) => ("设置提醒", "确定"),
+        Dialog::When(DateSlot::Batch) => ("批量改期", "预览改动"),
+        Dialog::Repeat(_) => ("设置重复", "保存"),
+        Dialog::Steps(_) => ("添加子步骤", "添加"),
+        Dialog::Tags(_) => ("编辑标签", "保存"),
+        Dialog::SaveFilter => ("保存当前筛选", "保存"),
+        Dialog::Batch => ("批量整理", ""),
+        Dialog::ConfirmBatch(_) => ("确认批量改动", "确认改动"),
+        Dialog::Template => ("存为模板", "保存模板"),
+        Dialog::Templates => ("任务模板", ""),
+        Dialog::Review => ("回顾与导出", ""),
+        Dialog::Alerts => ("待办提醒", ""),
+    }
+}
+
+impl Page {
+    pub(super) fn form_lists(&self, all: bool, cx: &Context<Self>) -> Div {
+        let c = colors();
+        let f = &self.form;
+        let label = if all && f.all_lists {
+            text(tr("全部清单"))
+        } else {
+            folder(&self.board, f.list)
+        };
+        let button = tap("todo-composer-list", tr("所属清单"))
+            .w_full()
+            .bg(rgb(c.canvas))
+            .border_color(rgb(c.divider))
+            .child(label)
+            .child(fill())
+            .child(glyph("\u{e70d}", 10., rgb(c.secondary)))
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.form.list_open = !this.form.list_open;
+                cx.notify();
+            }));
+        let mut picker = column().gap(px(4.)).flex_1().child(button);
+        if f.list_open {
+            let mut options = column();
+            if all {
+                options =
+                    options.child(choice("review-all", tr("全部清单"), f.all_lists).on_click(
+                        cx.listener(|this, _, _, cx| {
+                            this.form.all_lists = true;
+                            this.form.list_open = false;
+                            cx.notify();
+                        }),
+                    ));
+            }
+            for (i, id) in std::iter::once(0)
+                .chain(self.board.lists.iter().map(|l| l.id))
+                .enumerate()
+            {
+                let name = list_label(&self.board, id).0.to_owned();
+                options = options.child(
+                    choice(
+                        ("composer-list", i),
+                        name,
+                        (!all || !f.all_lists) && f.list == id,
+                    )
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.form.list = id;
+                        this.form.list_open = false;
+                        this.form.all_lists = false;
+                        this.mark(cx);
+                        cx.notify();
+                    })),
+                );
+            }
+            picker = picker.child(
+                div()
+                    .id("todo-composer-pick")
+                    .max_h(px(132.))
+                    .overflow_y_scroll()
+                    .border_1()
+                    .border_color(rgb(c.divider))
+                    .rounded(edge(7.))
+                    .p(px(3.))
+                    .child(options),
+            );
+        }
+        picker
+    }
+
+    fn composer(&self, editing: bool, cx: &Context<Self>) -> Div {
+        let f = &self.form;
+        let preview = if editing {
+            None
+        } else {
+            editor::suggestion(f.title.read(cx).query(), &f.ignore, self.at)
+        };
+        let mut body = column()
+            .gap(px(10.))
+            .child(tag("任务标题", &f.title))
+            .when_some(preview, |d, p| {
+                let mut label = editor::suggestion_label(&p, self.at);
+                if !f.date.read(cx).query().trim().is_empty() && p.due.is_some() {
+                    label.push_str(" · 以手填截止为准");
+                }
+                d.child(
+                    row()
+                        .gap(px(5.))
+                        .child(muted(label).flex_1().text_color(rgb(colors().link)))
+                        .child(button("todo-verbatim", "保留原文", "\u{e711}").on_click(
+                            cx.listener(|this, _, _, cx| {
+                                this.form.ignore =
+                                    Some(this.form.title.read(cx).query().to_owned());
+                                cx.notify();
+                            }),
+                        )),
+                )
+            })
+            .child(tag("备注", &f.notes))
+            .child(
+                row()
+                    .items_start()
+                    .gap(px(12.))
+                    .child(
+                        column()
+                            .flex_1()
+                            .gap(px(5.))
+                            .child(muted("所属清单"))
+                            .child(self.form_lists(false, cx)),
+                    )
+                    .child(tag("截止日期", &f.date)),
+            );
+        if editing {
+            body = body.child(tag("标签，用空格分隔", &f.extra));
+        }
+        body.child(
+            row()
+                .gap(px(8.))
+                .child(
+                    check_button("todo-compose-plan", "加入今天", f.plan).on_click(cx.listener(
+                        |this, _, _, cx| {
+                            this.form.plan = !this.form.plan;
+                            this.mark(cx);
+                            cx.notify();
+                        },
+                    )),
+                )
+                .child(
+                    check_button("todo-compose-star", "标星", f.star).on_click(cx.listener(
+                        |this, _, _, cx| {
+                            this.form.star = !this.form.star;
+                            this.mark(cx);
+                            cx.notify();
+                        },
+                    )),
+                ),
+        )
+    }
+
+    fn relation_picker(&self, id: u64, cx: &Context<Self>) -> Div {
+        let query = self.form.title.read(cx).query().trim().to_lowercase();
+        let candidates = self
+            .board
+            .tasks
+            .iter()
+            .enumerate()
+            .filter_map(|(i, t)| {
+                (t.id != id
+                    && t.trash.is_none()
+                    && (query.is_empty() || t.title.to_lowercase().contains(&query)))
+                .then_some(i)
+            })
+            .collect::<Vec<_>>();
+        let n = candidates.len();
+        let board = self.board.clone();
+        let selected = self.form.related.iter().copied().collect::<HashSet<_>>();
+        let owner = cx.weak_entity();
+        let c = colors();
+        column()
+            .gap(px(9.))
+            .child(tag("搜索其他任务", &self.form.title))
+            .child(muted(format!(
+                "已选 {} 项 · 全部完成后才可开始",
+                selected.len()
+            )))
+            .when(n == 0, |d| d.child(muted("没有匹配的任务")))
+            .when(n > 0, |d| {
+                d.child(
+                    gpui::uniform_list("todo-relations", n, move |range, _, _| {
+                        range
+                            .map(|i| {
+                                let t = &board.tasks[candidates[i]];
+                                let id = t.id;
+                                let active = selected.contains(&id);
+                                let owner = owner.clone();
+                                choice(("todo-precursor", i), t.title.clone(), active)
+                                    .h(px(33.))
+                                    .when(t.done.is_some(), |d| {
+                                        d.child(muted("已完成").text_color(rgb(c.success)))
+                                    })
+                                    .on_click(move |_, _, cx| {
+                                        let _ = owner.update(cx, |this, cx| {
+                                            if this.saving {
+                                                return;
+                                            }
+                                            let deps = &mut this.form.related;
+                                            if let Some(pos) = deps.iter().position(|n| *n == id) {
+                                                deps.remove(pos);
+                                            } else {
+                                                deps.push(id);
+                                            }
+                                            this.error = None;
+                                            this.mark(cx);
+                                            cx.notify();
+                                        });
+                                    })
+                            })
+                            .collect::<Vec<_>>()
+                    })
+                    .w_full()
+                    .h(px((n.min(8) * 33) as f32)),
+                )
+            })
+    }
+
+    fn repeat_picker(&self, cx: &Context<Self>) -> Div {
+        let mut d = column().gap(px(5.));
+        for (i, value) in [
+            None,
+            Some(Repeat::Daily),
+            Some(Repeat::Weekdays),
+            Some(Repeat::Weekly),
+            Some(Repeat::Monthly),
+            Some(Repeat::After(1)),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let after = matches!(value, Some(Repeat::After(_)));
+            let label = if after {
+                "完成后按间隔重复".into()
+            } else {
+                detail::repeat_label(value)
+            };
+            let yes = self.form.repeat == value
+                || after && matches!(self.form.repeat, Some(Repeat::After(_)));
+            d = d.child(choice(("rule", i), label, yes).on_click(cx.listener(
+                move |this, _, _, cx| {
+                    this.form.repeat = value;
+                    this.mark(cx);
+                    cx.notify();
+                },
+            )));
+        }
+        if matches!(self.form.repeat, Some(Repeat::After(_))) {
+            d = d.child(tag("间隔天数", &self.form.extra));
+        }
+        d.child(
+            div()
+                .text_size(px(12.))
+                .text_color(rgb(colors().secondary))
+                .child(
+                    "固定日历沿用原定时间。按间隔重复从本次完成时计算。改动适用于当前和以后各次。",
+                ),
+        )
+    }
+
+    fn edit_list(&self, cx: &Context<Self>) -> Div {
+        let mut palette = row().gap(px(7.));
+        for i in 0..6u8 {
+            palette = palette.child(
+                tap(("todo-color", i as usize), format!("颜色 {}", i + 1))
+                    .size(px(32.))
+                    .justify_center()
+                    .px_0()
+                    .when(self.form.color == i, |d| {
+                        d.border_color(tool_ink(i as usize))
+                    })
+                    .child(glyph("\u{e8b7}", 17., tool_ink(i as usize)))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.form.color = i;
+                        this.mark(cx);
+                        cx.notify();
+                    })),
+            );
+        }
+        column()
+            .gap(px(10.))
+            .child(tag("清单名称", &self.form.title))
+            .child(muted("清单颜色"))
+            .child(palette)
+    }
+
+    fn batch_actions(&self, cx: &Context<Self>) -> Div {
+        let mut d = column()
+            .gap(px(4.))
+            .child(muted(format!("对所选 {} 项执行操作", self.checked.len())));
+        for (name, dialog) in [
+            ("修改截止时间", Dialog::When(DateSlot::Batch)),
+            ("加入今天", Dialog::ConfirmBatch(Bulk::Plan)),
+            ("全部完成", Dialog::ConfirmBatch(Bulk::Finish)),
+            ("存为模板", Dialog::Template),
+        ] {
+            d = d.child(
+                choice(name, tr(name), false)
+                    .on_click(cx.listener(move |this, _, w, cx| this.open_dialog(dialog, w, cx))),
+            );
+        }
+        d.child(
+            choice("batch-list", tr("移动到清单"), false)
+                .on_click(cx.listener(|this, _, _, cx| this.menu(Menu::BatchList, cx))),
+        )
+    }
+
+    fn task_preview(&self, ids: Vec<u64>) -> Div {
+        let n = ids.len();
+        let board = self.board.clone();
+        column()
+            .gap(px(6.))
+            .child(muted(format!("涉及 {n} 项任务")))
+            .when(n > 0, |d| {
+                d.child(
+                    gpui::uniform_list("todo-targets", n, move |range, _, _| {
+                        range
+                            .map(|i| {
+                                text(
+                                    board
+                                        .get(ids[i])
+                                        .map(|t| t.title.clone())
+                                        .unwrap_or_default(),
+                                )
+                                .h(px(25.))
+                            })
+                            .collect::<Vec<_>>()
+                    })
+                    .w_full()
+                    .h(px((n.min(7) * 25) as f32)),
+                )
+            })
+    }
+
+    fn templates(&self, cx: &Context<Self>) -> Div {
+        let mut d = column().gap(px(5.));
+        if self.board.templates.is_empty() {
+            d = d.child(
+                div().child("在任务详情或批量整理中选择「存为模板」，下次即可重用步骤和先后关系。"),
+            );
+        }
+        for (i, t) in self.board.templates.iter().enumerate() {
+            let id = t.id;
+            d = d.child(
+                row()
+                    .gap(px(5.))
+                    .child(text(t.name.clone()).flex_1())
+                    .child(muted(format!("{} 项", t.tasks.len())))
+                    .child(
+                        button(("from-template", i), "创建待办", "")
+                            .text_color(rgb(colors().link))
+                            .on_click(cx.listener(move |this, _, w, cx| {
+                                this.save(Change::UseTemplate(id), Then::Stay, w, cx)
+                            })),
+                    )
+                    .child(
+                        small(("drop-template", i), "删除模板", "\u{e74d}").on_click(cx.listener(
+                            move |this, _, w, cx| {
+                                this.save(
+                                    Change::RemoveTemplate(id),
+                                    Then::Reopen(Dialog::Templates),
+                                    w,
+                                    cx,
+                                )
+                            },
+                        )),
+                    ),
+            );
+        }
+        d
+    }
+
+    fn alerts(&self, cx: &Context<Self>) -> Div {
+        let mut items = column().gap(px(8.));
+        let count = self.alert_ids.len();
+        if count == 0 {
+            return items.child(muted(tr("此任务已处理或已被移除")));
+        }
+        const PAGE_SIZE: usize = 20;
+        let last = (count - 1) / PAGE_SIZE * PAGE_SIZE;
+        let offset = self.alert_offset.min(last);
+        if count > PAGE_SIZE {
+            items = items.child(
+                row()
+                    .gap(px(8.))
+                    .justify_between()
+                    .child(
+                        button("alerts-prev", "上一页", "")
+                            .when(offset == 0, |d| d.opacity(0.4))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.alert_offset = offset.saturating_sub(PAGE_SIZE);
+                                cx.notify();
+                            })),
+                    )
+                    .child(muted(format!(
+                        "{}–{} / {count}",
+                        offset + 1,
+                        (offset + PAGE_SIZE).min(count)
+                    )))
+                    .child(
+                        button("alerts-next", "下一页", "")
+                            .when(offset == last, |d| d.opacity(0.4))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.alert_offset = (offset + PAGE_SIZE).min(last);
+                                cx.notify();
+                            })),
+                    ),
+            );
+        }
+        for (i, &id) in self
+            .alert_ids
+            .iter()
+            .enumerate()
+            .skip(offset)
+            .take(PAGE_SIZE)
+        {
+            let Some(t) = self.rows.task(&self.board, id).filter(|t| t.active()) else {
+                continue;
+            };
+            let waiting = self.board.waiting(id, self.at);
+            let blocked = !waiting.is_empty();
+            let target = self.board.blocked_by(id).first().copied().unwrap_or(id);
+            items = items.child(
+                column()
+                    .gap(px(4.))
+                    .p(px(9.))
+                    .rounded(edge(7.))
+                    .bg(rgb(colors().canvas))
+                    .child(
+                        tap(("jump-reminder", i), t.title.clone())
+                            .w_full()
+                            .child(bold(t.title.clone()))
+                            .on_click(cx.listener(move |this, _, w, cx| {
+                                this.dialog = None;
+                                this.open_task(id, w, cx);
+                            })),
+                    )
+                    .when(blocked, |d| {
+                        d.child(muted(waiting).text_color(rgb(colors().warning)))
+                    })
+                    .child(
+                        row()
+                            .gap(px(5.))
+                            .child(
+                                button(
+                                    ("view-alert", i),
+                                    if target == id {
+                                        "查看任务"
+                                    } else {
+                                        "查看前置"
+                                    },
+                                    "",
+                                )
+                                .on_click(cx.listener(
+                                    move |this, _, w, cx| {
+                                        this.dialog = None;
+                                        this.open_task(target, w, cx);
+                                    },
+                                )),
+                            )
+                            .child(fill())
+                            .child(button(("snooze", i), "10 分钟后提醒", "\u{e823}").on_click(
+                                cx.listener(move |this, _, w, cx| {
+                                    if let Some(mut task) = this.board.get(id).cloned() {
+                                        task.remind = Some(now() + 10);
+                                        task.notified = None;
+                                        this.save(Change::Edit(task), Then::Alert(id), w, cx);
+                                    }
+                                }),
+                            ))
+                            .when(!blocked, |d| {
+                                d.child(
+                                    primary(("finish-reminder", i), "完成", "\u{e73e}").on_click(
+                                        cx.listener(move |this, _, w, cx| {
+                                            this.save(Change::Complete(id), Then::Alert(id), w, cx)
+                                        }),
+                                    ),
+                                )
+                            }),
+                    ),
+            );
+        }
+        items
+    }
+
+    fn dialog_body(&self, dialog: Dialog, cx: &Context<Self>) -> Div {
+        match dialog {
+            Dialog::Compose | Dialog::Edit(_) => self.composer(dialog != Dialog::Compose, cx),
+            Dialog::List(_) => self.edit_list(cx),
+            Dialog::DeleteList(id) => column()
+                .gap(px(9.))
+                .child(div().child(format!(
+                    "删除「{}」后，清单内任务将移到收件箱。",
+                    list_label(&self.board, id).0
+                )))
+                .child(
+                    self.task_preview(
+                        self.board
+                            .tasks
+                            .iter()
+                            .filter(|t| t.list == id)
+                            .map(|t| t.id)
+                            .collect(),
+                    ),
+                ),
+            Dialog::Trash(id) => column()
+                .gap(px(10.))
+                .child(div().child(tr("以下后续任务会保留，只解除它们与此项的先后关系。")))
+                .child(self.task_preview(self.board.after(id))),
+            Dialog::Erase(id) => column()
+                .gap(px(8.))
+                .child(div().child(tr("永久删除后不能撤销。")))
+                .child(self.task_preview(vec![id])),
+            Dialog::Relation(id) => self.relation_picker(id, cx),
+            Dialog::When(slot) => self.calendar(slot, cx),
+            Dialog::Repeat(_) => self.repeat_picker(cx),
+            Dialog::Tags(_) => tag("标签，用空格分隔", &self.form.title),
+            Dialog::Steps(id) => column()
+                .gap(px(9.))
+                .child(tag("子步骤", &self.form.title))
+                .when_some(self.board.get(id), |d, t| {
+                    d.child(muted(format!("已有 {} 项，回车可连续添加", t.steps.len())))
+                }),
+            Dialog::SaveFilter => tag("筛选名称", &self.form.title),
+            Dialog::Batch => self.batch_actions(cx),
+            Dialog::ConfirmBatch(action) => {
+                let summary = match action {
+                    Bulk::Move(id) => format!("移动到「{}」", list_label(&self.board, id).0),
+                    Bulk::Plan => "加入今天，保留原截止时间".into(),
+                    Bulk::Finish => "标记为已完成".into(),
+                    Bulk::Due(None) => "清除截止时间".into(),
+                    Bulk::Due(Some(t)) => format!("截止时间改为 {}", time_label(t, self.at)),
+                };
+                column()
+                    .gap(px(10.))
+                    .child(bold(summary))
+                    .child(self.task_preview(self.chosen()))
+            }
+            Dialog::Template => column()
+                .gap(px(10.))
+                .child(tag("模板名称", &self.form.title))
+                .child(muted(tr("仅保留选中任务之间的先后关系，不复制完成状态。")))
+                .child(self.task_preview(self.chosen())),
+            Dialog::Templates => self.templates(cx),
+            Dialog::Review => self.report(cx),
+            Dialog::Alerts => self.alerts(cx),
+        }
+    }
+
+    pub(super) fn dialog_view(&self, dialog: Dialog, w: &Window, cx: &Context<Self>) -> Div {
+        let c = colors();
+        let (label, submit) = caption(dialog);
+        let quick = matches!(self.surface, Surface::Quick(_));
+        let destructive = matches!(
+            dialog,
+            Dialog::DeleteList(_) | Dialog::Trash(_) | Dialog::Erase(_)
+        );
+        let width = if matches!(dialog, Dialog::Review | Dialog::Alerts | Dialog::Templates) {
+            534.
+        } else if matches!(dialog, Dialog::When(_)) {
+            394.
+        } else {
+            464.
+        };
+        let header = if quick {
+            self.bar("快记待办", cx)
+        } else {
+            row()
+                .px(px(17.))
+                .h(px(49.))
+                .flex_none()
+                .border_b_1()
+                .border_color(rgb(c.divider))
+                .child(bold(tr(label)).text_size(px(16.)))
+                .child(fill())
+                .child(
+                    small("todo-dismiss", "关闭", "\u{e711}")
+                        .on_click(cx.listener(|this, _, w, cx| this.cancel_dialog(w, cx))),
+                )
+        };
+        let mut buttons = row().gap(px(7.)).w_full();
+        if let Dialog::List(id) = dialog
+            && id != 0
+        {
+            buttons = buttons.child(
+                button("delete-list", "删除清单", "\u{e74d}")
+                    .text_color(rgb(c.danger))
+                    .on_click(cx.listener(move |this, _, w, cx| {
+                        this.open_dialog(Dialog::DeleteList(id), w, cx)
+                    })),
+            );
+        }
+        if dialog == Dialog::Compose {
+            buttons = buttons.child(
+                button("todo-continuous", "保存并继续", "")
+                    .text_color(rgb(c.link))
+                    .on_click(cx.listener(|this, _, w, cx| this.submit(true, w, cx))),
+            );
+        }
+        buttons = buttons.child(fill()).child(
+            button(
+                "todo-cancel",
+                if submit.is_empty() {
+                    "关闭"
+                } else {
+                    "取消"
+                },
+                "",
+            )
+            .on_click(cx.listener(|this, _, w, cx| this.cancel_dialog(w, cx))),
+        );
+        if dialog == Dialog::Review {
+            buttons = buttons.child(self.report_buttons(cx));
+        }
+        if !submit.is_empty() {
+            buttons = buttons.child(
+                primary("todo-confirm", submit, "")
+                    .when(destructive, |d| {
+                        d.bg(rgb(c.danger)).hover(move |d| d.bg(rgb(c.danger)))
+                    })
+                    .on_click(cx.listener(|this, _, w, cx| this.submit(false, w, cx))),
+            );
+        }
+        let max = if quick {
+            w.viewport_size().height
+        } else {
+            (w.viewport_size().height - px(139.)).max(px(215.))
+        };
+        let body = self.dialog_body(dialog, cx);
+        let panel = column()
+            .occlude()
+            .bg(rgb(c.surface))
+            .overflow_hidden()
+            .max_h(max)
+            .when(quick, |d| d.size_full())
+            .when(!quick, |d| {
+                d.w(px(width))
+                    .max_w_full()
+                    .rounded(edge(12.))
+                    .border_1()
+                    .border_color(rgb(c.divider))
+                    .shadow_lg()
+            })
+            .child(header)
+            .child(
+                div()
+                    .id("todo-dialog-body")
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .px(px(18.))
+                    .py(px(14.))
+                    .when(quick, |d| d.flex_1())
+                    .child(body),
+            )
+            .child(
+                column()
+                    .flex_none()
+                    .border_t_1()
+                    .border_color(rgb(c.divider))
+                    .px(px(15.))
+                    .py(px(10.))
+                    .gap(px(6.))
+                    .when(self.error.is_some(), |d| d.child(self.error_bar(cx)))
+                    .when(
+                        self.error.is_none()
+                            && matches!(
+                                dialog,
+                                Dialog::Compose | Dialog::Steps(_) | Dialog::Templates
+                            )
+                            && self.message.is_some(),
+                        |d| {
+                            d.child(
+                                muted(platform_win::locale::tr_error(
+                                    self.message.as_deref().unwrap(),
+                                ))
+                                .text_color(rgb(c.success)),
+                            )
+                        },
+                    )
+                    .child(buttons),
+            );
+        let back = if quick {
+            div().size_full()
+        } else {
+            veil().p(px(8.))
+        };
+        div().absolute().inset_0().child(
+            back.id("todo-modal")
+                .role(Role::Dialog)
+                .aria_label(tr(label))
+                .tab_group()
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(panel),
+        )
+    }
+}

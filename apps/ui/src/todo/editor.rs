@@ -1,0 +1,518 @@
+//! Plain drafts stay in memory. Time and tag recognition is always shown
+//! before save and dismissing it preserves the exact typed title.
+use super::*;
+use session::Then;
+
+#[derive(Default, PartialEq)]
+struct Values {
+    text: [String; 5],
+    list: u64,
+    star: bool,
+    plan: bool,
+    color: u8,
+    repeat: Option<Repeat>,
+    related: Vec<u64>,
+}
+
+pub(super) struct CaptureOptions(u64, bool, String);
+
+pub(super) struct Form {
+    pub incoming: Option<runtime::Transfer>,
+    pub title: Input,
+    pub notes: Input,
+    pub date: Input,
+    pub time: Input,
+    pub extra: Input,
+    pub star: bool,
+    pub plan: bool,
+    pub list: u64,
+    pub color: u8,
+    pub repeat: Option<Repeat>,
+    pub related: Vec<u64>,
+    pub month: i64,
+    pub ignore: Option<String>,
+    pub list_open: bool,
+    pub range: u8,
+    pub all_lists: bool,
+    pub original: Option<Task>,
+    initial: Values,
+}
+
+impl Form {
+    pub fn new(w: &mut Window, cx: &mut App) -> Self {
+        Self {
+            title: field("名称或任务标题", "", 1, w, cx),
+            notes: field("备注", "添加补充说明（可选）", 3, w, cx),
+            date: field("日期", "YYYY-MM-DD", 1, w, cx),
+            time: field("时间", "HH:mm", 1, w, cx),
+            extra: field("标签或间隔", "", 1, w, cx),
+            incoming: None,
+            star: false,
+            plan: false,
+            list: 0,
+            color: 0,
+            repeat: None,
+            related: Vec::new(),
+            month: 0,
+            ignore: None,
+            list_open: false,
+            range: 7,
+            all_lists: true,
+            original: None,
+            initial: Values::default(),
+        }
+    }
+    pub fn inputs(&self) -> [&Input; 5] {
+        [
+            &self.title,
+            &self.notes,
+            &self.date,
+            &self.time,
+            &self.extra,
+        ]
+    }
+    fn values(&self, cx: &App) -> Values {
+        Values {
+            text: self.inputs().map(|input| input.read(cx).query().into()),
+            list: self.list,
+            star: self.star,
+            plan: self.plan,
+            color: self.color,
+            repeat: self.repeat,
+            related: self.related.clone(),
+        }
+    }
+    pub fn changed(&self, dialog: Option<Dialog>, cx: &App) -> bool {
+        matches!(
+            dialog,
+            Some(
+                Dialog::Compose
+                    | Dialog::Edit(_)
+                    | Dialog::List(_)
+                    | Dialog::When(_)
+                    | Dialog::Tags(_)
+                    | Dialog::Relation(_)
+                    | Dialog::Repeat(_)
+                    | Dialog::Steps(_)
+                    | Dialog::SaveFilter
+                    | Dialog::Template
+            )
+        ) && (self.inputs().iter().any(|f| f.read(cx).composing())
+            || self.values(cx) != self.initial)
+    }
+    pub fn next_capture(&self, cx: &App) -> CaptureOptions {
+        CaptureOptions(self.list, self.plan, self.date.read(cx).query().into())
+    }
+    pub fn restore_capture(&mut self, opts: CaptureOptions, w: &mut Window, cx: &mut App) {
+        self.list = opts.0;
+        self.plan = opts.1;
+        input::sync_text(&self.date, &opts.2, w, cx);
+        self.initial = self.values(cx);
+    }
+}
+
+fn parse_tags(text: &str) -> Vec<String> {
+    let mut tags = vec![];
+    for tag in text
+        .split(|c: char| c.is_whitespace() || matches!(c, '#' | ',' | '，' | '、'))
+        .filter(|s| !s.is_empty())
+    {
+        if !tags.iter().any(|s| s == tag) {
+            tags.push(tag.to_owned());
+        }
+    }
+    tags
+}
+
+pub(super) fn tags_text(task: &Task) -> String {
+    task.tags
+        .iter()
+        .map(|t| format!("#{t}"))
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+fn short_due(t: i64) -> String {
+    if t.rem_euclid(1440) == 1439 {
+        format_day(day(t))
+    } else {
+        format_time(t)
+    }
+}
+
+pub(super) fn suggestion(raw: &str, ignored: &Option<String>, at: i64) -> Option<Task> {
+    if ignored.as_deref() == Some(raw) {
+        return None;
+    }
+    model::recognize(raw, at)
+}
+
+pub(super) fn suggestion_label(task: &Task, at: i64) -> String {
+    let mut parts = Vec::new();
+    if let Some(due) = task.due {
+        parts.push(format!("截止 {}", time_label(due, at)));
+    }
+    if !task.tags.is_empty() {
+        parts.push(tags_text(task));
+    }
+    if let Some(t) = task.remind {
+        parts.push(format!("提醒 {}", time_label(t, at)));
+    }
+    parts.join("  ·  ")
+}
+
+impl Page {
+    pub(super) fn open_dialog(&mut self, dialog: Dialog, w: &mut Window, cx: &mut Context<Self>) {
+        if self.saving {
+            return;
+        }
+        self.menu = None;
+        self.dialog = Some(dialog);
+        self.error = None;
+        let f = &mut self.form;
+        f.star = false;
+        f.plan = self.view == View::Today;
+        f.list = self.filter.list.unwrap_or_default();
+        f.color = (self.board.lists.len() % 6) as u8;
+        f.ignore = None;
+        f.list_open = false;
+        f.related.clear();
+        f.repeat = None;
+        f.original = None;
+        let mut values = std::array::from_fn::<_, 5, _>(|_| String::new());
+        let mut focus = Some(0);
+        match dialog {
+            Dialog::Compose => {}
+            Dialog::List(id) => {
+                if let Some(list) = self.board.lists.iter().find(|l| l.id == id) {
+                    values[0] = list.name.clone();
+                    f.color = list.color;
+                }
+            }
+            Dialog::SaveFilter | Dialog::Template => {}
+            Dialog::Edit(id)
+            | Dialog::Tags(id)
+            | Dialog::Steps(id)
+            | Dialog::Relation(id)
+            | Dialog::Repeat(id) => {
+                if let Some(task) = self.board.get(id) {
+                    f.original = Some(task.clone());
+                    match dialog {
+                        Dialog::Edit(_) => {
+                            values[0] = task.title.clone();
+                            values[1] = task.notes.clone();
+                            values[2] = task.due.map(short_due).unwrap_or_default();
+                            values[4] = tags_text(task);
+                            f.list = task.list;
+                            f.plan = task.plan == Some(day(self.at));
+                            f.star = task.star;
+                        }
+                        Dialog::Tags(_) => values[0] = tags_text(task),
+                        Dialog::Relation(_) => f.related = task.deps.clone(),
+                        Dialog::Repeat(_) => {
+                            f.repeat = task.repeat;
+                            values[4] = if let Some(Repeat::After(n)) = task.repeat {
+                                n.to_string()
+                            } else {
+                                "1".into()
+                            };
+                            focus = None;
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            Dialog::When(slot) => {
+                let existing = match slot {
+                    DateSlot::Start(id) | DateSlot::Due(id) | DateSlot::Reminder(id) => {
+                        f.original = self.board.get(id).cloned();
+                        f.original.as_ref().and_then(|t| match slot {
+                            DateSlot::Start(_) => t.start,
+                            DateSlot::Due(_) => t.due,
+                            _ => t.remind,
+                        })
+                    }
+                    DateSlot::Batch => None,
+                };
+                if let Some(t) = existing {
+                    values[2] = format_day(day(t));
+                    if !(matches!(slot, DateSlot::Due(_)) && t.rem_euclid(1440) == 1439) {
+                        values[3] = format_time(t)[11..].to_owned();
+                    }
+                }
+                f.month = planner::first_of_month(day(existing.unwrap_or(self.at)));
+                focus = Some(2);
+            }
+            Dialog::Review => {
+                f.all_lists = self.filter.list.is_none();
+                f.range = 7;
+                values[2] = format_day(day(self.at) - 6);
+                values[0] = format_day(day(self.at));
+                focus = None;
+            }
+            _ => focus = None,
+        }
+        for (field, value) in f.inputs().into_iter().zip(values) {
+            input::sync_text(field, &value, w, cx);
+        }
+        f.initial = f.values(cx);
+        if let Some(i) = focus {
+            f.inputs()[i].update(cx, |input, cx| input.focus_and_select_all(w, cx));
+        } else {
+            w.focus(&self.focus, cx);
+        }
+        self.mark(cx);
+        cx.notify();
+    }
+
+    pub(super) fn cancel_dialog(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        if self.saving {
+            return;
+        }
+        if self.form.list_open {
+            self.form.list_open = false;
+            cx.notify();
+            return;
+        }
+        if matches!(self.surface, Surface::Quick(_)) {
+            self.close_tool(w);
+            return;
+        }
+        self.dialog = None;
+        self.menu = None;
+        self.error = None;
+        self.mark(cx);
+        self.show_request(w, cx);
+        if !self.modal() {
+            w.focus(&self.focus, cx);
+        }
+        cx.notify();
+    }
+
+    fn from_title(&self, raw: &str, ignore: &Option<String>) -> Task {
+        let mut task = suggestion(raw, ignore, self.at).unwrap_or_else(|| Task {
+            title: raw.trim().into(),
+            ..Task::default()
+        });
+        task.list = self.filter.list.unwrap_or_default();
+        if self.view == View::Today {
+            task.plan = Some(day(now()));
+        }
+        task
+    }
+
+    pub(super) fn submit_inline(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        let field = self.inline.read(cx);
+        if field.composing() {
+            return;
+        }
+        let task = self.from_title(field.query(), &self.inline_ignore);
+        if task.title.trim().is_empty() {
+            self.fail("请填写任务标题", cx);
+            return;
+        }
+        self.save(Change::Create(task), Then::Inline, w, cx);
+    }
+
+    fn form_task(&self, id: u64) -> Result<Task, String> {
+        let current = action::item(&self.board, id)?;
+        if let Some(orig) = &self.form.original
+            && orig.id == id
+            && orig != current
+        {
+            let mut expected = orig.clone();
+            expected.notified = current.notified;
+            if expected != *current {
+                return Err("这项任务已在别处修改。请保留需要的文字，取消后重新打开核对。".into());
+            }
+        }
+        Ok(current.clone())
+    }
+
+    fn form_action(&self, dialog: Dialog, more: bool, cx: &App) -> Result<(Change, Then), String> {
+        let f = &self.form;
+        let raw = f.title.read(cx).query();
+        let title = raw.trim().to_owned();
+        let mut then = Then::Stay;
+        let change = match dialog {
+            Dialog::Compose | Dialog::Edit(_) => {
+                let editing = matches!(dialog, Dialog::Edit(_));
+                let mut task = if let Dialog::Edit(id) = dialog {
+                    let mut t = self.form_task(id)?;
+                    t.title = title;
+                    t
+                } else {
+                    self.from_title(raw, &f.ignore)
+                };
+                if task.title.trim().is_empty() {
+                    return Err("请填写任务标题".into());
+                }
+                task.notes = f.notes.read(cx).query().trim().to_owned();
+                task.list = f.list;
+                if editing || !f.date.read(cx).query().trim().is_empty() {
+                    task.due = parse_time(f.date.read(cx).query(), true)?;
+                }
+                if !editing || f.plan != f.initial.plan {
+                    task.plan = f.plan.then(|| day(now()));
+                }
+                task.star = f.star;
+                if editing {
+                    task.tags = parse_tags(f.extra.read(cx).query());
+                    Change::Edit(task)
+                } else {
+                    then = Then::Compose(more);
+                    Change::Create(task)
+                }
+            }
+            Dialog::List(id) => Change::List(id, title, f.color),
+            Dialog::DeleteList(id) => Change::RemoveList(id),
+            Dialog::Trash(id) => Change::Trash(id, true),
+            Dialog::Erase(id) => Change::Erase(id),
+            Dialog::When(slot) => {
+                let d = f.date.read(cx).query().trim();
+                let h = f.time.read(cx).query().trim();
+                if d.is_empty() && !h.is_empty() {
+                    return Err("请同时选择日期".into());
+                }
+                if !d.is_empty() && h.is_empty() && matches!(slot, DateSlot::Reminder(_)) {
+                    return Err("提醒需要具体时间，例如 09:30".into());
+                }
+                let value = parse_time(
+                    &format!("{d} {h}"),
+                    matches!(slot, DateSlot::Due(_) | DateSlot::Batch),
+                )?;
+                let id = match slot {
+                    DateSlot::Start(id) | DateSlot::Due(id) | DateSlot::Reminder(id) => id,
+                    DateSlot::Batch => return Err("请先确认批量改期范围".into()),
+                };
+                let mut task = self.form_task(id)?;
+                match slot {
+                    DateSlot::Start(_) => task.start = value,
+                    DateSlot::Due(_) => task.due = value,
+                    DateSlot::Reminder(_) => {
+                        task.remind = value;
+                        task.notified = None;
+                    }
+                    _ => unreachable!(),
+                }
+                Change::Edit(task)
+            }
+            Dialog::Tags(id) => {
+                let mut task = self.form_task(id)?;
+                task.tags = parse_tags(&title);
+                Change::Edit(task)
+            }
+            Dialog::Relation(id) => {
+                let mut task = self.form_task(id)?;
+                task.deps = f.related.clone();
+                Change::Edit(task)
+            }
+            Dialog::Repeat(id) => {
+                let mut task = self.form_task(id)?;
+                task.repeat = if matches!(f.repeat, Some(Repeat::After(_))) {
+                    let n = f
+                        .extra
+                        .read(cx)
+                        .query()
+                        .trim()
+                        .parse::<u16>()
+                        .ok()
+                        .filter(|v| *v > 0)
+                        .ok_or("请输入有效的间隔天数")?;
+                    Some(Repeat::After(n))
+                } else {
+                    f.repeat
+                };
+                if task.repeat != f.original.as_ref().and_then(|t| t.repeat) {
+                    task.month_day = None;
+                }
+                Change::Edit(task)
+            }
+            Dialog::Steps(id) => {
+                if title.is_empty() {
+                    return Err("请填写子步骤".into());
+                }
+                let mut task = self.form_task(id)?;
+                task.steps.push(model::Step { title, done: false });
+                then = Then::Reopen(dialog);
+                Change::Edit(task)
+            }
+            Dialog::ConfirmBatch(op) => Change::Batch(self.chosen(), op),
+            Dialog::SaveFilter => Change::Filter(Filter {
+                name: title,
+                ..self.filter.clone()
+            }),
+            Dialog::Template => Change::Template(title, self.chosen()),
+            _ => return Err("请选择要执行的操作".into()),
+        };
+        Ok((change, then))
+    }
+
+    pub(super) fn chosen(&self) -> Vec<u64> {
+        if self.multi {
+            self.rows
+                .ids
+                .iter()
+                .copied()
+                .filter(|id| self.checked.contains(id))
+                .collect()
+        } else {
+            self.selected.into_iter().collect()
+        }
+    }
+
+    pub(super) fn submit(&mut self, more: bool, w: &mut Window, cx: &mut Context<Self>) {
+        let Some(dialog) = self.dialog else {
+            return;
+        };
+        if self.form.inputs().iter().any(|f| f.read(cx).composing()) {
+            return;
+        }
+        if dialog == Dialog::When(DateSlot::Batch) {
+            let date = self.form.date.read(cx).query().trim();
+            let time = self.form.time.read(cx).query().trim();
+            if date.is_empty() && !time.is_empty() {
+                self.fail("请同时选择日期", cx);
+                return;
+            }
+            match parse_time(&format!("{date} {time}"), true) {
+                Ok(date) => self.open_dialog(Dialog::ConfirmBatch(Bulk::Due(date)), w, cx),
+                Err(e) => self.fail(e, cx),
+            }
+            return;
+        }
+        if matches!(
+            dialog,
+            Dialog::Alerts | Dialog::Templates | Dialog::Review | Dialog::Batch
+        ) {
+            return;
+        }
+        match self.form_action(dialog, more, cx) {
+            Ok((action, then)) => self.save(action, then, w, cx),
+            Err(e) => self.fail(e, cx),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn plain_title_opt_out_is_local_to_the_exact_text() {
+        let title = "明天下午三点交稿 #工作";
+        assert!(suggestion(title, &Some(title.into()), 1000).is_none());
+        let draft = suggestion(title, &None, 1000).unwrap();
+        assert_eq!(draft.title, "交稿");
+        assert_eq!(draft.due, Some(1440 + 15 * 60));
+        assert_eq!(draft.tags, vec!["工作"]);
+    }
+    #[test]
+    fn tags_and_date_only_deadlines_round_trip() {
+        assert_eq!(
+            parse_tags("#工作，#生活 工作 、紧急"),
+            ["工作", "生活", "紧急"]
+        );
+        assert_eq!(short_due(1439), "1970-01-01");
+        assert_eq!(short_due(0), "1970-01-01 00:00");
+    }
+}
