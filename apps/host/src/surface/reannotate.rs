@@ -425,6 +425,11 @@ pub(super) fn history(hwnd: HWND) -> bool {
 }
 
 pub(super) fn close(hwnd: HWND) {
+    // The proofreader is owned by this canvas. Destroying the pin would
+    // terminate the editor without giving its draft a chance to close.
+    if ocr::protect_proof(hwnd) {
+        return;
+    }
     enum Choice {
         Close,
         Ask(HBITMAP, bool, u64, u64),
@@ -713,6 +718,9 @@ pub(super) fn open(hwnd: HWND) {
     let Some(id) = pin::interactive_id(hwnd) else {
         return;
     };
+    if ocr::protect_proof(hwnd) {
+        return;
+    }
     if let Some(other) =
         CANVASES.with_borrow(|all| all.iter().find_map(|(h, c)| (!c.pinned).then_some(*h)))
     {
@@ -938,7 +946,7 @@ pub(super) fn confirm(
         missing_notice(hwnd);
         return true;
     }
-    if !session::foreground(hwnd) {
+    if !session::foreground(hwnd) || ocr::protect_proof(target.hwnd) {
         return true;
     }
     session::changed(hwnd);
@@ -973,7 +981,8 @@ pub(super) fn confirm(
             return true;
         }
     }
-    if !target.current() || !session::foreground(hwnd) {
+    // Clipboard publication can dispatch nested messages before replacement.
+    if !target.current() || !session::foreground(hwnd) || ocr::protect_proof(target.hwnd) {
         return true;
     }
     ocr::close_text(target.hwnd);

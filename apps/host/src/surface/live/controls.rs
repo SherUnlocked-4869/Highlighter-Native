@@ -124,9 +124,7 @@ pub(in crate::surface) fn command(hwnd: HWND, id: usize) {
         return;
     }
     if id == CLOSE {
-        unsafe {
-            DestroyWindow(hwnd);
-        }
+        reannotate::close(hwnd);
         return;
     }
     if id == FREEZE {
@@ -156,6 +154,11 @@ pub(in crate::surface) fn command(hwnd: HWND, id: usize) {
     }
     let mut next = pin_id;
     if id == FOLLOW {
+        // Returning to live frames replaces the entire OCR result, including
+        // the proofreader which owns any in-progress text corrections.
+        if ocr::protect_proof(hwnd) {
+            return;
+        }
         if source.status().is_err() {
             notice(hwnd, "来源不可用，请重新框选");
             return;

@@ -1253,8 +1253,9 @@ unsafe extern "system" fn callback(hwnd: HWND, msg: u32, wp: usize, lp: isize) -
                 return 0;
             }
             WM_LBUTTONDBLCLK if pin::interactive_id(hwnd).is_some() => {
-                if CANVASES.with_borrow(|all| all.get(&hwnd).is_some_and(|c| c.button(p).is_none())) {
-                    DestroyWindow(hwnd);
+                if CANVASES.with_borrow(|all| all.get(&hwnd).is_some_and(|c| c.button(p).is_none()))
+                {
+                    reannotate::close(hwnd);
                 }
             }
             WM_LBUTTONDBLCLK
@@ -1547,7 +1548,11 @@ unsafe extern "system" fn callback(hwnd: HWND, msg: u32, wp: usize, lp: isize) -
             {
                 return DefWindowProcW(hwnd, msg, wp, lp);
             }
-            WM_CLOSE if reannotate::history(hwnd) || reannotate::missing_target(hwnd) => {
+            WM_CLOSE
+                if placement::current(hwnd).is_some_and(|(_, pin)| pin)
+                    || reannotate::history(hwnd)
+                    || reannotate::missing_target(hwnd) =>
+            {
                 reannotate::close(hwnd)
             }
             WM_KEYDOWN if wp == VK_ESCAPE as usize && first_press(lp) => {

@@ -189,8 +189,11 @@ pub(super) fn display_changed(hwnd: HWND, a: Area, pinned: bool, suggested: Opti
             InvalidateRect(hwnd, null_mut(), 0);
             return;
         }
-        // A posted close would leave queued Enter/Ctrl+C targeting stale pixels.
-        DestroyWindow(hwnd);
+        // A detached pin can keep its pixels if relocation fails. A stale
+        // desktop mask must still close before any queued Enter or Ctrl+C.
+        if !pinned || !ocr::protect_proof(hwnd) {
+            DestroyWindow(hwnd);
+        }
     }
 }
 

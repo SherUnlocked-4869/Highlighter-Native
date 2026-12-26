@@ -92,6 +92,15 @@ impl Session {
             self.phase = Phase::Idle;
         }
     }
+
+    // Showing the source pumps messages. A newer capture may already own
+    // the tray's restore command when a protected pin fails to reappear.
+    fn retry_reveal(&mut self, hwnd: HWND) -> bool {
+        if matches!(self.phase, Phase::Idle) {
+            self.phase = Phase::Suspended(hwnd);
+        }
+        matches!(self.phase, Phase::Suspended(window) if window == hwnd)
+    }
 }
 
 thread_local! {
@@ -196,9 +205,8 @@ pub(super) fn complete(
     result: Result<(), &'static str>,
     allow_suspend: bool,
 ) -> bool {
-    let Some((may_suspend, delivery)) = SESSION.with_borrow_mut(|s| {
-        Some((s.finish(hwnd, token, allow_suspend)?, s.delivery.take()))
-    })
+    let Some((may_suspend, delivery)) = SESSION
+        .with_borrow_mut(|s| Some((s.finish(hwnd, token, allow_suspend)?, s.delivery.take())))
     else {
         return false;
     };
@@ -312,10 +320,16 @@ pub(super) fn resume() -> bool {
             return true;
         }
         show_source(hwnd, SW_SHOW);
-        if placement::current(hwnd).is_some() {
+        if let Some((_, is_pin)) = placement::current(hwnd) {
             if IsWindowVisible(hwnd) != 0 {
                 SetForegroundWindow(hwnd);
                 InvalidateRect(hwnd, null_mut(), 0);
+            } else if is_pin && ocr::protect_proof(hwnd) {
+                if !SESSION.with_borrow_mut(|s| s.retry_reveal(hwnd)) {
+                    // Also reachable via Show all pins, without interrupting
+                    // a different capture which acquired the restore slot.
+                    update(hwnd, |c| c.editor.pin.batch_hidden = true);
+                }
             } else if !reannotate::reflow::reveal(hwnd) {
                 // A hidden editor must never permanently block the screenshot entry.
                 DestroyWindow(hwnd);
@@ -323,6 +337,28 @@ pub(super) fn resume() -> bool {
         }
     }
     true
+}
+
+#[test]
+fn protected_pin_retries_failed_reveal_without_displacing_a_newer_capture() {
+    let mut session = Session::default();
+    let mut handles = [0u8; 2];
+    let pin = (&raw mut handles[0]).cast();
+    let other = (&raw mut handles[1]).cast();
+    assert!(session.retry_reveal(pin));
+    assert!(session.retry_reveal(pin));
+    assert!(!session.retry_reveal(other));
+    session.detach(pin);
+    let area = Area {
+        w: 10,
+        h: 10,
+        ..Area::default()
+    };
+    let token = session.begin(other, area, ImageAction::Recognize).unwrap();
+    assert!(!session.retry_reveal(pin));
+    assert_eq!(session.finish(other, token, true), Some(true));
+    assert!(session.retry_reveal(other));
+    assert!(!session.retry_reveal(pin));
 }
 
 #[test]

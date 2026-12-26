@@ -322,9 +322,7 @@ pub(super) fn menu(hwnd: HWND, id: u64, (x, y): Pt) {
             2 => execute(hwnd, Action::Save),
             3 => execute(hwnd, Action::Recognize),
             4 => long_view::reset(hwnd),
-            7 => {
-                DestroyWindow(hwnd);
-            }
+            7 => reannotate::close(hwnd),
             8 | 15 => execute(hwnd, Action::Ocr),
             26 => execute(hwnd, Action::Proofread),
             14 => {
