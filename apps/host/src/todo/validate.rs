@@ -144,6 +144,7 @@ impl Board {
                 return Err("清单名称或编号无效、重复。".into());
             }
         }
+        self.check_smart_lists()?;
         check_graph(&self.tasks, &lists)?;
         super::series::check(&self.tasks)?;
         let mut templates = HashSet::new();

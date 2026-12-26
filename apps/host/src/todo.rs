@@ -15,6 +15,8 @@ pub use recognize::recognize;
 mod repeat;
 pub mod runtime;
 mod series;
+mod smart;
+pub use smart::{Criterion, Rule, SmartIndex, SmartList};
 mod store;
 #[cfg(test)]
 mod tests;
@@ -34,6 +36,8 @@ pub struct Board {
     pub tasks: Vec<Task>,
     pub lists: Vec<List>,
     pub filters: Vec<Filter>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub smart_lists: Vec<SmartList>,
     pub templates: Vec<Template>,
     pub hide_title: bool,
     /// Never recycle an ID after permanent deletion or undo.
@@ -213,6 +217,7 @@ impl Board {
             tasks,
             lists,
             filters,
+            smart_lists,
             templates,
             hide_title,
             high_water,
@@ -221,6 +226,7 @@ impl Board {
             && hide_title == &other.hide_title
             && lists == &other.lists
             && filters == &other.filters
+            && smart_lists == &other.smart_lists
             && templates == &other.templates
             && tasks.len() == other.tasks.len()
             && tasks

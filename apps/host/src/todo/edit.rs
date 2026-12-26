@@ -23,6 +23,7 @@ impl Board {
             .map(|t| t.id)
             .chain(self.lists.iter().map(|l| l.id))
             .chain(self.templates.iter().map(|t| t.id))
+            .chain(self.smart_lists.iter().map(|s| s.id))
             .fold(self.high_water, u64::max)
             .checked_add(1)
             .ok_or_else(|| "待办编号已满。".into())
@@ -268,6 +269,11 @@ impl Board {
             }
         }
         // A saved filter limited to a removed list must never silently expand to all tasks.
+        for s in &mut self.smart_lists {
+            if s.list == Some(id) {
+                s.list = Some(0);
+            }
+        }
         for f in &mut self.filters {
             if f.list == Some(id) {
                 f.list = Some(0);

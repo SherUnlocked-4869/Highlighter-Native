@@ -170,7 +170,7 @@ fn scope(b: &Board) -> Option<BackupScope> {
         trash,
         lists: b.lists.len(),
         templates: b.templates.len(),
-        filters: b.filters.len(),
+        filters: b.filters.len() + b.smart_lists.len(),
     };
     (rows != BackupScope::default()).then_some(rows)
 }
@@ -389,6 +389,27 @@ mod tests {
     use super::*;
     use crate::todo::Task;
     mod receipts;
+
+    #[test]
+    fn a_smart_only_backup_is_meaningful_and_can_be_loaded() {
+        let sample = Sample::new();
+        let mut b = Board::default();
+        b.save_smart(crate::todo::SmartList {
+            name: "SYNTHETIC".into(),
+            query: "term".into(),
+            ..Default::default()
+        })
+        .unwrap();
+        write_at(&sample.0, |cur| apply(cur, None, &b)).unwrap();
+        assert_eq!(
+            backup_scope(&sample.0.join(FOLDER).join(FILE))
+                .unwrap()
+                .unwrap()
+                .filters,
+            1
+        );
+        assert!(load_at(&sample.0).unwrap().same_content(&b));
+    }
 
     struct Sample(PathBuf);
     impl Sample {
