@@ -54,7 +54,7 @@ pub(super) fn anchor(t: &Task) -> Option<i64> {
         .or_else(|| t.plan.map(|p| p * DAY))
 }
 
-fn successor(t: &Task, at: i64, new_id: u64, skip: bool) -> Result<Task, String> {
+pub(super) fn successor(t: &Task, at: i64, new_id: u64, skip: bool) -> Result<Task, String> {
     let rule = t.repeat.ok_or("这项任务没有设置重复。")?;
     let anchor = anchor(t).unwrap_or(day(at) * DAY);
     let mut next = t.clone();

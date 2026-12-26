@@ -2,6 +2,7 @@
 //! See `clock` for the wall-clock representation and `store` for write coordination.
 use serde::{Deserialize, Serialize};
 
+mod batch;
 mod clock;
 mod edit;
 mod export;
@@ -18,6 +19,7 @@ mod store;
 #[cfg(test)]
 mod tests;
 mod validate;
+pub use batch::Bulk;
 pub use clock::{day, format_day, format_time, now, parse_time, time_label};
 pub use store::{BackupScope, CONFLICT, load, path, save, save_from, update, watch_root};
 pub(crate) use store::{FILE, FOLDER, MAX_BYTES, WRITER, backup_scope, verify_sealed};

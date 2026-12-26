@@ -325,6 +325,10 @@ impl<'a> Lookup<'a> {
                 .collect(),
         }
     }
+    pub(super) fn task(&self, id: u64) -> Option<&'a Task> {
+        self.tasks.get(&id).copied()
+    }
+
     fn blocked(&self, t: &Task) -> bool {
         t.deps
             .iter()
