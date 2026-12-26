@@ -1,5 +1,6 @@
 //! Export only visible metadata, never free-form notes, references or source material.
 use super::{Board, Task, day, format_day, format_time, now, query::Lookup};
+use platform_win::locale::{pick, tr};
 use std::collections::{HashMap, HashSet};
 use std::fmt::Write;
 
@@ -73,6 +74,11 @@ fn date_time(value: Option<i64>, date_only: bool) -> String {
 }
 
 fn report_line(out: &mut String, t: &Task, list: &str, state: &str, csv: bool) {
+    let state = if state == "已跳过" {
+        pick("已跳过", "Skipped", "已略過")
+    } else {
+        tr(state)
+    };
     let plan = t.plan.map(format_day).unwrap_or_default();
     let due = date_time(t.due, true);
     let done = date_time(t.done, false);
@@ -102,10 +108,10 @@ fn report_line(out: &mut String, t: &Task, list: &str, state: &str, csv: bool) {
             state
         );
         if !plan.is_empty() {
-            let _ = write!(out, " · 计划 {plan}");
+            let _ = write!(out, " · {} {plan}", pick("计划", "Planned", "計畫"));
         }
         if !due.is_empty() {
-            let _ = write!(out, " · 截止 {due}");
+            let _ = write!(out, " · {} {due}", pick("截止", "Due", "截止"));
         }
         if !done.is_empty() {
             let _ = write!(out, " · {done}");
@@ -119,12 +125,19 @@ fn report_line(out: &mut String, t: &Task, list: &str, state: &str, csv: bool) {
 
 impl Board {
     pub fn export(&self, ids: &[u64], csv: bool) -> String {
-        let at = now();
+        self.export_at(ids, csv, now())
+    }
+
+    pub fn export_at(&self, ids: &[u64], csv: bool, at: i64) -> String {
         let by_id: HashMap<_, _> = self.tasks.iter().map(|t| (t.id, t)).collect();
         let lists: HashMap<_, _> = self.lists.iter().map(|l| (l.id, l.name.as_str())).collect();
         let lookup = Lookup::new(self, at);
         let mut out = if csv {
-            String::from("标题,清单,状态,计划日期,截止时间,完成或跳过时间,标签\r\n")
+            String::from(pick(
+                "标题,清单,状态,计划日期,截止时间,完成或跳过时间,标签\r\n",
+                "Title,List,Status,Planned date,Due,Completed or skipped,Tags\r\n",
+                "標題,清單,狀態,計畫日期,截止時間,完成或略過時間,標籤\r\n",
+            ))
         } else {
             String::new()
         };
@@ -136,7 +149,7 @@ impl Board {
             if t.trash.is_some() || !seen.insert(id) {
                 continue;
             }
-            let list = lists.get(&t.list).copied().unwrap_or("收件箱");
+            let list = lists.get(&t.list).copied().unwrap_or_else(|| tr("收件箱"));
             report_line(&mut out, t, list, status(t, lookup.ready(t), at), csv);
         }
         out
@@ -166,7 +179,7 @@ impl Board {
                     continue;
                 }
                 if t.skipped { 1 } else { 0 }
-            } else if t.due.is_some_and(|d| d < at && day(d) <= to) {
+            } else if t.due.is_some_and(|d| d < at) {
                 2
             } else if !ready {
                 3
@@ -197,26 +210,58 @@ impl Board {
     }
 
     pub fn review_list(&self, from: i64, to: i64, at: i64, list: Option<u64>) -> String {
-        let mut out = format!("## 待办回顾　{} 至 {}\n", format_day(from), format_day(to));
+        let mut out = platform_win::tr_format!(
+            "## 待办回顾　{} 至 {}\n",
+            "## Task review · {} to {}\n",
+            "## 待辦回顧　{} 至 {}\n",
+            format_day(from),
+            format_day(to)
+        );
         let lists: HashMap<_, _> = self.lists.iter().map(|l| (l.id, l.name.as_str())).collect();
-        let groups = [
-            "区间内完成",
-            "区间内跳过",
-            "已逾期未完成",
-            "当前仍在等待",
-            "区间内计划或到期",
-        ];
+        let groups = pick(
+            [
+                "区间内完成",
+                "区间内跳过",
+                "当前已逾期未完成",
+                "当前仍在等待",
+                "区间内计划或到期",
+            ],
+            [
+                "Completed in this period",
+                "Skipped in this period",
+                "Currently overdue",
+                "Still waiting",
+                "Planned or due in this period",
+            ],
+            [
+                "期間內完成",
+                "期間內略過",
+                "目前已逾期未完成",
+                "目前仍在等待",
+                "期間內計畫或到期",
+            ],
+        );
         let rows = self.reviewed(from, to, at, list);
         if rows.is_empty() {
-            out.push_str("\n没有符合条件的任务。\n");
+            out.push_str(pick(
+                "\n没有符合条件的任务。\n",
+                "\nNo matching tasks.\n",
+                "\n沒有符合條件的任務。\n",
+            ));
         }
         for section in rows.chunk_by(|a, b| a.0 == b.0) {
-            let _ = writeln!(out, "\n### {} · {} 项", groups[section[0].0], section.len());
+            let _ = writeln!(
+                out,
+                "\n### {} · {}{}",
+                groups[section[0].0],
+                section.len(),
+                pick(" 项", "", " 項")
+            );
             for (_, t, state) in section {
                 report_line(
                     &mut out,
                     t,
-                    lists.get(&t.list).copied().unwrap_or("收件箱"),
+                    lists.get(&t.list).copied().unwrap_or_else(|| tr("收件箱")),
                     state,
                     false,
                 );
@@ -251,6 +296,26 @@ mod tests {
             assert!(!md.contains(raw));
         }
         assert!(!csv.contains("PRIVATE-"));
+    }
+
+    #[test]
+    fn review_period_limits_events_but_current_overdue_is_unchanged_in_csv() {
+        let mut board = Board::default();
+        let id = board
+            .add(Task {
+                title: "未完成".into(),
+                due: Some(1441),
+                ..Task::default()
+            })
+            .unwrap();
+        assert!(board.review_ids(0, 0, 1441, None).is_empty());
+        let ids = board.review_ids(0, 0, 1442, None);
+        assert_eq!(ids, vec![id]);
+        assert!(board.review(0, 0, 1442).contains("当前已逾期未完成"));
+        assert!(board.export_at(&ids, true, 1442).contains("已逾期"));
+        assert!(!board.export_at(&ids, true, 1441).contains("已逾期"));
+        board.complete(id, 1442).unwrap();
+        assert!(board.review_ids(0, 0, 1443, None).is_empty());
     }
 
     #[test]
