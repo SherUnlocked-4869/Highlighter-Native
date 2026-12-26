@@ -174,6 +174,8 @@ pub(in crate::surface) fn recognize(hwnd: HWND, action: Action, private_copy: bo
         .and_then(|source| archive_pin(window, action, source, None));
     if let Some(prior) = prior {
         ocr::run_capture(window, prior, private_copy, first);
+    } else if action == Action::Todo && origin.capture.is_some() {
+        ocr::capture_todo(window);
     } else {
         ocr::run(window, action);
     }

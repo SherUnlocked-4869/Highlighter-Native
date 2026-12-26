@@ -222,6 +222,7 @@ pub(super) fn menu(hwnd: HWND, id: u64, (x, y): Pt) {
         item(1, if long { "复制原图\tCtrl+C" } else { "复制图片\tCtrl+C" });
         item(2, if long { "保存原图…\tCtrl+S" } else { "保存图片\tCtrl+S" });
         item(8, "识字");
+        item(27, "识字转待办");
         let (first, again) = CANVASES.with_borrow(|all| {
             all.get(&hwnd)
                 .map(|c| {
@@ -333,6 +334,7 @@ pub(super) fn menu(hwnd: HWND, id: u64, (x, y): Pt) {
             7 => reannotate::close(hwnd),
             8 | 15 => execute(hwnd, Action::Ocr),
             26 => execute(hwnd, Action::Proofread),
+            27 => execute(hwnd, Action::Todo),
             14 => {
                 ocr::retry_failed(hwnd);
                 execute(hwnd, Action::Translate);

@@ -58,8 +58,7 @@ struct Job {
     id: u64,
     cancel: Arc<AtomicBool>,
     reply: Receiver<Answer>,
-    translate: bool,
-    annotate: bool,
+    action: Action,
     region: Option<Area>,
     after: Option<AutoCopy>,
     editor: Option<reannotate::Origin>,
@@ -77,6 +76,7 @@ enum DisplayMode {
 #[derive(Default)]
 pub(super) struct View {
     pub(super) dpi: i32,
+    capture: bool,
     mode: DisplayMode,
     peek: Option<std::time::Instant>,
     reader: Option<Box<reading::Reader>>,
@@ -109,6 +109,20 @@ impl View {
 
     pub(super) fn can_proofread(&self) -> bool {
         self.translated.is_none() && self.idle_for_proof()
+    }
+
+    // Never pass a bitmap, a translation, or the editor's history handle.
+    // The receiving preview still lets the user remove and edit each line.
+    fn todo_draft(&self) -> Option<crate::todo::runtime::Transfer> {
+        let result = self.result.as_ref()?;
+        if !self.idle_for_proof() || result.text.trim().is_empty() {
+            return None;
+        }
+        Some(crate::todo::runtime::Transfer {
+            text: result.text.clone(),
+            source: if self.capture { "截图识字" } else { "贴图识字" }.into(),
+            ..Default::default()
+        })
     }
 
     pub(super) fn can_reselect(&self) -> bool {
@@ -317,6 +331,9 @@ impl View {
                 buttons[3] = (Action::Proofread, "选段翻译", width);
                 buttons[4] = (Action::Annotate, "文字标注", 80);
                 buttons[5] = (Action::Translate, "全文翻译", width);
+                if self.result.as_ref().is_some_and(|r| !r.text.trim().is_empty()) {
+                    buttons[6] = (Action::Todo, "转为待办", width);
+                }
             }
         }
         let mut left = 0;
@@ -511,6 +528,7 @@ fn first_translation_always_has_a_separate_text_review_action() {
     for (action, label) in [
         (Action::Proofread, "选段翻译"),
         (Action::Translate, "全文翻译"),
+        (Action::Todo, "转为待办"),
     ] {
         let (_, _, r) = view
             .controls(area)
@@ -523,6 +541,31 @@ fn first_translation_always_has_a_separate_text_review_action() {
     view.translating = false;
     view.marks.enable();
     assert!(!view.can_proofread());
+}
+
+#[test]
+fn todo_draft_is_text_only_and_respects_active_ocr_operations() {
+    let mut v = View {
+        result: Some(ResultText { text: "第一行\r\n第二行".into(), lines: Vec::new() }),
+        ..View::default()
+    };
+    let request = v.todo_draft().unwrap();
+    assert_eq!(request.source, "贴图识字");
+    assert_eq!(request.text, "第一行\r\n第二行");
+    assert!(request.reference.is_none() && request.original.is_empty());
+    v.capture = true;
+    assert_eq!(v.todo_draft().unwrap().source, "截图识字");
+    v.loading = true;
+    assert!(v.todo_draft().is_none());
+    v.loading = false;
+    v.translating = true;
+    assert!(v.todo_draft().is_none());
+    v.translating = false;
+    v.result.as_mut().unwrap().text = " ".into();
+    assert!(v.todo_draft().is_none());
+    v.result.as_mut().unwrap().text = "测试".into();
+    v.marks.enable();
+    assert!(v.todo_draft().is_none());
 }
 
 #[test]
@@ -714,7 +757,26 @@ pub(super) fn run_capture(
         private,
         close: mode == AfterOcr::CopyClose,
     });
+    update(hwnd, |c| c.editor.recognition.capture = true);
     start(hwnd, Action::Ocr, after, initial);
+}
+
+pub(super) fn capture_todo(hwnd: HWND) {
+    update(hwnd, |c| c.editor.recognition.capture = true);
+    run(hwnd, Action::Todo);
+}
+
+fn import_todo(hwnd: HWND, id: u64) {
+    if pin::interactive_id(hwnd) != Some(id) || !session::foreground(hwnd) {
+        return;
+    }
+    let draft = CANVASES.with_borrow(|all| all.get(&hwnd)?.editor.recognition.todo_draft());
+    let Some(draft) = draft else {
+        return notice(hwnd, "请先结束当前识字操作再转为待办");
+    };
+    if let Err(message) = crate::todo::runtime::request_import(draft) {
+        notice(hwnd, message);
+    }
 }
 
 pub(super) fn run(hwnd: HWND, action: Action) {
@@ -740,7 +802,7 @@ fn start(
     initial: Option<pin_snapshot::Initial>,
 ) {
     let translate = action == Action::Translate;
-    if matches!(action, Action::Annotate | Action::Translate) && protect_proof(hwnd) {
+    if matches!(action, Action::Annotate | Action::Translate | Action::Todo) && protect_proof(hwnd) {
         return;
     }
     if !permit(hwnd, translate) {
@@ -752,6 +814,9 @@ fn start(
         return;
     };
     if CANVASES.with_borrow(|all| all.get(&hwnd).is_some_and(|c| c.editor.recognition.ready())) {
+        if action == Action::Todo {
+            return import_todo(hwnd, id);
+        }
         review::hide(hwnd);
         if (annotate || translate)
             && CANVASES.with_borrow(|all| {
@@ -786,8 +851,7 @@ fn start(
         let pending = job.as_mut()?;
         let same = pending.pin == hwnd && pending.id == id;
         if same {
-            pending.translate = translate;
-            pending.annotate = annotate;
+            pending.action = action;
             pending.after = None;
             // An explicit action on the pin takes ownership of the result.
             pending.editor = None;
@@ -811,19 +875,18 @@ fn start(
     let Some(image) = image else {
         return notice(hwnd, "无法生成识字图片");
     };
-    launch(hwnd, id, image, translate, annotate, None, after);
+    launch(hwnd, id, image, action, None, after);
 }
 
 fn launch(
     hwnd: HWND,
     id: u64,
     image: pin_snapshot::Input,
-    translate: bool,
-    annotate: bool,
+    action: Action,
     region: Option<Area>,
     after: Option<AutoCopy>,
 ) {
-    if !permit(hwnd, translate) {
+    if !permit(hwnd, action == Action::Translate) {
         return;
     }
     let owner = unsafe { GetWindow(hwnd, GW_OWNER) } as usize;
@@ -849,8 +912,7 @@ fn launch(
         id,
         cancel,
         reply,
-        translate,
-        annotate,
+        action,
         region,
         after,
         editor: None,
@@ -926,11 +988,11 @@ pub(crate) fn complete() {
             Ok(text) => {
                 view.result = Some(text);
                 view.visible = true;
-                if job.annotate {
+                if job.action == Action::Annotate {
                     view.marks.enable();
                 }
             }
-            Err(reason) if job.annotate && reason.starts_with("没有识别到文字") => {
+            Err(reason) if job.action == Action::Annotate && reason.starts_with("没有识别到文字") => {
                 view.result = Some(ResultText {
                     text: String::new(),
                     lines: Vec::new(),
@@ -951,8 +1013,10 @@ pub(crate) fn complete() {
         notice(job.pin, reason);
     } else if job.region.is_some() {
         review::refresh(job.pin, None);
-    } else if job.translate {
+    } else if job.action == Action::Translate {
         translate::start(job.pin, job.id);
+    } else if job.action == Action::Todo {
+        import_todo(job.pin, job.id);
     } else if let Some(after) = job.after {
         copy_recognized(job.pin, job.id, after);
         return;

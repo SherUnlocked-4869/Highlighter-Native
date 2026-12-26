@@ -490,6 +490,10 @@ impl Drawing {
                 self.bar(5, 12, 10);
                 self.bar(5, 9, 13);
             }
+            Action::Todo => {
+                self.frame(1, 1, 16, 16);
+                self.path(&[(4, 8), (7, 11), (13, 5)]);
+            }
             Action::More => {
                 for x in [3, 8, 13] {
                     self.dot((x, 8), 2.5, 1);

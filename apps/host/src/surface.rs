@@ -520,6 +520,7 @@ fn output(action: Action) -> bool {
             | Action::SaveMarked
             | Action::Convert(_)
             | Action::Ocr
+            | Action::Todo
             | Action::Translate
             | Action::ImageTranslate
             | Action::CopyText
@@ -594,7 +595,8 @@ fn archive_pin(
     source: gallery::Source,
     revision: Option<gallery::Revision>,
 ) -> Option<pin_snapshot::Initial> {
-    if action == Action::LivePin || !gallery::enabled() {
+    // An explicit OCR-to-task request only needs temporary, masked pixels.
+    if matches!(action, Action::LivePin | Action::Todo) || !gallery::enabled() {
         return None;
     }
     let (image, initial) = CANVASES.with_borrow(|all| {
@@ -623,6 +625,7 @@ fn dispatch(hwnd: HWND, action: Action, copy_start: Option<(u32, HWND)>, private
                         Action::Copy
                             | Action::Save
                             | Action::Ocr
+                            | Action::Todo
                             | Action::Proofread
                             | Action::Translate
                             | Action::ImageTranslate
@@ -689,7 +692,7 @@ fn dispatch(hwnd: HWND, action: Action, copy_start: Option<(u32, HWND)>, private
     {
         return;
     }
-    if matches!(action, Action::Ocr | Action::Translate | Action::Annotate)
+    if matches!(action, Action::Ocr | Action::Translate | Action::Annotate | Action::Todo)
         && reannotate::recognize(hwnd, action, private_copy)
     {
         return;
@@ -880,7 +883,7 @@ fn dispatch(hwnd: HWND, action: Action, copy_start: Option<(u32, HWND)>, private
                 });
                 SetTimer(hwnd, FEEDBACK, 2200, None);
             }
-            Action::Ocr | Action::Translate | Action::Annotate
+            Action::Ocr | Action::Translate | Action::Annotate | Action::Todo
                 if pin::interactive_id(hwnd).is_some() =>
             {
                 ocr::run(hwnd, action);
@@ -899,6 +902,7 @@ fn dispatch(hwnd: HWND, action: Action, copy_start: Option<(u32, HWND)>, private
             Action::Pin
             | Action::PinCopy
             | Action::Ocr
+            | Action::Todo
             | Action::Translate
             | Action::Annotate
             | Action::LivePin => {
@@ -933,7 +937,7 @@ fn dispatch(hwnd: HWND, action: Action, copy_start: Option<(u32, HWND)>, private
                         return;
                     };
                     let painted =
-                        if matches!(action, Action::Ocr | Action::Translate | Action::Annotate) {
+                        if matches!(action, Action::Ocr | Action::Translate | Action::Annotate | Action::Todo) {
                             c.editor.mask_source(pin.dc, c.dc, a)
                         } else {
                             c.editor.paint_from(pin.dc, c.dc, a, true)
@@ -1012,13 +1016,15 @@ fn dispatch(hwnd: HWND, action: Action, copy_start: Option<(u32, HWND)>, private
                     {
                         live::start(hwnd, id, source);
                     }
-                    if matches!(action, Action::Ocr | Action::Translate | Action::Annotate)
+                    if matches!(action, Action::Ocr | Action::Translate | Action::Annotate | Action::Todo)
                         && pin::interactive_id(hwnd).is_some()
                     {
                         InvalidateRect(hwnd, null_mut(), 0);
                         UpdateWindow(hwnd);
                         if action == Action::Ocr && !history_edit {
                             ocr::run_capture(hwnd, prior, private_copy, first_ocr);
+                        } else if action == Action::Todo {
+                            ocr::capture_todo(hwnd);
                         } else {
                             ocr::run(hwnd, action);
                         }
@@ -2346,6 +2352,7 @@ fn intent_guard_capture_commands() {
         Action::Save,
         Action::Collect,
         Action::Recognize,
+        Action::Todo,
         Action::Privacy,
         Action::ReviewCopy,
         Action::ImageTranslate,

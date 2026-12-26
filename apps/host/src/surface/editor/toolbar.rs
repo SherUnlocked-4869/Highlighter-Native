@@ -111,6 +111,7 @@ const EXTRA: &[(Action, &str)] = &[
     (Action::Delete, "删除"),
     (Action::Collect, "收图"),
     (Action::Recognize, "收录识字"),
+    (Action::Todo, "识字转待办"),
     (Action::Split, "拆图…"),
 ];
 

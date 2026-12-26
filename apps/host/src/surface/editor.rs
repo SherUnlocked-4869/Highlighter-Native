@@ -116,6 +116,7 @@ pub(super) enum Action {
     Split,
     Pdf,
     Table,
+    Todo,
 }
 
 // A change swaps with its inverse. Moving or styling a stroke shares the

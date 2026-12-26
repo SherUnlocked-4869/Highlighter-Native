@@ -26,6 +26,8 @@ pub(super) fn lookup(key: &str) -> Option<(&'static str, &'static str)> {
         "收录" => ("Collect", "收錄"),
         "待办" => ("To-do", "待辦"),
         "转为待办" => ("Add to tasks", "轉為待辦"),
+        "识字转待办" => ("Recognize text and add to tasks", "識字轉待辦"),
+        "请先结束当前识字操作再转为待办" => ("Finish the current text operation first", "請先結束目前識字操作再轉為待辦"),
         "请先完成待办转入" => ("Finish the current task import first", "請先完成待辦轉入"),
         "未能打开待办预览" => ("Could not open task preview", "未能開啟待辦預覽"),
         "编辑选中的文字并转为本地待办" => ("Review selected text and add it to local tasks", "編輯選取的文字並轉為本機待辦"),
