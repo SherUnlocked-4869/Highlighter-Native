@@ -153,6 +153,7 @@ fn import_never_silently_discards_body_or_keeps_other_lines() {
     let item = b.get(ids[0]).unwrap();
     assert_eq!(item.title, "A");
     assert_eq!(item.notes, "B\n\n补充");
+    assert_eq!(item.original, "A\n\nB");
     let ids = b
         .import("一\n二\n三", ImportMode::Split, base.clone())
         .unwrap();

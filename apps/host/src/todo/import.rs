@@ -26,6 +26,12 @@ impl Board {
         if lines.len() > LIMIT {
             return Err("每次最多创建 500 项，请分批保存。".into());
         }
+        // A caller may request a source excerpt, but only the reviewed text
+        // may reach storage. Never keep a stale pre-edit selection or OCR line.
+        let mut base = base;
+        let retain_excerpt = !base.original.is_empty();
+        base.original.clear();
+        base.title.clear();
         let first = self.next_id()?;
         let mut tasks = Vec::with_capacity(lines.len());
         for (i, part) in lines.into_iter().enumerate() {
@@ -44,7 +50,7 @@ impl Board {
                 .filter(|s| !s.is_empty())
                 .collect::<Vec<_>>()
                 .join("\n\n");
-            if mode != ImportMode::One && !base.original.is_empty() {
+            if retain_excerpt {
                 t.original = part.to_owned();
             }
             if mode == ImportMode::Chain && i != 0 {

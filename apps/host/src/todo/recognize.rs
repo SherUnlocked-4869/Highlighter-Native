@@ -10,17 +10,25 @@ use regex::Regex;
 use std::sync::LazyLock;
 
 static DATE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(
-    r"^(今天|今日|明天|明日|后天|[本这下]?(?:周|星期)[一二三四五六日天]|[0-9]{4}-[0-9]{2}-[0-9]{2})"
-).unwrap()
+    Regex::new(concat!(
+        r"^(?:今天|今日|明天|明日|[后後]天|[本这這下]?(?:周|週|星期)[一二三四五六日天]",
+        r"|[0-9]{4}-[0-9]{2}-[0-9]{2})"
+    ))
+    .unwrap()
 });
 static CLOCK: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(
-    r"^(早上|上午|中午|下午|晚上|傍晚|凌晨)?[ ]*([0-9]{1,2}|[零一二两三四五六七八九十]{1,3})(?:[:：]([0-9]{2})|[点时](?:(半)|([0-9]{1,2}|[零一二两三四五六七八九十]{1,3})分?)?)"
-).unwrap()
+    // Requiring 分 after spoken minutes keeps the 一 in “三点一对一” in the title.
+    Regex::new(concat!(
+        r"^(早上|上午|中午|下午|晚上|傍晚|凌晨)?[ ]*",
+        r"([0-9]{1,2}|[零一二两兩三四五六七八九十]{1,3})",
+        r"(?:[:：]([0-9]{2})|[点時點时](?:(半)|([0-9]{1,2}|[零一二两兩三四五六七八九十]{1,3})分|[钟鐘])?)"
+    )).unwrap()
 });
 static OFFSET: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"^([0-9]{1,4}|[零一二两三四五六七八九十]{1,3}|半)[ ]*(分钟|小时|天)后").unwrap()
+    Regex::new(
+        r"^([0-9]{1,4}|[零一二两兩三四五六七八九十]{1,3}|半)[ ]*(分钟|分鐘|小时|小時|天)[后後]",
+    )
+    .unwrap()
 });
 
 fn digit(n: char) -> Option<i64> {
@@ -33,7 +41,7 @@ fn number(text: &str) -> Option<i64> {
     if let Ok(n) = text.parse::<i64>() {
         return Some(n);
     }
-    if text == "两" {
+    if matches!(text, "两" | "兩") {
         return Some(2);
     }
     match text.chars().collect::<Vec<_>>().as_slice() {
@@ -51,7 +59,7 @@ fn calendar(value: &str, today: i64) -> Option<i64> {
     let days = match value {
         "今天" | "今日" => today,
         "明天" | "明日" => today + 1,
-        "后天" => today + 2,
+        "后天" | "後天" => today + 2,
         v if v.starts_with(|c: char| c.is_ascii_digit()) => parse_day(v)?,
         _ => {
             let n = match value.chars().last()? {
@@ -62,7 +70,7 @@ fn calendar(value: &str, today: i64) -> Option<i64> {
             let target = today - weekday + n - 1;
             if value.starts_with('下') {
                 target + 7
-            } else if target < today && !value.starts_with(['本', '这']) {
+            } else if target < today && !value.starts_with(['本', '这', '這']) {
                 target + 7
             } else {
                 target
@@ -92,7 +100,7 @@ fn clock(text: &str) -> Option<(i64, &str)> {
     };
     let rest = text[m.get(0)?.end()..].trim_start();
     if minute >= 60
-        || rest.starts_with([':', '：', '分', '秒', '点', '时'])
+        || rest.starts_with([':', '：', '分', '秒', '点', '时', '點', '時'])
         || rest.starts_with(|c: char| c.is_ascii_digit())
     {
         return None;
@@ -106,9 +114,9 @@ fn schedule(raw: &str, at: i64) -> Option<(i64, bool, &str)> {
         .map_or((raw, false), |s| (s.trim_start(), true));
     let (due, timed, remaining) = if let Some(m) = OFFSET.captures(text) {
         let amount = match (&m[1], &m[2]) {
-            ("半", "小时") => 30,
-            (n, "分钟") => number(n)?,
-            (n, "小时") => number(n)? * 60,
+            ("半", "小时" | "小時") => 30,
+            (n, "分钟" | "分鐘") => number(n)?,
+            (n, "小时" | "小時") => number(n)? * 60,
             (n, "天") => number(n)? * DAY,
             _ => return None,
         };
@@ -132,6 +140,7 @@ fn schedule(raw: &str, at: i64) -> Option<(i64, bool, &str)> {
             ]
             .iter()
             .any(|s| rest.starts_with(s))
+                || CLOCK.is_match(rest)
                 || rest.starts_with(|c: char| c.is_ascii_digit())
                 || rest.starts_with([':', '：', '-', '/'])
             {
@@ -150,7 +159,10 @@ fn schedule(raw: &str, at: i64) -> Option<(i64, bool, &str)> {
         return None;
     }
     let title = title.trim_start_matches(['，', ',', '：', ':', ' ']);
-    if title.is_empty() {
+    let next = title
+        .trim_start_matches(['到', '至', '或', '-', '–', '—', '~', '～', '/', '、'])
+        .trim_start();
+    if title.is_empty() || DATE.is_match(next) || CLOCK.is_match(next) || OFFSET.is_match(next) {
         return None;
     }
     Some((due, remind, title))
@@ -213,6 +225,8 @@ mod tests {
             ("明天交稿 #工作", "2026-12-27"),
             ("2028-02-29 交稿 #工作", "2028-02-29"),
             ("后天晚上八点二十分交稿 #工作", "2026-12-28 20:20"),
+            ("後天晚上八點二十分交稿 #工作", "2026-12-28 20:20"),
+            ("下週一下午兩點鐘交稿 #工作", "2026-12-28 14:00"),
         ] {
             let task = recognize(raw, base).unwrap();
             assert_eq!(task.title, "交稿");
@@ -224,6 +238,12 @@ mod tests {
         assert_eq!(task.remind, Some(base + 30));
         assert_eq!(task.title, "检查");
         assert_eq!(task.tags, ["工作", "急"]);
+        let task = recognize("明天下午三点一对一", base).unwrap();
+        assert_eq!(task.title, "一对一");
+        assert_eq!(task.due, Some(t("2026-12-27 15:00")));
+        let task = recognize("明天9点到10点开会 #工作", base).unwrap();
+        assert_eq!(task.title, "明天9点到10点开会");
+        assert_eq!(task.due, None);
         assert_eq!(
             recognize("提醒我明天10:20交稿", base).unwrap().remind,
             Some(t("2026-12-27 10:20"))
@@ -235,6 +255,12 @@ mod tests {
             "今天",
             "明天下午讨论",
             "明天25:60交稿",
+            "明天二十五点开会",
+            "明天四点到五点开会",
+            "明天9:00–10:30开会",
+            "明天或后天交稿",
+            "下周一至下周三出差",
+            "明天下午三点提醒我后天开会",
             "明天下午15:00交稿",
             "重看明天下午三点的安排",
             "2026-02-29 会议",
