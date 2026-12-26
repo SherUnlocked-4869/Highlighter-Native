@@ -3,6 +3,7 @@
 use super::*;
 use highlighter_host::settings::data::backup::legacy::{self, LegacyPreview, SourceKind};
 use highlighter_host::settings::data::backup::{self, Inspection, Interrupted, Module, Preview};
+use highlighter_host::todo::BackupScope;
 use std::sync::{
     Arc,
     atomic::{AtomicBool, Ordering},
@@ -163,6 +164,15 @@ fn legacy_preview_card(info: &LegacyPreview) -> Div {
     card
 }
 
+fn task_counts(scope: BackupScope) -> String {
+    platform_win::tr_format!(
+        "任务 {} 项（含已完成） · 回收站 {} 项 · 清单 {} 个 · 模板 {} 个 · 筛选 {} 个",
+        "{} tasks incl. completed · {} in trash · {} lists · {} templates · {} filters",
+        "任務 {} 項（含已完成） · 資源回收筒 {} 項 · 清單 {} 個 · 範本 {} 個 · 篩選 {} 個",
+        scope.tasks, scope.trash, scope.lists, scope.templates, scope.filters
+    )
+}
+
 fn preview_card(info: &Preview) -> Div {
     let mut card = div()
         .flex()
@@ -237,7 +247,8 @@ fn preview_card(info: &Preview) -> Div {
             "用量统计仅包含账本与导入快照，不包含原始 CLI 会话日志。",
         )));
     }
-    if info.has(Module::Todo) {
+    if let Some(scope) = info.todo {
+        card = card.child(note(task_counts(scope)));
         card = card.child(note(platform_win::locale::pick(
             "待办清单含任务原文、回收站、模板和已保存的筛选。只保存引用地址，不复制引用的文件。",
             "Tasks include source text, trash, templates and saved filters. References store locations only. Linked files are excluded.",
@@ -764,12 +775,15 @@ impl Home {
                 "用量统计将恢复账本与导入快照，不包含原始会话日志，也不会与当前账本合并。",
             ));
         }
-        if info.has(Module::Todo) {
+        if let Some(scope) = info.todo {
             detail.push_str(platform_win::locale::pick(
                 "备份中的待办清单将整体替换当前待办，不会合并。原目录仍会保留。",
                 "The backup will replace all current tasks without merging. The original folder will be preserved. ",
                 "備份中的待辦清單將整體取代目前的待辦，不會合併。原目錄仍會保留。",
             ));
+            detail.push('\n');
+            detail.push_str(&task_counts(scope));
+            detail.push('\n');
         }
         detail.push_str(tr("重启会关闭贴图和编辑窗口，请先保存工作。"));
         let answer = w.prompt(

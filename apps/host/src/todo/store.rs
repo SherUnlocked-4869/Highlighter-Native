@@ -127,25 +127,42 @@ fn decode(bytes: &[u8]) -> Result<Board, String> {
 
 const BACKUP_ERROR: &str = "待办文件缺失、版本不兼容或无法校验，未更改原目录。";
 
-// A revision number and notification preference alone must never replace
-// existing tasks. A library of just lists, filters or templates is meaningful.
-fn nonempty(b: &Board) -> bool {
-    !b.tasks.is_empty() || !b.lists.is_empty() || !b.templates.is_empty() || !b.filters.is_empty()
+/// Counts only. Never copy a title, note or reference to the backup preview.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct BackupScope {
+    pub tasks: usize,
+    pub trash: usize,
+    pub lists: usize,
+    pub templates: usize,
+    pub filters: usize,
 }
 
-pub(crate) fn backup_has_content(file: &Path) -> Result<bool, &'static str> {
+// A revision number and notification preference alone must never replace
+// existing tasks. A library of just lists, filters or templates is meaningful.
+fn scope(b: &Board) -> Option<BackupScope> {
+    let trash = b.tasks.iter().filter(|t| t.trash.is_some()).count();
+    let rows = BackupScope {
+        tasks: b.tasks.len() - trash,
+        trash,
+        lists: b.lists.len(),
+        templates: b.templates.len(),
+        filters: b.filters.len(),
+    };
+    (rows != BackupScope::default()).then_some(rows)
+}
+
+pub(crate) fn backup_scope(file: &Path) -> Result<Option<BackupScope>, &'static str> {
     match read_file(file) {
-        Ok(b) if b.revision != 0 => Ok(nonempty(&b)),
+        Ok(b) if b.revision != 0 => Ok(scope(&b)),
         _ => Err(BACKUP_ERROR),
     }
 }
 
-pub(crate) fn verify_sealed(bytes: &[u8]) -> Result<(), &'static str> {
-    if decode(bytes).is_ok_and(|b| nonempty(&b)) {
-        Ok(())
-    } else {
-        Err(BACKUP_ERROR)
-    }
+pub(crate) fn verify_sealed(bytes: &[u8]) -> Result<BackupScope, &'static str> {
+    decode(bytes)
+        .ok()
+        .and_then(|b| scope(&b))
+        .ok_or(BACKUP_ERROR)
 }
 
 fn load_at(root: &Path) -> Result<Board, String> {
@@ -318,7 +335,7 @@ mod tests {
         assert!(!dir.exists());
         let old = sample.seed();
         let file = dir.join(FILE);
-        assert!(backup_has_content(&file).unwrap());
+        assert_eq!(backup_scope(&file).unwrap().unwrap().tasks, 1);
         let bytes = fs::read(&file).unwrap();
         assert!(!bytes.windows(9).any(|s| s == b"SYNTHETIC"));
         assert_eq!(

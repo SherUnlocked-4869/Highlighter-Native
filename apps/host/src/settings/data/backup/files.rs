@@ -174,6 +174,7 @@ pub(super) fn hold_todo(
 
 pub(super) struct Library {
     pub module: Module,
+    pub todo: Option<BackupScope>,
     dir: PathBuf,
     prefix: String,
     files: List,
@@ -196,12 +197,18 @@ impl Library {
         }
         crate::gallery::checked_local(&dir).map_err(|_| SOURCE)?;
         let hold = lock(&dir).map_err(|_| SOURCE)?;
-        let todo = hold_todo(module, &dir)?;
-        if module == Module::Todo
-            && (todo[1].is_none() || !crate::todo::backup_has_content(&dir.join(crate::todo::FILE))?)
-        {
-            return Ok(None);
-        }
+        let guards = hold_todo(module, &dir)?;
+        let todo = if module == Module::Todo {
+            if guards[1].is_none() {
+                return Ok(None);
+            }
+            let Some(scope) = crate::todo::backup_scope(&dir.join(crate::todo::FILE))? else {
+                return Ok(None);
+            };
+            Some(scope)
+        } else {
+            None
+        };
         let files = list(module, &dir, &prefix, cancel);
         checkpoint(cancel)?;
         let files = files.map_err(|_| {
@@ -213,11 +220,12 @@ impl Library {
         })?;
         Ok(Some(Self {
             module,
+            todo,
             dir,
             prefix,
             files,
             _hold: hold,
-            _todo: todo,
+            _todo: guards,
         }))
     }
 

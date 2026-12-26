@@ -17,8 +17,8 @@ mod store;
 mod tests;
 mod validate;
 pub use clock::{day, format_day, format_time, now, parse_time, time_label};
-pub use store::{CONFLICT, load, path, save, update, watch_root};
-pub(crate) use store::{FILE, FOLDER, MAX_BYTES, WRITER, backup_has_content, verify_sealed};
+pub use store::{BackupScope, CONFLICT, load, path, save, update, watch_root};
+pub(crate) use store::{FILE, FOLDER, MAX_BYTES, WRITER, backup_scope, verify_sealed};
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]

@@ -1,7 +1,7 @@
 //! Native directory and single-file backups. The sealed manifest is written last.
 //! The UI may export and inspect, but only the retiring host can publish.
 use super::*;
-use crate::gallery;
+use crate::{gallery, todo::BackupScope};
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -132,7 +132,8 @@ impl Manifest {
         source: &Path,
         mut dest: Option<&mut Stage>,
         cancel: &AtomicBool,
-    ) -> Result<(), &'static str> {
+    ) -> Result<Option<BackupScope>, &'static str> {
+        let mut scope = None;
         if let Some(stage) = dest.as_ref() {
             files::space(&stage.root, self.files.iter().map(|f| f.meta.bytes))?;
         }
@@ -151,9 +152,7 @@ impl Manifest {
                 // but empty or unsupported board may not replace local data.
                 let _todo = if *module == Module::Todo {
                     let guard = files::open(&path).map_err(|_| DAMAGED)?;
-                    if !crate::todo::backup_has_content(&path)? {
-                        return Err(DAMAGED);
-                    }
+                    scope = Some(crate::todo::backup_scope(&path)?.ok_or(DAMAGED)?);
                     Some(guard)
                 } else {
                     None
@@ -174,7 +173,7 @@ impl Manifest {
                 }
             }
         }
-        Ok(())
+        Ok(scope)
     }
 }
 
@@ -189,6 +188,8 @@ pub struct Preview {
     pub format: u32,
     pub checksum: String,
     pub modules: Vec<Summary>,
+    /// Derived from the verified board in memory only. No format changes.
+    pub todo: Option<BackupScope>,
     pub external: bool,
     pub total: u64,
     // Account-sealed, kept only for the current preview and private restore pipe.
@@ -231,6 +232,7 @@ impl Preview {
         Ok(Self {
             path,
             archive: None,
+            todo: None,
             modules,
             external: info.external,
             format: info.format,
@@ -396,14 +398,17 @@ fn create_backup_at(
     files::space(&target, sources.iter().flat_map(|lib| lib.sizes()))?;
     checkpoint(cancel)?;
     let path = target.join(backup_name());
+    let todo = sources.iter().find_map(|lib| lib.todo);
     if let Some(password) = archive_password {
-        return archive::write(
+        let mut preview = archive::write(
             path.with_extension("hnbackup"),
             sources,
             info,
             password,
             cancel,
-        );
+        )?;
+        preview.todo = todo;
+        return Ok(preview);
     }
     let mut stage = Stage::new(path.clone(), true)?;
     let mut journal = pending::Writer::start(&mut stage, &sources)?;
@@ -421,7 +426,8 @@ fn create_backup_at(
     if sealed.data().len() as u64 > MAX_MANIFEST {
         return Err("备份清单过大，请分模块备份。");
     }
-    let preview = Preview::new(path, &info, sealed.data())?;
+    let mut preview = Preview::new(path, &info, sealed.data())?;
+    preview.todo = todo;
     journal.finish(sealed.data(), cancel)?;
     stage.commit();
     Ok(preview)
@@ -451,8 +457,8 @@ pub fn inspect(path: &Path, cancel: &AtomicBool) -> Result<Inspection, &'static 
         Ok(_) => {}
     }
     let _guard = files::lock(&path).map_err(|_| INVALID)?;
-    let (info, preview) = load(&path)?;
-    info.transfer(&path, None, cancel)?;
+    let (info, mut preview) = load(&path)?;
+    preview.todo = info.transfer(&path, None, cancel)?;
     checkpoint(cancel)?;
     Ok(Inspection::Complete(preview))
 }

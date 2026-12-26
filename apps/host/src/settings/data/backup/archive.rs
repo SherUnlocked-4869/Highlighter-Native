@@ -272,7 +272,8 @@ impl Reader {
         info: &Manifest,
         mut dest: Option<&mut Stage>,
         cancel: &AtomicBool,
-    ) -> Result<(), &'static str> {
+    ) -> Result<Option<BackupScope>, &'static str> {
+        let mut scope = None;
         if let Some(stage) = &mut dest {
             files::space(&stage.root, info.files.iter().map(|e| e.meta.bytes))?;
             for &module in &info.modules {
@@ -317,7 +318,7 @@ impl Reader {
                 return Err(DAMAGED);
             }
             if let Some(bytes) = todo {
-                crate::todo::verify_sealed(&bytes)?;
+                scope = Some(crate::todo::verify_sealed(&bytes)?);
             }
             if let Some(file) = output {
                 file.set_modified(entry.meta.modified)
@@ -334,7 +335,8 @@ impl Reader {
         {
             return Err(DAMAGED);
         }
-        checkpoint(cancel)
+        checkpoint(cancel)?;
+        Ok(scope)
     }
 }
 
@@ -344,7 +346,7 @@ pub(super) fn inspect(
     cancel: &AtomicBool,
 ) -> Result<Inspection, &'static str> {
     checkpoint(cancel)?;
-    let (info, preview, mut reader) = load(path, access)?;
-    reader.transfer(&info, None, cancel)?;
+    let (info, mut preview, mut reader) = load(path, access)?;
+    preview.todo = reader.transfer(&info, None, cancel)?;
     Ok(Inspection::Complete(preview))
 }

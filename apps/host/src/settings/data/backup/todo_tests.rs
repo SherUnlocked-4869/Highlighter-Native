@@ -112,7 +112,27 @@ fn selected_module_round_trips_only_committed_board_in_both_formats() {
     for password in [None, Some("SYNTHETIC PASSWORD")] {
         let f = Fixture::new();
         let source = f.dir("source");
-        let original = seed(&source, board("FROM BACKUP"));
+        let mut b = board("FROM BACKUP");
+        let list = b.add_list("SYNTHETIC", 0).unwrap();
+        let ids = b
+            .import(
+                "DONE\nTRASH",
+                todo::ImportMode::Split,
+                Task {
+                    list,
+                    ..Task::default()
+                },
+            )
+            .unwrap();
+        b.make_template("SAMPLE", &ids).unwrap();
+        b.filters.push(todo::Filter {
+            name: "SAMPLE".into(),
+            list: Some(list),
+            ..todo::Filter::default()
+        });
+        b.complete(ids[0], 1).unwrap();
+        b.trash(ids[1], 2, false).unwrap();
+        let original = seed(&source, b);
         let local = f.dir("current");
         let untouched = seed(&local, board("CURRENT"));
         seed_usage(&local);
@@ -126,6 +146,16 @@ fn selected_module_round_trips_only_committed_board_in_both_formats() {
         )
         .unwrap();
         assert!(backup.has(Module::Todo) && backup.needs_folder());
+        assert_eq!(
+            backup.todo,
+            Some(BackupScope {
+                tasks: 2,
+                trash: 1,
+                lists: 1,
+                templates: 1,
+                filters: 1
+            })
+        );
         assert_eq!(backup.modules[0].count, 1);
         assert_eq!(backup.modules[0].bytes, original.len() as u64);
         let checked = if let Some(password) = password {
@@ -139,6 +169,7 @@ fn selected_module_round_trips_only_committed_board_in_both_formats() {
             panic!()
         };
         assert_eq!(preview.checksum, backup.checksum);
+        assert_eq!(preview.todo, backup.todo);
         let dest = f.dir("dest");
         transfer(&preview, &dest, &local).unwrap();
         assert_board(&dest, &original);
@@ -175,6 +206,7 @@ fn old_or_unselected_and_explicitly_empty_modules_keep_existing_tasks() {
         let out = f.dir("output");
         let preview = create_backup_at(&source, &out, modules, None, None, &CANCEL).unwrap();
         assert!(!preview.has(Module::Todo));
+        assert!(preview.todo.is_none());
         assert_eq!(
             preview.modules.iter().any(|s| s.module == Module::Todo),
             selected
@@ -186,6 +218,43 @@ fn old_or_unselected_and_explicitly_empty_modules_keep_existing_tasks() {
         transfer(&preview, &dest, &local).unwrap();
         assert_board(&dest, &original);
         assert_eq!(fs::read(dest.join("usage/usage.json")).unwrap(), b"{}");
+    }
+}
+
+#[test]
+fn an_empty_or_invalid_payload_cannot_replace_local_tasks_even_with_a_matching_digest() {
+    let f = Fixture::new();
+    let source = f.dir("source");
+    let encoded = seed(&source, board(""));
+    assert!(todo::verify_sealed(&encoded).is_err());
+    let mut hash = files::Sha256::new().unwrap();
+    hash.update(&encoded).unwrap();
+    let mut info = Manifest {
+        format: FORMAT,
+        version: "0.9.4".into(),
+        modules: vec![Module::Todo],
+        external: false,
+        files: vec![Entry {
+            module: Module::Todo,
+            name: todo::FILE.into(),
+            meta: Stamp {
+                bytes: encoded.len() as u64,
+                modified: std::time::SystemTime::now(),
+            },
+            hash: hash.finish().unwrap(),
+        }],
+        settings: None,
+    };
+    info.validate().unwrap();
+    assert!(info.transfer(&source, None, &CANCEL).is_err());
+    for bytes in [0, todo::MAX_BYTES + 1] {
+        info.files[0].meta.bytes = bytes;
+        assert!(info.validate().is_err());
+    }
+    info.files[0].meta.bytes = encoded.len() as u64;
+    for name in [todo::WRITER, "tasks.tmp", "extra.bin", "../tasks.bin"] {
+        info.files[0].name = name.into();
+        assert!(info.validate().is_err());
     }
 }
 
