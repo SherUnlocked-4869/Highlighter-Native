@@ -54,7 +54,7 @@
 
 **三条容易混淆的规则**
 
-- **计划、可做、截止和提醒各自独立。** 加入今天只改变计划。可做时间控制何时出现在「接下来」，不能晚于截止。只填截止日期的任务到次日才算逾期。稍后提醒只移动这一次通知。
+- **区分计划、可做、截止和提醒。** 加入今天只改变计划。可做时间控制何时出现在「接下来」，不能晚于截止。只填截止日期的任务到次日才算逾期。固定时刻独立保存，提前提醒随截止时间调整。稍后提醒只延后本次已到时间的通知。
 - **完成和删除有不同后果。** 撤销完成时，重新计算后续的等待状态，已完成的后续保持原样。删除前置前列出后续，让用户选择「解除关系并删除此项」或「取消」，不连带删除。
 - **转入的文字由用户确认保存。** 清理原始记录后，独立保存的任务仍在。取消转入则不生成任务，不自动保留整份原文、窗口标题或图片。敏感内容可在保存前删掉，通知可隐藏标题。
 
@@ -70,7 +70,21 @@
 | 18 | 回到来源 | 经用户选择，可关联已有截图历史、文件或录屏标记，点开定位。来源被清理、移动或无权访问时提示失效，保留任务，不悄悄复制附件。 |
 | 19 | 完成回顾与导出 | 按日期或清单回顾已完成、仍等待、未按期完成的事项。复制为 Markdown 清单或导出 CSV，默认不带来源路径和备注。 |
 
-**有明确需求再加**　周历与拖动排期、复杂依赖图、AI 拆解长文或截图。AI 复用现有模型设置，由用户主动选择内容，预览后再发送、逐项确认后再创建。普通快记和逐行拆分始终能离线用。
+<a id="todo-enhancements"></a>
+## 待办增强建议
+
+按后续清单的原顺序，前六项已接入原生界面和本地数据层。0.9.4.3 安装包和上方网页原型仍是首版。入口、限制与测试步骤见[原生验收记录](todo/validation.md#todo-enhancements)。
+
+| 顺序 | 功能 | 已实现的操作 |
+|---|---|---|
+| 1 | 周历和月历 | 按计划或截止查看未完成任务，切换周、月和今天，选日后新建 |
+| 2 | 拖动改期 | 拖动日期格或右侧日程里的任务，可从未排期直接安排，支持撤销 |
+| 3 | 自定义智能清单 | 组合日期、执行状态、清单、标签和关键词，按全部或任一条件实时匹配 |
+| 4 | 自定义提前提醒、多个时间点 | 固定时刻、相对截止时间、单条编辑和移除、延后与通知合并 |
+| 5 | 桌面小窗透明度、贴边收起 | 五档透明度，四边收起，悬停展开，保留本机设置 |
+| 6 | 任务依赖关系图 | 查看当前任务链或全部关联，查找节点、平移、缩放、修改前置和跳回详情 |
+
+后续第 7–9 项为 Markdown / CSV 导入、AI 提取待办和趋势统计，未进入本轮开发。现有粘贴转入、回顾与导出保持可用。
 
 **暂缓**　插件市场、番茄钟和习惯打卡。先完善随手记录、梳理先后和按时完成的体验。
 
@@ -80,7 +94,7 @@
 
 | 参考项目 | 查看了哪些实现 | 对本项目的启发 |
 |---|---|---|
-| [NextTodo](https://github.com/JunieXD/NextTodo) | [可做与等待的判定](https://github.com/JunieXD/NextTodo/blob/53399cfeece5f29e9f5aab45ef4a82499e854789/crates/core/src/board.rs#L555-L577)、[筛出下一步](https://github.com/JunieXD/NextTodo/blob/53399cfeece5f29e9f5aab45ef4a82499e854789/crates/core/src/board.rs#L803-L812)、[依赖成环提示](https://github.com/JunieXD/NextTodo/blob/53399cfeece5f29e9f5aab45ef4a82499e854789/apps/web/src/domain/apply/dependencies.ts#L11-L49) | 08–10。用「等待谁」「何时可做」解释任务去向。首版在详情里维护前置即可，关系图等任务复杂后再加。 |
+| [NextTodo](https://github.com/JunieXD/NextTodo) | [可做与等待的判定](https://github.com/JunieXD/NextTodo/blob/53399cfeece5f29e9f5aab45ef4a82499e854789/crates/core/src/board.rs#L555-L577)、[筛出下一步](https://github.com/JunieXD/NextTodo/blob/53399cfeece5f29e9f5aab45ef4a82499e854789/crates/core/src/board.rs#L803-L812)、[依赖成环提示](https://github.com/JunieXD/NextTodo/blob/53399cfeece5f29e9f5aab45ef4a82499e854789/apps/web/src/domain/apply/dependencies.ts#L11-L49) | 08–10。用「等待谁」「何时可做」解释任务去向。首版在详情里维护前置。后续增强增加了交互式关系图。 |
 | [NextTodo 快速添加](https://github.com/JunieXD/NextTodo/blob/53399cfeece5f29e9f5aab45ef4a82499e854789/apps/site/guide/basics.md#L45-L60) | [逐行创建及可选串联](https://github.com/JunieXD/NextTodo/blob/53399cfeece5f29e9f5aab45ef4a82499e854789/apps/web/src/domain/adding.ts#L142-L173)、[批量复用](https://github.com/JunieXD/NextTodo/blob/53399cfeece5f29e9f5aab45ef4a82499e854789/apps/site/guide/basics.md#L156-L164) | 05–06、17。把选中的多行文字直接变成一串任务。先让用户检查 OCR 换行和顺序，普通拆分无需 AI。 |
 | [Fern](https://github.com/atabits/fern) | [Rust / GPUI 独立快记窗](https://github.com/atabits/fern/blob/1ac15d278b98cecd43c2eb1fab484e10c678c8c5/apps/desktop/src/quick_add_window.rs#L1-L14)、[日期按钮](https://github.com/atabits/fern/blob/1ac15d278b98cecd43c2eb1fab484e10c678c8c5/apps/desktop/src/quick_add_window.rs#L559-L570)、[输入解析](https://github.com/atabits/fern/blob/1ac15d278b98cecd43c2eb1fab484e10c678c8c5/crates/core/src/quick_add.rs#L1-L13) | 02、14。快记不用先打开主窗。日期按钮先行，中文规则单独设计和验证。 |
 | [ApexTodo](https://github.com/XGxin/ApexTodo) | [选中文字生成任务](https://github.com/XGxin/ApexTodo/blob/c68d996760201c7b1fb47c22ec58f8269105a0bb/src/main/main.ts#L414-L446)，该实现临时写入剪贴板并模拟复制 | 03。直接使用 Highlighter 已获得的选文，避免为待办再次模拟复制。 |

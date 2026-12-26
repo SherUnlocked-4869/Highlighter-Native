@@ -24,6 +24,8 @@ Windows 11 x64 桌面应用，使用 Rust、GPUI 和 Win32 重写 Highlighter。
 
 **待办清单已纳入 0.9.4.3。** 在「工作区 → 待办清单」查看下一步可做的任务。用托盘「快记待办」记一句话，或把划词、剪贴板、截图识字和录屏标记转成任务。见[功能清单与原型](docs/todo-feature-list.md)和[原生实现与验收记录](docs/todo/validation.md)。
 
+**待办后续开发**　当前源码增加周历和月历、拖动排期、智能清单、多次提醒、小窗透明度与贴边收起、依赖关系图。已制作的 0.9.4.3 安装包未包含这六项。见[新版使用与核验步骤](docs/todo/validation.md#todo-enhancements)。
+
 **12 月 26 日交付**　[GitHub 同类项目调研](docs/experience-20261226/README.md)中的 21 项改进已按[五批计划](docs/experience-20261226/development-plan.md#status)纳入 0.9.4.2。包括长截图遮挡暂停、录音中断保全、截图切屏、选段翻译、按筛选清理剪贴板、历史找不同、仅录目标应用声音和贴图编组。详见[逐项验收与未测边界](docs/experience-20261226/validation.md)。
 
 开发按[交接清单](docs/handoff.md)推进，使用合成或脱敏样本做离线检查。以下列出交互目标，安装与实机体验以用户反馈为准。
