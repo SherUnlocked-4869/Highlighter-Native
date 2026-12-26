@@ -21,6 +21,9 @@ pub use clock::{day, format_day, format_time, now, parse_time, time_label};
 pub use store::{BackupScope, CONFLICT, load, path, save, save_from, update, watch_root};
 pub(crate) use store::{FILE, FOLDER, MAX_BYTES, WRITER, backup_scope, verify_sealed};
 
+/// Character limit shared by title validation and the paste preview.
+pub const TITLE_LIMIT: usize = validate::TITLE;
+
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Board {

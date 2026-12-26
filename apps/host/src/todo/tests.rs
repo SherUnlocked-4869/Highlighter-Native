@@ -160,10 +160,10 @@ fn import_never_silently_discards_body_or_keeps_other_lines() {
     assert_eq!(b.get(ids[1]).unwrap().original, "二");
     assert_eq!(b.count(View::Next, 0), 4);
     base.original.clear();
-    let body = "字".repeat(181);
+    let body = "字".repeat(TITLE_LIMIT + 1);
     let ids = b.import(&body, ImportMode::One, base.clone()).unwrap();
     let long = b.get(ids[0]).unwrap();
-    assert_eq!(long.title.chars().count(), 180);
+    assert_eq!(long.title.chars().count(), TITLE_LIMIT);
     assert_eq!(long.notes, format!("{body}\n\n补充"));
     assert_eq!(long.original, "");
     let before = b.clone();
