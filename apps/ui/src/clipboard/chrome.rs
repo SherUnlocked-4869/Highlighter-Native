@@ -155,9 +155,18 @@ impl Panel {
                 panel_chrome::close(p, self.nav.button(Stop::Close, "close", "×", false))
                     .on_click(cx.listener(|this, _, w, cx| this.hide(w, cx))),
             );
-        let indicator = if recording { p.positive } else { p.muted };
+        // Reserve the entire status row for all three counts before a
+        // destructive action, including at the minimum panel width.
+        let reviewing = self.cleanup.reviewing();
+        let indicator = if reviewing {
+            p.danger
+        } else if recording {
+            p.positive
+        } else {
+            p.muted
+        };
         let rail = panel_chrome::status(p, "clipboard-status", indicator, status)
-            .when(retry, |rail| {
+            .when(!reviewing && retry, |rail| {
                 let label = if self.repairing {
                     locale::pick("重试中…", "Retrying…", "重試中…")
                 } else if anomalies != 0 {
@@ -176,7 +185,7 @@ impl Panel {
                         })),
                 )
             })
-            .when(!retry && capacity::offer_pinned_filter(self), |rail| {
+            .when(!reviewing && !retry && capacity::offer_pinned_filter(self), |rail| {
                 const HINT: &str = "置顶记录可能占用预算，点击仅显示置顶记录";
                 rail.child(
                     quiet(
@@ -199,7 +208,7 @@ impl Panel {
                     })),
                 )
             })
-            .when(!self.preview, |rail| {
+            .when(!reviewing && !self.preview, |rail| {
                 rail.child(
                     quiet(
                         p,
@@ -217,24 +226,26 @@ impl Panel {
                     })),
                 )
             })
-            .child(
-                quiet(p, self.nav.button(Stop::Refresh, "refresh", "刷新", false)).on_click(
-                    cx.listener(|this, _, _, cx| {
-                        if this.search_ready(cx) && !this.publishing {
-                            this.refresh(None, cx);
-                            this.status = if let Some(recording) = this.recording.as_mut() {
-                                if recording.refresh(this.intent) {
-                                    "正在读取剪贴板…"
+            .when(!reviewing, |rail| {
+                rail.child(
+                    quiet(p, self.nav.button(Stop::Refresh, "refresh", "刷新", false)).on_click(
+                        cx.listener(|this, _, _, cx| {
+                            if this.search_ready(cx) && !this.publishing {
+                                this.refresh(None, cx);
+                                this.status = if let Some(recording) = this.recording.as_mut() {
+                                    if recording.refresh(this.intent) {
+                                        "正在读取剪贴板…"
+                                    } else {
+                                        "正在记录"
+                                    }
                                 } else {
-                                    "正在记录"
-                                }
-                            } else {
-                                "记录已暂停"
-                            };
-                        }
-                    }),
-                ),
-            );
+                                    "记录已暂停"
+                                };
+                            }
+                        }),
+                    ),
+                )
+            });
         let search = panel_chrome::field(p, self.nav.handle(Stop::Search).is_focused(w))
             .h(panel_chrome::FIELD_HEIGHT)
             .flex()
@@ -419,6 +430,8 @@ impl Panel {
                 ),
             )
             .text_size(px(10.5))
+            .aria_keyshortcuts("Control+Shift+Delete")
+            .tooltip(|_, cx| cx.new(|_| Hint("Ctrl+Shift+Delete")).into())
             .px(px(7.))
             .on_click(cx.listener(move |this, _, _, cx| {
                 if revision == this.intent && this.history.len() > 0 {
