@@ -11,6 +11,7 @@ pub(super) fn lookup(key: &str) -> Option<(&'static str, &'static str)> {
         "输入一条任务，回车保存并返回原窗口" => ("Add a task and press Enter to return to the previous window", "輸入一項任務，按 Enter 儲存並返回原視窗"),
         "Ctrl+K 用于主窗搜索，请为快记待办选择其他快捷键" => ("Ctrl+K opens main window search. Choose a different shortcut for adding tasks.", "Ctrl+K 用於主視窗搜尋，請為快記待辦選擇其他快速鍵"),
         "新建待办" => ("New task", "新增待辦"),
+        "框选后在本机识字并预览待办    Esc 取消" => ("Select an area for local OCR and a task preview    Esc to cancel", "框選後在本機辨識文字並預覽待辦    Esc 取消"),
         "创建待办" => ("Create task", "建立待辦"),
         "编辑待办" => ("Edit task", "編輯待辦"),
         "快速添加任务" => ("Add a task", "快速新增任務"),

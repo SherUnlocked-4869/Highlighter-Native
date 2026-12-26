@@ -28,6 +28,8 @@ pub const RELOAD_SELECTION_RULES: usize = 80;
 pub const TODO_QUICK: usize = 81;
 pub const OPEN_TODO: usize = 82;
 pub const OPEN_TODO_ITEM: usize = 83;
+// Explicit task-page capture only. Never add to global keys or the tray menu.
+pub const REGION_TODO: usize = 84;
 pub const PERSIST_ON: usize = 28;
 pub const PERSIST_OFF: usize = 29;
 pub const CLIP_FALLBACK: usize = 30;
@@ -620,6 +622,14 @@ pub(super) fn dispatch(host: HWND, command: usize, window: HWND) -> isize {
         INCLUDE_HOME..=FAST_SAVE => preferences::capture_option(command),
         REGION_FOCUS if !STATE.with_borrow(|s| s.game_mode) => {
             surface::modes::focus_from_home(host, window);
+        }
+        REGION_TODO => {
+            if unsafe { GetForegroundWindow() } != window
+                || STATE.with_borrow(|s| s.game_mode || s.setup_guard.is_some() || s.change.is_some())
+            {
+                return 0;
+            }
+            surface::region(host, command);
         }
         CAPTURE
         | FULL_SCREEN_DRAW
