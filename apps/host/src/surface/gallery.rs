@@ -9,7 +9,7 @@ pub use capacity::{Cleanup, capacity_mib, set_capacity_mib, CAPACITIES};
 mod catalog;
 mod change;
 mod comparison;
-pub use comparison::ComparisonImage;
+pub use comparison::{ComparisonImage, Difference, Differences};
 pub(super) use comparison::comparison_size;
 mod copy;
 pub(super) use copy::Writes;

@@ -1,6 +1,8 @@
 //! A comparison reads the selected flattened PNG only. Never recover a base
 //! layer or invoke screen capture. Keep both handles read-only until dismissal.
 use super::*;
+mod difference;
+pub use difference::{Difference, Differences};
 
 pub(in crate::surface) fn comparison_size(w: u32, h: u32) -> bool {
     (1..=32767).contains(&w)

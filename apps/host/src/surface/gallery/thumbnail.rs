@@ -5,6 +5,30 @@ use std::ops::Range;
 use std::os::windows::fs::OpenOptionsExt;
 use windows_sys::Win32::Storage::FileSystem::FILE_FLAG_OPEN_REPARSE_POINT;
 
+// The overview, viewport and two-image comparison must expand the same
+// flattened PNG with the same bounds, channel rules and file identity.
+pub(super) struct Expanded {
+    reader: png::Reader<io::BufReader<fs::File>>,
+    pub(super) channels: usize,
+    bytes: usize,
+    path: std::path::PathBuf,
+}
+
+impl Expanded {
+    pub(super) fn next(&mut self) -> Option<&[u8]> {
+        let row = self.reader.next_row().ok()??.data();
+        (row.len() == self.bytes).then_some(row)
+    }
+
+    pub(super) fn finish(mut self, item: &Item, complete: bool) -> Option<()> {
+        if complete {
+            self.reader.finish().ok()?;
+        }
+        // The file or the active library may have changed during a long read.
+        (item.original()? == self.path).then_some(())
+    }
+}
+
 fn opaque(bgr: [u8; 3], alpha: u8) -> [u8; 3] {
     if alpha == 255 {
         bgr
@@ -244,15 +268,38 @@ impl Item {
         cancelled: impl Fn() -> bool,
         mut consume: impl FnMut(&[u8], usize) -> Option<()>,
     ) -> Option<()> {
-        if self.damaged
-            || self.bytes > 140 * 1024 * 1024
-            || self.width > 262_144
-            || u64::from(self.width) * u64::from(self.height) > 33_554_432
-            || columns.is_empty()
+        if columns.is_empty()
             || columns.end > self.width
             || rows.is_empty()
             || rows.end > self.height
             || cancelled()
+        {
+            return None;
+        }
+        let mut reader = self.expanded()?;
+        let channels = reader.channels;
+        let bytes = columns.start as usize * channels..columns.end as usize * channels;
+        for y in 0..rows.end {
+            if cancelled() {
+                return None;
+            }
+            let row = reader.next()?;
+            if y >= rows.start {
+                consume(&row[bytes.clone()], channels)?;
+            }
+        }
+        if cancelled() {
+            return None;
+        }
+        reader.finish(self, rows.end == self.height)?;
+        (!cancelled()).then_some(())
+    }
+
+    pub(super) fn expanded(&self) -> Option<Expanded> {
+        if self.damaged
+            || self.bytes > 140 * 1024 * 1024
+            || self.width > 262_144
+            || u64::from(self.width) * u64::from(self.height) > 33_554_432
         {
             return None;
         }
@@ -278,7 +325,7 @@ impl Item {
         if header.width != self.width || header.height != self.height || header.interlaced {
             return None;
         }
-        let mut reader = decoder.read_info().ok()?;
+        let reader = decoder.read_info().ok()?;
         let (color, depth) = reader.output_color_type();
         if reader.info().animation_control.is_some()
             || depth != png::BitDepth::Eight
@@ -287,28 +334,12 @@ impl Item {
             return None;
         }
         let channels = color.samples();
-        let bytes = columns.start as usize * channels..columns.end as usize * channels;
-        for y in 0..rows.end {
-            if cancelled() {
-                return None;
-            }
-            let row = reader.next_row().ok()??;
-            if row.data().len() != self.width as usize * channels {
-                return None;
-            }
-            if y >= rows.start {
-                consume(&row.data()[bytes.clone()], channels)?;
-            }
-        }
-        if rows.end == self.height {
-            if cancelled() {
-                return None;
-            }
-            reader.finish().ok()?;
-        }
-        // The file may have been replaced or the user may have switched
-        // libraries while a long PNG was streaming from disk.
-        (!cancelled() && self.original()? == path).then_some(())
+        Some(Expanded {
+            reader,
+            channels,
+            bytes: self.width as usize * channels,
+            path,
+        })
     }
 }
 
