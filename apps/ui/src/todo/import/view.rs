@@ -1,4 +1,5 @@
 use super::*;
+mod tasks;
 use gpui::Pixels;
 use platform_win::locale::{pick, tr};
 
@@ -239,6 +240,7 @@ impl Import {
             .find(|item| item.id == self.list)
             .map(|l| l.name.clone())
             .unwrap_or_default();
+        let individual_dates = self.analysis.active().is_some();
         let fields = if fit.narrow {
             column().gap(px(6.))
         } else {
@@ -265,7 +267,7 @@ impl Import {
                                     })),
                             ),
                     )
-                    .when(!fit.narrow, |d| {
+                    .when(!fit.narrow && !individual_dates, |d| {
                         d.child(planner::due_field(self.due, self.picker.is_some(), cx))
                     }),
             )
@@ -287,7 +289,7 @@ impl Import {
                         })),
                 )
             })
-            .when(fit.narrow, |d| {
+            .when(fit.narrow && !individual_dates, |d| {
                 d.child(planner::due_field(self.due, self.picker.is_some(), cx).flex_none())
             })
             .child(
@@ -352,6 +354,9 @@ impl Import {
     }
 
     fn body(&self, fit: Fit, cx: &mut Context<Self>) -> Div {
+        if let Some(review) = self.analysis.active() {
+            return self.review_body(review, fit, cx);
+        }
         let has_row_choices = self.draft.len() > 1 || self.draft.selected() != self.draft.len();
         column()
             .flex_none()
@@ -369,14 +374,23 @@ impl Import {
                             })
                             .child(muted(tr("只保存勾选的内容"))),
                     )
-                    .child(self.editor.clone())
+                    .child(
+                        div()
+                            .debug_selector(|| "conversion-text".into())
+                            .child(self.editor.clone()),
+                    )
                     .when_some(self.reference.as_ref(), |d, reference| {
                         d.child(self.reference_row(reference, cx))
                     }),
             )
-            .child(self.mode_tabs(fit, cx))
+            .child(self.analysis_bar(fit, cx))
+            .when(!self.analysis.at_source(), |d| {
+                d.child(self.mode_tabs(fit, cx))
+            })
             .when(has_row_choices, |d| d.child(self.preview(fit, cx)))
-            .child(self.destination(fit, cx))
+            .when(!self.analysis.at_source(), |d| {
+                d.child(self.destination(fit, cx))
+            })
     }
 }
 
@@ -390,8 +404,16 @@ impl Render for Import {
         };
         let fit = Fit::new(width, viewport.height.into());
         let c = colors();
-        let count = self.draft.count(self.mode);
-        let label = if self.busy {
+        let review = self.analysis.active();
+        let linking = review.is_some_and(|r| r.links.is_some());
+        let back = self.analysis.at_source();
+        let count = review.map_or_else(|| self.draft.count(self.mode), |r| r.board.tasks.len());
+        let running = self.analysis.running();
+        let label = if linking {
+            tr("确定").into()
+        } else if back {
+            tr("返回清单").into()
+        } else if self.busy {
             tr("正在保存…").into()
         } else {
             platform_win::tr_format!("创建 {count} 项", "Create ({count})", "建立 {count} 項")
@@ -425,7 +447,13 @@ impl Render for Import {
             .child(
                 small("conversion-close", "关闭", "\u{e711}")
                     .track_focus(&self.close_focus)
-                    .on_click(cx.listener(|this, _, _, cx| this.cancel(cx))),
+                    .on_click(cx.listener(move |this, _, w, cx| {
+                        if linking {
+                            this.finish_links(false, w, cx)
+                        } else {
+                            this.cancel(cx)
+                        }
+                    })),
             );
         let foot = column()
             .id(("conversion-footer", self.list))
@@ -467,14 +495,35 @@ impl Render for Import {
                         muted("Ctrl + Enter").flex_1()
                     })
                     .child(
-                        button("conversion-cancel", "取消", "")
-                            .on_click(cx.listener(|this, _, _, cx| this.cancel(cx))),
+                        button("conversion-cancel", "取消", "").on_click(cx.listener(
+                            move |this, _, w, cx| {
+                                if linking {
+                                    this.finish_links(false, w, cx)
+                                } else {
+                                    this.cancel(cx)
+                                }
+                            },
+                        )),
                     )
                     .child(
                         primary("conversion-save", label, "")
                             .track_focus(&self.save_focus)
-                            .when(count == 0 || self.busy, |d| d.opacity(0.6))
-                            .on_click(cx.listener(|this, _, _, cx| this.submit(cx))),
+                            .when(
+                                (!back && count == 0)
+                                    || self.busy
+                                    || running
+                                    || self.analysis.replacing,
+                                |d| d.opacity(0.55),
+                            )
+                            .on_click(cx.listener(move |this, _, w, cx| {
+                                if linking {
+                                    this.finish_links(true, w, cx);
+                                } else if back && !this.analysis.replacing {
+                                    this.show_source(false, w, cx);
+                                } else {
+                                    this.submit(cx);
+                                }
+                            })),
                     ),
             );
         let panel = column()
@@ -484,7 +533,11 @@ impl Render for Import {
             .bg(rgb(c.surface))
             .when(!self.standalone, |d| {
                 d.max_w(px(610.))
-                    .max_h(px(if self.draft.len() > 1 { 645. } else { 480. }))
+                    .max_h(px(if review.is_some() || self.draft.len() > 1 {
+                        680.
+                    } else {
+                        558.
+                    }))
                     .rounded(edge(12.))
                     .shadow_lg()
                     .border_1()
@@ -495,6 +548,7 @@ impl Render for Import {
             .child(
                 div()
                     .id("conversion-body")
+                    .debug_selector(|| "conversion-body".into())
                     .min_h_0()
                     .flex_1()
                     .overflow_y_scroll()

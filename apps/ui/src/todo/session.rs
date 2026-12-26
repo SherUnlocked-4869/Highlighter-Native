@@ -331,14 +331,22 @@ impl Page {
                             cx.notify();
                         }
                     }
-                    ImportEvent::Submit { text, mode, base } => {
+                    ImportEvent::Submit { content, base } => {
                         let mut draft = base.as_ref().clone();
                         if compose {
                             draft.notes = this.form.notes.read(cx).query().trim().to_owned();
                             draft.tags = editor::parse_tags(this.form.extra.read(cx).query());
                             draft.deps = this.form.related.clone();
                         }
-                        this.save(Change::Import(text.clone(), *mode, draft), then, w, cx);
+                        let change = match content {
+                            import::Submission::Text(text, mode) => {
+                                Change::Import(text.clone(), *mode, draft)
+                            }
+                            import::Submission::Tasks(rows) => {
+                                Change::ImportDrafts(rows.clone(), draft)
+                            }
+                        };
+                        this.save(change, then, w, cx);
                     }
                 }
             },

@@ -8,6 +8,7 @@ static LOCAL: LazyLock<Mutex<Board>> = LazyLock::new(|| Mutex::new(Board::defaul
 static FAIL: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 mod agenda;
 mod alarms;
+pub(super) mod analysis;
 mod desktop;
 mod graph;
 mod picker;

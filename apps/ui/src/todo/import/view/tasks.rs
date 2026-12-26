@@ -1,0 +1,373 @@
+use super::*;
+use review::{Review, RowEdit};
+
+struct DestinationHint(String);
+impl Render for DestinationHint {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        card()
+            .max_w(px(380.))
+            .p(px(9.))
+            .shadow_md()
+            .text_size(px(12.))
+            .text_color(rgb(colors().ink))
+            .child(self.0.clone())
+    }
+}
+
+impl Import {
+    pub(super) fn analysis_bar(&self, fit: Fit, cx: &Context<Self>) -> Div {
+        let c = colors();
+        let a = &self.analysis;
+        let running = a.running();
+        let caption = if running {
+            "停止分析"
+        } else if a.at_source() {
+            "重新分析"
+        } else {
+            "AI 分析"
+        };
+        let button = button(
+            "convert-analyze",
+            caption,
+            if running { "\u{e71a}" } else { "\u{e945}" },
+        )
+        .bg(rgb(c.selected))
+        .text_color(rgb(c.selected_ink))
+        .when(a.target.is_none(), |d| d.opacity(0.6))
+        .on_click(cx.listener(move |this, _, w, cx| {
+            if running {
+                this.stop_analysis(cx);
+            } else {
+                this.start_analysis(false, w, cx);
+            }
+        }));
+        let info = match &a.target {
+            None => muted(tr("正在读取模型…")),
+            Some(Err(e)) => muted(platform_win::locale::tr_error(e)).text_color(rgb(c.warning)),
+            Some(Ok(target)) => {
+                let name = &target.name;
+                let model = &target.model;
+                let address = target.document_address();
+                let hint = platform_win::tr_format!(
+                    "仅将勾选文字发送至 {name} · {model}\n{address}",
+                    "Send checked text to {name} · {model}\n{address}",
+                    "只將勾選文字傳送至 {name} · {model}\n{address}"
+                );
+                return self.analysis_actions(
+                    fit,
+                    button,
+                    muted(if running {
+                        platform_win::tr_format!(
+                            "正在分析 · {model}",
+                            "Analyzing · {model}",
+                            "正在分析 · {model}"
+                        )
+                    } else {
+                        platform_win::tr_format!(
+                            "勾选文字 → {name} · {model}",
+                            "Checked text → {name} · {model}",
+                            "勾選文字 → {name} · {model}"
+                        )
+                    })
+                    .id("analysis-destination")
+                    .tooltip(move |_, cx| cx.new(|_| DestinationHint(hint.clone())).into()),
+                    cx,
+                );
+            }
+        };
+        self.analysis_actions(fit, button, info, cx)
+    }
+
+    fn analysis_actions(
+        &self,
+        fit: Fit,
+        action: Button,
+        info: impl IntoElement,
+        cx: &Context<Self>,
+    ) -> Div {
+        let a = &self.analysis;
+        let bar = row()
+            .gap(px(6.))
+            .child(action)
+            .when(!a.at_source() && !a.running(), |d| {
+                d.child(
+                    button("manual-review", "手动整理", "")
+                        .on_click(cx.listener(|this, _, w, cx| this.manual_review(w, cx))),
+                )
+            });
+        let mut block = column().gap(px(4.));
+        if fit.narrow || a.target.as_ref().is_some_and(Result::is_err) {
+            block = block.child(bar).child(info);
+        } else {
+            block = block.child(bar.child(div().min_w_0().flex_1().child(info)));
+        }
+        if a.replacing {
+            block = block.child(
+                column()
+                    .gap(px(3.))
+                    .p(px(6.))
+                    .rounded(edge(6.))
+                    .bg(rgb(colors().raised))
+                    .child(
+                        div()
+                            .text_size(px(12.))
+                            .child(tr("重新分析成功后会替换当前草稿，包括手动修改。")),
+                    )
+                    .child(
+                        row()
+                            .justify_end()
+                            .gap(px(5.))
+                            .child(
+                                button("keep-analysis", "保留草稿", "")
+                                    .on_click(cx.listener(|this, _, _, cx| this.stop_analysis(cx))),
+                            )
+                            .child(primary("replace-analysis", "分析并替换", "").on_click(
+                                cx.listener(|this, _, w, cx| this.start_analysis(true, w, cx)),
+                            )),
+                    ),
+            );
+        }
+        block
+    }
+
+    fn task_row(&self, i: usize, fit: Fit, cx: &Context<Self>) -> Div {
+        let Some(review) = self.analysis.active() else {
+            return div();
+        };
+        let Some(t) = review.board.tasks.get(i) else {
+            return div();
+        };
+        let c = colors();
+        let id = t.id;
+        let title = review.caption(t);
+        let notes = if t.notes.is_empty() {
+            tr("无备注").to_owned()
+        } else {
+            t.notes.lines().next().unwrap_or_default().to_owned()
+        };
+        let due = t
+            .due
+            .map(editor::short_due)
+            .unwrap_or_else(|| tr("未设截止").to_owned());
+        let link = review.dependencies(t);
+        let active = review.index == i;
+        let label = platform_win::tr_format!("编辑第 {} 项", "Edit task {}", "編輯第 {} 項", i + 1);
+        let delete =
+            platform_win::tr_format!("删除第 {} 项", "Delete task {}", "刪除第 {} 項", i + 1);
+        row()
+            .w_full()
+            .h(px(51.))
+            .gap(px(3.))
+            .pr(px(3.))
+            .when(active, |d| d.bg(rgb(c.selected)))
+            .child(
+                tap(("ai-row", id), label)
+                    .flex_1()
+                    .min_w_0()
+                    .h_full()
+                    .px(px(6.))
+                    .aria_toggled(if active {
+                        Toggled::True
+                    } else {
+                        Toggled::False
+                    })
+                    .child(
+                        muted((i + 1).to_string())
+                            .w(px(18.))
+                            .text_center()
+                            .flex_none(),
+                    )
+                    .child(
+                        column()
+                            .flex_1()
+                            .gap(px(2.))
+                            .child(
+                                row().gap(px(6.)).child(bold(title).flex_1()).child(
+                                    muted(due)
+                                        .flex_none()
+                                        .when(fit.narrow, |d| d.text_size(px(10.)))
+                                        .when(t.due.is_some(), |d| d.text_color(rgb(c.link))),
+                                ),
+                            )
+                            .child(
+                                row()
+                                    .gap(px(7.))
+                                    .when(!t.deps.is_empty(), |d| {
+                                        d.child(
+                                            muted(link)
+                                                .max_w(gpui::relative(0.56))
+                                                .text_color(rgb(c.link)),
+                                        )
+                                    })
+                                    .child(muted(notes).flex_1()),
+                            ),
+                    )
+                    .on_click(cx.listener(move |this, _, w, cx| {
+                        this.edit_task(RowEdit::Select(id), w, cx)
+                    })),
+            )
+            .child(
+                tap(("remove-ai-row", id), delete)
+                    .flex_none()
+                    .size(px(27.))
+                    .justify_center()
+                    .px_0()
+                    .child(glyph("\u{e74d}", 13., rgb(c.secondary)))
+                    .on_click(cx.listener(move |this, _, w, cx| {
+                        this.edit_task(RowEdit::Delete(id), w, cx)
+                    })),
+            )
+    }
+
+    fn task_list(&self, review: &Review, fit: Fit, cx: &Context<Self>) -> Div {
+        let weak = cx.weak_entity();
+        let len = review.board.tasks.len();
+        let list = gpui::uniform_list("extracted-tasks", len, move |range, _, cx| {
+            weak.update(cx, |this, cx| {
+                range.map(|i| this.task_row(i, fit, cx)).collect::<Vec<_>>()
+            })
+            .unwrap_or_default()
+        })
+        .track_scroll(&review.scroll)
+        .size_full();
+        card()
+            .flex_none()
+            .h(px((len.min(if fit.short { 2 } else { 3 }) * 51 + 2) as f32))
+            .child(list)
+    }
+
+    fn link_editor(&self, r: &Review, cx: &Context<Self>) -> Div {
+        let Some(current) = r.current() else {
+            return div();
+        };
+        let title = r.caption(current);
+        let count = current.deps.len();
+        let mut body = column()
+            .gap(px(8.))
+            .child(bold(tr("选择前置任务")))
+            .child(text(title))
+            .child(muted(platform_win::tr_format!(
+                "已选 {count} 项 · 全部完成后才可开始",
+                "{count} selected · Finish all prerequisites before starting",
+                "已選 {count} 項 · 全部完成後才可開始"
+            )));
+        if r.board.tasks.len() == 1 {
+            return body.child(muted(tr("新增其他待办后即可添加关系。")));
+        }
+        for (i, t) in r
+            .board
+            .tasks
+            .iter()
+            .enumerate()
+            .filter(|(_, t)| t.id != current.id)
+        {
+            let id = t.id;
+            let caption = format!("{} · {}", i + 1, r.caption(t));
+            body = body.child(
+                choice(("draft-link", id), caption, current.deps.contains(&id))
+                    .on_click(cx.listener(move |this, _, _, cx| this.toggle_link(id, cx))),
+            );
+        }
+        body
+    }
+
+    fn task_fields(&self, r: &Review, t: &Task, fit: Fit, cx: &Context<Self>) -> Div {
+        let c = colors();
+        let links =
+            column()
+                .flex_1()
+                .gap(px(5.))
+                .child(muted(tr("添加关系")))
+                .child(
+                    tap("draft-relations", tr("添加关系"))
+                        .w_full()
+                        .bg(rgb(c.canvas))
+                        .border_color(rgb(c.divider))
+                        .child(text(r.dependencies(t)).flex_1().text_color(rgb(
+                            if t.deps.is_empty() {
+                                c.secondary
+                            } else {
+                                c.link
+                            },
+                        )))
+                        .child(glyph("\u{e76c}", 10., rgb(c.secondary)))
+                        .on_click(cx.listener(|this, _, w, cx| this.open_links(w, cx))),
+                );
+        let due = planner::due_field(t.due, self.picker.is_some(), cx);
+        let dates = if fit.narrow {
+            column()
+                .gap(px(6.))
+                .child(due.flex_none())
+                .child(links.flex_none())
+        } else {
+            row().items_start().gap(px(12.)).child(due).child(links)
+        };
+        column()
+            .gap(px(6.))
+            .child(
+                tag("任务标题", &r.title)
+                    .flex_none()
+                    .debug_selector(|| "ai-title".into()),
+            )
+            .child(
+                tag("备注", &r.notes)
+                    .flex_none()
+                    .debug_selector(|| "ai-notes".into()),
+            )
+            .child(dates)
+    }
+
+    pub(super) fn review_body(&self, r: &Review, fit: Fit, cx: &mut Context<Self>) -> Div {
+        let mut body = column()
+            .flex_none()
+            .gap(px(8.))
+            .py(px(9.))
+            .px(fit.padding());
+        if r.links.is_some() {
+            return body.child(self.link_editor(r, cx));
+        }
+        let n = r.board.tasks.len();
+        let count: usize = r.board.tasks.iter().map(|t| t.deps.len()).sum();
+        body = body
+            .child(
+                row()
+                    .gap(px(4.))
+                    .child(
+                        button("show-source", "核对原文", "\u{e72b}")
+                            .on_click(cx.listener(|this, _, w, cx| this.show_source(true, w, cx))),
+                    )
+                    .child(
+                        muted(platform_win::tr_format!(
+                            "{n} 项 · {count} 条关系",
+                            "{n} tasks · {count} links",
+                            "{n} 項 · {count} 條關係"
+                        ))
+                        .flex_1(),
+                    )
+                    .child(
+                        button("new-draft-task", "新增待办", "\u{e710}")
+                            .text_color(rgb(colors().link))
+                            .on_click(
+                                cx.listener(|this, _, w, cx| this.edit_task(RowEdit::Add, w, cx)),
+                            ),
+                    ),
+            )
+            .when_some(r.notice.as_ref(), |d, msg| d.child(muted(msg.clone())));
+        if let Some(t) = r.current() {
+            body = body
+                .child(self.task_list(r, fit, cx))
+                .child(self.task_fields(r, t, fit, cx));
+        } else {
+            body = body.child(
+                muted(tr("暂无待办，可点击“新增待办”。"))
+                    .py(px(18.))
+                    .text_center(),
+            );
+        }
+        body.child(line())
+            .child(self.destination(fit, cx))
+            .when_some(self.reference.as_ref(), |d, r| {
+                d.child(self.reference_row(r, cx))
+            })
+    }
+}

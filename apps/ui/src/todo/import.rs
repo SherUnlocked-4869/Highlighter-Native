@@ -5,7 +5,9 @@ use draft::{Draft, Edit};
 use gpui::{EventEmitter, ScrollStrategy, UniformListScrollHandle};
 use model::{ImportMode, List, Reference, runtime::Transfer};
 
+mod analysis;
 mod draft;
+mod review;
 mod view;
 
 /// The originating foreground panel is authenticated by the host. Nothing
@@ -15,11 +17,15 @@ pub(crate) fn present(w: &Window, transfer: Transfer) -> Result<(), &'static str
     runtime::panel_import(panel, transfer)
 }
 
+pub(crate) enum Submission {
+    Text(String, ImportMode),
+    Tasks(Vec<Task>),
+}
+
 pub(crate) enum ImportEvent {
     Cancel,
     Submit {
-        text: String,
-        mode: ImportMode,
+        content: Submission,
         base: Box<Task>,
     },
 }
@@ -35,6 +41,7 @@ pub(crate) struct Import {
     close_focus: FocusHandle,
     save_focus: FocusHandle,
     draft: Draft,
+    analysis: analysis::Analysis,
     mode: ImportMode,
     lists: Vec<List>,
     list: u64,
@@ -59,6 +66,7 @@ impl planner::Owner for Import {
     }
 
     fn open_due(&mut self, picker: planner::Picker, cx: &mut Context<Self>) {
+        self.stop_analysis(cx);
         self.list_open = false;
         self.picker = Some(picker);
         cx.notify();
@@ -68,7 +76,13 @@ impl planner::Owner for Import {
         if let Some(picker) = self.picker.take()
             && apply
         {
-            self.due = picker.value;
+            if let Some(review) = self.analysis.active_mut() {
+                if let Some(t) = review.current_mut() {
+                    t.due = picker.value;
+                }
+            } else {
+                self.due = picker.value;
+            }
             self.error = None;
         }
         self.focus(w, cx);
@@ -147,6 +161,7 @@ impl Import {
             close_focus: cx.focus_handle().tab_index(0).tab_stop(true),
             save_focus: cx.focus_handle().tab_index(0).tab_stop(true),
             draft: Draft::new(raw),
+            analysis: analysis::Analysis::new(cx),
             mode: ImportMode::One,
             lists,
             list: target,
@@ -209,7 +224,8 @@ impl Import {
         if let Some(picker) = &self.picker {
             picker.focus(w, cx);
         } else {
-            w.focus(&self.editor.focus_handle(cx), cx);
+            let input = self.analysis.active().map_or(&self.editor, |r| &r.title);
+            w.focus(&input.focus_handle(cx), cx);
         }
         cx.notify();
     }
@@ -222,32 +238,75 @@ impl Import {
 
     fn changed(&mut self, cx: &mut Context<Self>) {
         self.version = self.version.wrapping_add(1);
-        self.error = None;
+        self.analysis.replacing = false;
+        self.error = self
+            .analysis
+            .cancel()
+            .then(|| platform_win::locale::tr("内容已更改，已停止分析。").to_owned());
         cx.notify();
     }
 
     fn cancel(&mut self, cx: &mut Context<Self>) {
         if !self.busy {
+            self.analysis.cancel();
             cx.emit(ImportEvent::Cancel);
         }
     }
 
     fn editing(&self, cx: &App) -> bool {
-        let field = self.editor.read(cx);
-        field.composing() || field.selecting() || self.picker.is_some()
+        let editing = |input: &Input| {
+            let field = input.read(cx);
+            field.composing() || field.selecting()
+        };
+        self.picker.is_some()
+            || self.analysis.active().map_or_else(
+                || editing(&self.editor),
+                |r| editing(&r.title) || editing(&r.notes),
+            )
     }
 
     fn submit(&mut self, cx: &mut Context<Self>) {
-        if self.busy || self.editing(cx) {
+        if self.busy
+            || self.editing(cx)
+            || self.analysis.running()
+            || self.analysis.replacing
+            || self.analysis.at_source()
+        {
             return;
         }
         if self.draft.sync(self.editor.read(cx).query()) {
             self.changed(cx);
             return;
         }
-        let text = match self.draft.confirmed(self.mode) {
-            Ok(value) => value,
-            Err(message) => return self.failed(message, cx),
+        let content = if let Some(review) = self.analysis.active_mut() {
+            if review.links.is_some() {
+                return;
+            }
+            review.flush(cx);
+            if review.board.tasks.is_empty() {
+                return self.failed("每次请创建 1 至 500 项待办。".into(), cx);
+            }
+            if let Some(i) = review.board.tasks.iter().position(|t| {
+                t.title.trim().is_empty()
+                    || t.title.chars().count() > model::TITLE_LIMIT
+                    || t.title.chars().any(char::is_control)
+            }) {
+                return self.failed(
+                    platform_win::tr_format!(
+                        "请检查第 {} 项标题，需为 1 至 180 字的单行文字。",
+                        "Check title {}. Use a single line of 1 to 180 characters.",
+                        "請檢查第 {} 項標題，需為 1 至 180 字的單行文字。",
+                        i + 1
+                    ),
+                    cx,
+                );
+            }
+            Submission::Tasks(review.board.tasks.clone())
+        } else {
+            match self.draft.confirmed(self.mode) {
+                Ok(value) => Submission::Text(value, self.mode),
+                Err(message) => return self.failed(message, cx),
+            }
         };
         let base = Task {
             source: self.source.clone(),
@@ -266,8 +325,7 @@ impl Import {
         };
         self.busy = true;
         cx.emit(ImportEvent::Submit {
-            text,
-            mode: self.mode,
+            content,
             base: Box::new(base),
         });
         cx.notify();
@@ -297,8 +355,13 @@ impl Import {
     }
 
     fn key(&mut self, e: &KeyDownEvent, w: &mut Window, cx: &mut Context<Self>) {
-        cx.stop_propagation();
-        if self.busy || self.editing(cx) || e.is_held {
+        // Let ordinary keystrokes and IME composition reach the focused
+        // text input. GPUI only dispatches character input if it propagates.
+        if self.busy {
+            cx.stop_propagation();
+            return;
+        }
+        if self.editing(cx) || e.is_held {
             return;
         }
         let mods = e.keystroke.modifiers;
@@ -315,19 +378,35 @@ impl Import {
                 } else {
                     w.focus_next(cx);
                 }
-                if self.editor.focus_handle(cx).is_focused(w) {
+                if self.analysis.active().is_none() && self.editor.focus_handle(cx).is_focused(w) {
                     self.body_scroll.set_offset(gpui::point(px(0.), px(0.)));
                     cx.notify();
                 }
             }
+            "escape" if self.analysis.running() || self.analysis.replacing => {
+                self.stop_analysis(cx)
+            }
+            "escape" if self.analysis.active().is_some_and(|r| r.links.is_some()) => {
+                self.finish_links(false, w, cx)
+            }
+            "escape" if self.analysis.at_source() => self.show_source(false, w, cx),
             "escape" if self.list_open => {
                 self.list_open = false;
                 cx.notify();
             }
             "escape" => self.cancel(cx),
-            "enter" if mods.control && !mods.alt && !mods.platform => self.submit(cx),
-            _ => (),
+            "enter" if mods.control && !mods.alt && !mods.platform => {
+                if self.analysis.active().is_some_and(|r| r.links.is_some()) {
+                    self.finish_links(true, w, cx);
+                } else if self.analysis.at_source() && !self.analysis.running() {
+                    self.show_source(false, w, cx);
+                } else {
+                    self.submit(cx);
+                }
+            }
+            _ => return,
         }
+        cx.stop_propagation();
     }
 }
 

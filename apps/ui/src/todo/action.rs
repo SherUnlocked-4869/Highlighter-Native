@@ -7,6 +7,7 @@ use model::{ImportMode, Step};
 pub(super) enum Change {
     Create(Task),
     Import(String, ImportMode, Task),
+    ImportDrafts(Vec<Task>, Task),
     Edit(Task),
     Stars(std::collections::HashMap<u64, bool>),
     Duplicate(u64),
@@ -59,6 +60,10 @@ impl Change {
             }
             Self::Import(text, mode, task) => {
                 r.created = board.import(text, *mode, task.clone())?;
+                format!("已创建 {} 项待办", r.created.len())
+            }
+            Self::ImportDrafts(rows, base) => {
+                r.created = board.import_drafts(rows, base)?;
                 format!("已创建 {} 项待办", r.created.len())
             }
             Self::Stars(values) => {
