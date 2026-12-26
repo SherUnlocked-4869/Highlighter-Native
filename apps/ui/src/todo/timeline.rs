@@ -190,7 +190,12 @@ impl Page {
             rows.task(board, id)
                 .is_some_and(|t| session::relevant_alert(t, self.at))
         });
-        for (name, ids) in board.groups(self.view, self.sort, &self.filter, self.at) {
+        let view = if self.agenda.open {
+            View::All
+        } else {
+            self.view
+        };
+        for (name, ids) in board.groups(view, self.sort, &self.filter, self.at) {
             let mini = self.surface == Surface::Widget;
             if !mini {
                 rows.lines.push(Line::Heading(name.clone(), ids.len()));
@@ -200,6 +205,7 @@ impl Page {
             }
             rows.ids.extend(ids);
         }
+        self.agenda.index(board, rows);
         let total = rows.lines.len();
         rows.state.reset_with_uniform_height(
             total,

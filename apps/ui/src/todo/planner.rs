@@ -13,7 +13,7 @@ pub(super) fn first_of_month(d: i64) -> i64 {
     d - n + 1
 }
 
-fn month_step(first: i64, forward: bool) -> Option<i64> {
+pub(super) fn month_step(first: i64, forward: bool) -> Option<i64> {
     let candidate = if forward {
         first_of_month(first + 32)
     } else {
@@ -24,7 +24,7 @@ fn month_step(first: i64, forward: bool) -> Option<i64> {
         .then_some(candidate)
 }
 
-fn monday(d: i64) -> i64 {
+pub(super) fn monday(d: i64) -> i64 {
     d - (d + 3).rem_euclid(7)
 }
 
@@ -165,7 +165,9 @@ impl Page {
                 row()
                     .gap(px(10.))
                     .child(tag("日期", &self.form.date))
-                    .child(tag("时间", &self.form.time))
+                    .when(!matches!(slot, DateSlot::Plan(_)), |d| {
+                        d.child(tag("时间", &self.form.time))
+                    })
                     .child(
                         button("clear-date", "清除", "")
                             .mt(px(19.))
@@ -178,6 +180,7 @@ impl Page {
                     ),
             )
             .child(muted(tr(match slot {
+                DateSlot::Plan(_) => "计划日期用来安排工作，不改变截止时间。",
                 DateSlot::Start(_) => "可做时间控制何时出现在「接下来」。",
                 DateSlot::Reminder(_) => "提醒独立于截止时间，清除后不再提醒。",
                 _ => "只选日期时，当天结束后才会逾期。",

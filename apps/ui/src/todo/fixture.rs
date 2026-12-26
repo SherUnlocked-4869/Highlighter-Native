@@ -6,6 +6,7 @@ use gpui::{TestAppContext, VisualTestContext};
 use std::sync::{LazyLock, Mutex};
 static LOCAL: LazyLock<Mutex<Board>> = LazyLock::new(|| Mutex::new(Board::default()));
 static FAIL: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+mod agenda;
 pub(super) fn save_from(base: &Board, b: &mut Board) -> Result<Board, String> {
     if FAIL.load(std::sync::atomic::Ordering::Relaxed) {
         return Err("模拟保存失败".into());

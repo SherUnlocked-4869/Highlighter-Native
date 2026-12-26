@@ -12,6 +12,7 @@ fn caption(dialog: Dialog) -> (&'static str, &'static str) {
         Dialog::Trash(_) => ("解除先后关系？", "解除关系并删除此项"),
         Dialog::Erase(_) => ("永久删除任务？", "永久删除"),
         Dialog::Relation(_) => ("选择前置任务", "保存关系"),
+        Dialog::When(DateSlot::Plan(_)) => ("计划日期", "确定"),
         Dialog::When(DateSlot::Start(_)) => ("可做时间", "确定"),
         Dialog::When(DateSlot::Due(_)) => ("截止时间", "确定"),
         Dialog::When(DateSlot::Reminder(_)) => ("设置提醒", "确定"),
@@ -151,13 +152,16 @@ impl Page {
             row()
                 .gap(px(8.))
                 .child(
-                    check_button("todo-compose-plan", "加入今天", f.plan).on_click(cx.listener(
-                        |this, _, _, cx| {
-                            this.form.plan = !this.form.plan;
-                            this.mark(cx);
-                            cx.notify();
-                        },
-                    )),
+                    check_button(
+                        "todo-compose-plan",
+                        &agenda::plan_caption(f.plan_day),
+                        f.plan,
+                    )
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.form.plan = !this.form.plan;
+                        this.mark(cx);
+                        cx.notify();
+                    })),
                 )
                 .child(
                     check_button("todo-compose-star", "标星", f.star).on_click(cx.listener(

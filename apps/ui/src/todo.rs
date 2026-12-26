@@ -15,6 +15,7 @@ use std::{collections::HashSet, sync::Arc, time::Duration};
 use windows_sys::Win32::Foundation::HWND;
 
 mod action;
+mod agenda;
 mod controls;
 mod desktop;
 mod detail;
@@ -83,6 +84,7 @@ enum Menu {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum DateSlot {
+    Plan(u64),
     Start(u64),
     Due(u64),
     Reminder(u64),
@@ -130,6 +132,7 @@ pub(crate) struct Page {
     sort: Sort,
     filter: Filter,
     rows: Timeline,
+    agenda: agenda::Agenda,
     selected: Option<u64>,
     multi: bool,
     checked: HashSet<u64>,
@@ -213,6 +216,7 @@ impl Page {
             sort: Sort::Due,
             filter: Default::default(),
             rows: Timeline::new(),
+            agenda: Default::default(),
             selected: None,
             multi: false,
             checked: HashSet::new(),
@@ -379,6 +383,7 @@ impl Page {
         if self.saving || self.modal() {
             return;
         }
+        self.agenda.close();
         self.view = view;
         self.selected = None;
         self.menu = None;
@@ -437,6 +442,7 @@ impl Page {
             return;
         };
         if !self.rows.ids.contains(&id) {
+            self.agenda.close();
             self.view = if task.trash.is_some() {
                 View::Trash
             } else if task.done.is_some() {
@@ -452,6 +458,9 @@ impl Page {
                 .remove(&self.board.group(id, self.view, self.sort, self.at))
         {
             self.refresh(true, cx);
+        }
+        if let Some(t) = self.rows.task(&self.board, id) {
+            self.agenda.reveal(t);
         }
         self.selected = Some(id);
         self.menu = None;
@@ -585,6 +594,8 @@ impl Page {
                 self.toggle_search(w, cx);
             } else if self.selected.take().is_some() {
                 cx.notify();
+            } else if self.agenda.open {
+                self.toggle_agenda(w, cx);
             } else if self.surface != Surface::Main && self.can_leave(Leave::Close, w, cx) {
                 self.close_tool(w);
             } else {
@@ -668,6 +679,12 @@ impl Page {
                 } else {
                     self.open_dialog(Dialog::Compose, w, cx);
                 }
+            }
+            "left" | "right" | "up" | "down"
+                if self.agenda.open && self.selected.is_none() && self.focus.is_focused(w) =>
+            {
+                self.agenda.move_day(key);
+                cx.notify();
             }
             "up" | "down" if self.surface == Surface::Main && self.focus.is_focused(w) => {
                 if let Some(i) = self.rows.next(self.selected, key == "down") {

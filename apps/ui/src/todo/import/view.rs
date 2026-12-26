@@ -293,12 +293,16 @@ impl Import {
                     .gap(px(6.))
                     .flex_wrap()
                     .child(
-                        check_button("conversion-today", "加入今天", self.plan)
-                            .flex_none()
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.plan ^= true;
-                                cx.notify();
-                            })),
+                        check_button(
+                            "conversion-today",
+                            &agenda::plan_caption(self.plan_day),
+                            self.plan,
+                        )
+                        .flex_none()
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.plan ^= true;
+                            cx.notify();
+                        })),
                     )
                     .child(
                         check_button("conversion-star", "标星", self.star)

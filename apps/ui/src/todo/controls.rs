@@ -213,13 +213,9 @@ pub(super) fn small(
         .child(glyph(mark, 15., rgb(colors().secondary)))
 }
 
-pub(super) fn check_button(
-    id: impl Into<gpui::ElementId>,
-    label: &'static str,
-    yes: bool,
-) -> Button {
+pub(super) fn check_button(id: impl Into<gpui::ElementId>, label: &str, yes: bool) -> Button {
     let c = colors();
-    tap(id, tr(label))
+    tap(id, tr(label).to_owned())
         .aria_toggled(if yes { Toggled::True } else { Toggled::False })
         .child(glyph(
             if yes { "\u{e73a}" } else { "\u{e739}" },

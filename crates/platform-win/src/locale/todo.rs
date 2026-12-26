@@ -5,6 +5,25 @@ use super::Language;
 #[rustfmt::skip]
 pub(super) fn lookup(key: &str) -> Option<(&'static str, &'static str)> {
     Some(match key {
+        "日历" => ("Calendar", "日曆"),
+        "列表" => ("List", "列表"),
+        "周历" => ("Week", "週曆"),
+        "月历" => ("Month", "月曆"),
+        "上周" => ("Previous week", "上週"),
+        "下周" => ("Next week", "下週"),
+        "按计划" => ("Planned", "按計畫"),
+        "按截止" => ("Due", "按截止"),
+        "计划日期" => ("Plan date", "計畫日期"),
+        "未排期" => ("Unplanned", "未排期"),
+        "计划日期用来安排工作，不改变截止时间。" => ("Planning a day keeps the deadline unchanged.", "計畫日期用來安排工作，不變更截止時間。"),
+        "此日暂无任务" => ("No tasks on this day", "此日暫無任務"),
+        "没有未排期任务" => ("All tasks are planned", "沒有未排期任務"),
+        "所有任务都有截止时间" => ("All tasks have deadlines", "所有任務都有截止時間"),
+        "调整日期" => ("Reschedule", "調整日期"),
+        "选中日期" => ("Selected day", "選取日期"),
+        "按日期查看" => ("By date", "按日期檢視"),
+        "拖动任务到日期上" => ("Drag a task onto a day", "拖曳任務至日期"),
+        "任务已更新，请重新拖动" => ("Task changed. Drag it again.", "任務已更新，請重新拖曳"),
         // Workspace, quick entry and desktop list
         "待办清单" => ("Tasks", "待辦清單"),
         "快记待办" => ("Quick add task", "快記待辦"),

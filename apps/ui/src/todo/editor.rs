@@ -25,6 +25,7 @@ pub(super) struct Form {
     pub extra: Input,
     pub star: bool,
     pub plan: bool,
+    pub plan_day: Option<i64>,
     pub list: u64,
     pub color: u8,
     pub repeat: Option<Repeat>,
@@ -49,6 +50,7 @@ impl Form {
             incoming: None,
             star: false,
             plan: false,
+            plan_day: None,
             list: 0,
             color: 0,
             repeat: None,
@@ -226,7 +228,8 @@ impl Page {
         self.error = None;
         let f = &mut self.form;
         f.star = false;
-        f.plan = self.view == View::Today;
+        f.plan_day = None;
+        f.plan = !self.agenda.open && self.view == View::Today;
         f.list = self.filter.list.unwrap_or_default();
         f.color = (self.board.lists.len() % 6) as u8;
         f.preview = Default::default();
@@ -237,6 +240,11 @@ impl Page {
         let mut values = std::array::from_fn::<_, 5, _>(|_| String::new());
         let mut focus = Some(0);
         match dialog {
+            Dialog::Compose if self.agenda.open => {
+                f.plan_day = self.agenda.default_plan();
+                f.plan = f.plan_day.is_some();
+                values[2] = self.agenda.default_due();
+            }
             Dialog::Compose => {}
             Dialog::List(id) => {
                 if let Some(list) = self.board.lists.iter().find(|l| l.id == id) {
@@ -279,9 +287,13 @@ impl Page {
             }
             Dialog::When(slot) => {
                 let existing = match slot {
-                    DateSlot::Start(id) | DateSlot::Due(id) | DateSlot::Reminder(id) => {
+                    DateSlot::Plan(id)
+                    | DateSlot::Start(id)
+                    | DateSlot::Due(id)
+                    | DateSlot::Reminder(id) => {
                         f.original = self.board.get(id).cloned();
                         f.original.as_ref().and_then(|t| match slot {
+                            DateSlot::Plan(_) => t.plan.map(|d| d * 1440),
                             DateSlot::Start(_) => t.start,
                             DateSlot::Due(_) => t.due,
                             _ => t.remind,
@@ -291,7 +303,9 @@ impl Page {
                 };
                 if let Some(t) = existing {
                     values[2] = format_day(day(t));
-                    if !(matches!(slot, DateSlot::Due(_)) && t.rem_euclid(1440) == 1439) {
+                    if !matches!(slot, DateSlot::Plan(_))
+                        && !(matches!(slot, DateSlot::Due(_)) && t.rem_euclid(1440) == 1439)
+                    {
                         values[3] = format_time(t)[11..].to_owned();
                     }
                 }
@@ -412,7 +426,7 @@ impl Page {
                     task.due = parse_time(f.date.read(cx).query(), true)?;
                 }
                 if !editing || f.plan != f.initial.plan {
-                    task.plan = f.plan.then(|| day(now()));
+                    task.plan = f.plan.then(|| f.plan_day.unwrap_or_else(|| day(now())));
                 }
                 task.star = f.star;
                 if editing {
@@ -441,11 +455,15 @@ impl Page {
                     matches!(slot, DateSlot::Due(_) | DateSlot::Batch),
                 )?;
                 let id = match slot {
-                    DateSlot::Start(id) | DateSlot::Due(id) | DateSlot::Reminder(id) => id,
+                    DateSlot::Plan(id)
+                    | DateSlot::Start(id)
+                    | DateSlot::Due(id)
+                    | DateSlot::Reminder(id) => id,
                     DateSlot::Batch => return Err("请先确认批量改期范围".into()),
                 };
                 let mut task = self.form_task(id)?;
                 match slot {
+                    DateSlot::Plan(_) => task.plan = value.map(day),
                     DateSlot::Start(_) => task.start = value,
                     DateSlot::Due(_) => task.due = value,
                     DateSlot::Reminder(_) => task.set_reminder(value),

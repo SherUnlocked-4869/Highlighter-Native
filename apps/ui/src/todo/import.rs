@@ -40,6 +40,7 @@ pub(crate) struct Import {
     reassigned: bool,
     star: bool,
     plan: bool,
+    plan_day: Option<i64>,
     standalone: bool,
     busy: bool,
     error: Option<String>,
@@ -132,6 +133,7 @@ impl Import {
             reassigned: target != list,
             star: false,
             plan: false,
+            plan_day: None,
             standalone: false,
             busy: false,
             error: None,
@@ -165,12 +167,14 @@ impl Import {
     pub(crate) fn with_defaults(
         mut self,
         plan: bool,
+        plan_day: Option<i64>,
         star: bool,
         due: &str,
         w: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
         self.plan = plan;
+        self.plan_day = plan_day;
         self.star = star;
         input::sync_text(&self.date, due, w, cx);
         self
@@ -230,7 +234,9 @@ impl Import {
             },
             list: self.list,
             due,
-            plan: self.plan.then(|| day(now())),
+            plan: self
+                .plan
+                .then(|| self.plan_day.unwrap_or_else(|| day(now()))),
             star: self.star,
             ..Task::default()
         };

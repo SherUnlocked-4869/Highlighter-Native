@@ -38,6 +38,7 @@ fn setting(id: &'static str, name: &'static str, mark: &'static str, value: Div)
 impl Page {
     fn time_setting(&self, slot: DateSlot, value: Option<i64>, cx: &Context<Self>) -> Button {
         let (key, label, g, empty) = match slot {
+            DateSlot::Plan(_) => ("todo-plan-day", "计划日期", "\u{e787}", "未排期"),
             DateSlot::Start(_) => ("todo-start", "可做时间", "\u{e823}", "随时"),
             DateSlot::Due(_) => ("todo-due", "截止时间", "\u{e787}", "无截止"),
             _ => ("todo-remind", "提醒", "\u{ea8f}", "未设置"),
@@ -53,7 +54,9 @@ impl Page {
         let title = value.map_or_else(
             || tr(empty).into(),
             |t| {
-                if matches!(slot, DateSlot::Due(_) | DateSlot::Batch) {
+                if matches!(slot, DateSlot::Plan(_)) {
+                    format_day(t)
+                } else if matches!(slot, DateSlot::Due(_) | DateSlot::Batch) {
                     time_label(t, self.at)
                 } else {
                     model::minute_label(t, self.at)
@@ -547,6 +550,7 @@ impl Page {
                             this.edit(id, |t| t.plan = (!plan).then(|| day(now())), w, cx)
                         })),
                     )
+                    .child(self.time_setting(DateSlot::Plan(id), t.plan, cx))
                     .child(self.time_setting(DateSlot::Start(id), t.start, cx))
                     .child(self.time_setting(DateSlot::Due(id), t.due, cx))
                     .child(self.time_setting(DateSlot::Reminder(id), t.remind, cx))

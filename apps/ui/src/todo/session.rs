@@ -281,20 +281,25 @@ impl Page {
         } else {
             self.filter.list.unwrap_or_default()
         };
+        let plan_day = if compose {
+            self.form.plan_day
+        } else {
+            self.agenda.default_plan()
+        };
         let plan = if compose {
             self.form.plan
         } else {
-            self.view == View::Today
+            plan_day.is_some() || (!self.agenda.open && self.view == View::Today)
         };
         let star = compose && self.form.star;
         let due = if compose {
             self.form.date.read(cx).query().to_owned()
         } else {
-            String::new()
+            self.agenda.default_due()
         };
         let editor = cx.new(|cx| {
             let editor = Import::new(transfer, self.board.lists.clone(), list, w, cx)
-                .with_defaults(plan, star, &due, w, cx);
+                .with_defaults(plan, plan_day, star, &due, w, cx);
             if self.surface != Surface::Main {
                 editor.standalone()
             } else {
@@ -434,6 +439,7 @@ impl Page {
                             && before.is_some()
                             && this.selected.is_none()
                             && !this.rows.ids.is_empty()
+                            && !this.agenda.open
                             && layout(w).split
                             && this.surface == Surface::Main
                         {

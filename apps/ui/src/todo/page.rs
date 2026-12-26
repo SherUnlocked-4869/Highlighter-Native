@@ -101,18 +101,37 @@ impl Page {
             .gap(px(8.))
             .py(px(if l.dense { 8. } else { 13. }))
             .child(bold(tr("待办清单")).text_size(px(if l.narrow { 20. } else { 22. })))
-            .when(l.width > 730., |d| d.child(muted(date)))
+            .when(l.width > 810., |d| d.child(muted(date)))
             .child(fill())
             .child(
-                button("todo-widget", "桌面小窗", "\u{e8a7}")
-                    .text_color(rgb(c.secondary))
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        if let Some(hwnd) = this.handle()
-                            && let Err(e) = runtime::widget(hwnd)
-                        {
-                            this.fail(e, cx);
-                        }
-                    })),
+                button(
+                    "todo-agenda",
+                    if self.agenda.open { "列表" } else { "日历" },
+                    if self.agenda.open {
+                        "\u{e8fd}"
+                    } else {
+                        "\u{e787}"
+                    },
+                )
+                .when(self.agenda.open, |d| {
+                    d.bg(rgb(c.selected)).text_color(rgb(c.selected_ink))
+                })
+                .on_click(cx.listener(|this, _, w, cx| this.toggle_agenda(w, cx))),
+            )
+            .child(
+                (if l.narrow {
+                    small("todo-widget", "桌面小窗", "\u{e8a7}")
+                } else {
+                    button("todo-widget", "桌面小窗", "\u{e8a7}")
+                })
+                .text_color(rgb(c.secondary))
+                .on_click(cx.listener(|this, _, _, cx| {
+                    if let Some(hwnd) = this.handle()
+                        && let Err(e) = runtime::widget(hwnd)
+                    {
+                        this.fail(e, cx);
+                    }
+                })),
             )
             .child(
                 button("todo-convert", "转为待办", "\u{e8d2}")
@@ -387,7 +406,7 @@ impl Page {
                     .h(px(27.))
                     .px(px(5.))
                     .text_color(rgb(c.secondary))
-                    .when(view == self.view, |d| {
+                    .when(!self.agenda.open && view == self.view, |d| {
                         d.bg(rgb(c.selected)).text_color(rgb(c.selected_ink))
                     })
                     .child(text(n.to_string()))
@@ -421,14 +440,19 @@ impl Page {
     fn main_page(&self, w: &Window, cx: &mut Context<Self>) -> Div {
         let l = layout(w);
         let selected = self.selected.and_then(|id| self.rows.task(&self.board, id));
-        let mut tasks = card().flex_1().h_full().px(px(9.));
-        if self.multi {
-            tasks = tasks.child(self.multi_bar(cx));
-        }
-        tasks = tasks.child(self.list_view(cx));
-        if !self.multi && !matches!(self.view, View::Trash | View::Done | View::Wait) {
-            tasks = tasks.child(self.inline(cx));
-        }
+        let tasks = if self.agenda.open {
+            self.agenda_view(l, w, cx)
+        } else {
+            let mut tasks = card().flex_1().h_full().px(px(9.));
+            if self.multi {
+                tasks = tasks.child(self.multi_bar(cx));
+            }
+            tasks = tasks.child(self.list_view(cx));
+            if !self.multi && !matches!(self.view, View::Trash | View::Done | View::Wait) {
+                tasks = tasks.child(self.inline(cx));
+            }
+            tasks
+        };
         let mut area = row()
             .flex_1()
             .relative()
@@ -438,7 +462,7 @@ impl Page {
             .child(tasks);
         if let Some(task) = selected {
             let detail = self.detail(task, cx).w(px(l.detail)).h_full().flex_none();
-            area = if l.split {
+            area = if l.split && !self.agenda.open {
                 area.child(detail)
             } else {
                 area.child(veil().on_mouse_down(
@@ -455,7 +479,11 @@ impl Page {
         column()
             .size_full()
             .child(self.header(l, cx))
-            .child(self.tabs(l, cx))
+            .child(if self.agenda.open {
+                self.agenda_bar(l, cx)
+            } else {
+                self.tabs(l, cx)
+            })
             .when(
                 self.search.is_some() || self.filter != Filter::default(),
                 |d| d.child(self.filters(cx)),
