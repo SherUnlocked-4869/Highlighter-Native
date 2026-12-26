@@ -25,6 +25,7 @@ pub(super) enum Stop {
     Copy,
     Paste,
     Preview,
+    Todo,
     Pin,
     Remove,
     Clear,
@@ -50,7 +51,7 @@ impl Navigation {
         use Stop::*;
         let handles = [
             Listen, Close, PinnedJump, Repair, Refresh, Search, Category, Pinned, Recent, History,
-            Recognize, Table, DesktopPin, KeepText, CopyText, More, Copy, Paste, Preview, Pin,
+            Recognize, Table, DesktopPin, KeepText, CopyText, More, Copy, Paste, Preview, Todo, Pin,
             Remove, Clear, Merge, MergeLine, MergeBlank, MergeSpace, MergeComma, MergeBack,
             MergeReset, MergeStart, ClearBack,
         ]
@@ -339,6 +340,7 @@ fn keyboard_a_clipboard_actions_categories_and_preview_pages() {
         Stop::KeepText,
         Stop::More,
         Stop::Preview,
+        Stop::Todo,
         Stop::Pin,
         Stop::Remove,
     ] {

@@ -381,6 +381,9 @@ impl Panel {
                             })),
                     )
                 })
+                .when(!self.preview && self.history.get(action.id)
+                    .is_some_and(|item| matches!(item.kind(),Category::Text|Category::Link)),
+                    |d|d.child(self.task_button(action,window_frame::breakpoint_width(w)<px(500.),cx)))
                 .child(div().flex_1())
                 .child(
                     self.nav

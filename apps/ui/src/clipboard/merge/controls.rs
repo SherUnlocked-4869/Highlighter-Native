@@ -189,6 +189,27 @@ impl Panel {
             .child(options)
     }
 
+    fn merged_task(&mut self, revision: u64, w: &Window, cx: &mut Context<Self>) {
+        if revision != self.intent || !w.is_window_active() || self.parked || self.publishing
+            || !self.search_ready(cx) || isolated_mode()
+        {
+            return;
+        }
+        let Some(m) = self.merge.as_ref() else { return; };
+        let Some(proof) = m.proof.as_ref().filter(|p| p.shown.get() && m.work.is_none()) else {
+            return;
+        };
+        // Only the reviewed, immutable text is offered. This branch never
+        // captures a clipboard destination and never confirms a copy.
+        let result = m.same_policy()
+            .and_then(|_| m.order.verify(&self.history, &m.policy))
+            .and_then(|_| task_transfer::draft(&proof.document.text))
+            .and_then(|draft| crate::todo::import::present(w, draft));
+        if let Err(reason) = result {
+            self.merge_error(reason, cx);
+        }
+    }
+
     pub(in crate::clipboard) fn merge_footer(&self, w: &Window, cx: &mut Context<Self>) -> Div {
         let Some(m) = &self.merge else { return div() };
         let p = self.nav.palette;
@@ -244,6 +265,13 @@ impl Panel {
                 )
             })
             .child(div().flex_1())
+            .when(review && ready, |v| v.child(
+                self.nav.button(Stop::Todo, ("merge-todo", revision), "转为待办", false)
+                    .px(padding)
+                    .on_click(cx.listener(move |this, e: &gpui::ClickEvent, w, cx| {
+                        if e.click_count() <= 1 { this.merged_task(revision, w, cx); }
+                    }))
+            ))
             .child(
                 self.nav
                     .button(
@@ -298,9 +326,9 @@ impl Panel {
         let sep = tr(m.order.sep.label());
         let bytes = doc.text.len();
         let summary = tr_format!(
-            "{sep} · 共 {bytes} 字节 · 只复制，不自动粘贴",
-            "{sep} · {bytes} bytes · Copy only, no paste",
-            "{sep} · 共 {bytes} 位元組 · 只複製，不自動貼上"
+            "{sep} · 共 {bytes} 字节 · 不自动粘贴",
+            "{sep} · {bytes} bytes · No automatic paste",
+            "{sep} · 共 {bytes} 位元組 · 不自動貼上"
         );
         let sources = m
             .order

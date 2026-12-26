@@ -27,6 +27,7 @@ mod preview;
 mod probe;
 mod search;
 mod sheet;
+mod task_transfer;
 mod updates;
 use super::*;
 use crate::palette::Palette;
@@ -207,6 +208,7 @@ struct Panel {
     publishing: bool,
     intent: u64,
     pending_copy: Option<CopyIntent>,
+    pending_task: Option<Task<()>>,
     confirming: bool,
     cleanup: cleanup::State,
     managing: bool,
@@ -521,6 +523,7 @@ impl Panel {
             intent: 0,
             publishing: false,
             pending_copy: None,
+            pending_task: None,
             confirming: false,
             cleanup: cleanup::State::default(),
             managing: false,
@@ -562,6 +565,7 @@ impl Panel {
         self.table_notice = None;
         self.intent += 1;
         self.pending_copy = None;
+        self.pending_task = None;
     }
     fn sync_preview(&mut self, cx: &mut Context<Self>) {
         self.table_ocr.take();

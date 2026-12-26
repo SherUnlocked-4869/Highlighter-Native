@@ -107,6 +107,22 @@ impl Sheet {
     fn range(&self) -> Range<usize> {
         self.anchor.min(self.caret)..self.anchor.max(self.caret)
     }
+
+    /// An excerpt is not the original record. Require a selection when the
+    /// sheet is truncated, and never expand that selection to the whole text.
+    pub(super) fn task_text(&self) -> Result<&str, &'static str> {
+        if self.load.is_some() || self.error.is_some() || self.drag.is_some() {
+            return Err("请在文字加载完成后重新选择");
+        }
+        let range = self.range();
+        if !range.is_empty() {
+            return self.text.get(range).ok_or("请重新选择要转入的文字");
+        }
+        if self.notice.is_some() {
+            return Err("内容过长，请选中要转入的文字");
+        }
+        Ok(&self.text)
+    }
 }
 
 impl Panel {
@@ -342,10 +358,15 @@ impl Panel {
                     .child(
                         div()
                             .min_w_0()
+                            .flex_1()
                             .text_size(px(9.5))
                             .text_ellipsis()
                             .child(item.detail_label()),
-                    ),
+                    )
+                    .when(matches!(item.kind(), Category::Text | Category::Link), |d| {
+                        let action = RowAction { id: item.id, revision: self.intent };
+                        d.child(self.task_button(action, false, cx))
+                    }),
             )
             .child(
                 div()
@@ -671,4 +692,16 @@ impl Panel {
         cx.stop_propagation();
         true
     }
+}
+
+#[test]
+fn task_uses_only_the_explicit_selection_in_a_partial_detail() {
+    let mut sheet = Sheet::default();
+    sheet.fill(Excerpt::new(&format!("内容📝\r\n{}", "无关".repeat(20_000)), "", false));
+    assert!(sheet.task_text().is_err());
+    sheet.anchor = "内容📝".len();
+    sheet.caret = "内容".len();
+    assert_eq!(sheet.task_text().unwrap(), "📝");
+    sheet.anchor = 1;
+    assert!(sheet.task_text().is_err());
 }
