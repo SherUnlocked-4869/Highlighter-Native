@@ -192,7 +192,7 @@ impl Page {
             (!audio.split, "音频", mix.mute, mix.volume_percent),
             (
                 audio.has_track(host_recording::AUDIO_TRACK_SYSTEM),
-                "系统音轨",
+                if audio.application { "应用音轨" } else { "系统音轨" },
                 mix.system_mute,
                 mix.system_volume_percent,
             ),

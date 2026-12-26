@@ -178,6 +178,7 @@ const FIELDS: &[(usize, usize, &str, &str)] = &[
     (11, 0, "帧率", "FPS frame rate"),
     (11, 0, "画质", "质量 清晰度 码率 质量等级 quality bitrate"),
     (11, 0, "系统声音", "系统音频 电脑声音 桌面音频 loopback desktop audio"),
+    (11, 0, "仅录目标应用声音", "播放声音 应用音量 进程录音 窗口声音 application audio process loopback"),
     (11, 0, "系统音量", "增益 混音 system volume gain mix"),
     (11, 0, "麦克风", "麦克风开关 话筒 microphone mic"),
     (11, 0, "麦克风设备", "话筒 输入设备 microphone input device"),
@@ -209,6 +210,7 @@ const FIELDS: &[(usize, usize, &str, &str)] = &[
         "裁剪 剪切 导出视频 MP4 WebM FFmpeg edit export",
     ),
     (11, 0, "系统音轨", "独立音轨 分轨 混音 audio track"),
+    (11, 0, "应用音轨", "独立音轨 分轨 应用声音 application audio track"),
     (11, 0, "麦克风音轨", "独立音轨 分轨 混音 audio track"),
     (11, 0, "标注文字", "注释 文字标注 annotation"),
     (11, 0, "添加标注", "注释 文字标注 annotation"),
@@ -819,6 +821,9 @@ mod tests {
             ("按应用暂停自动划词", Route(1, 0), "启用自动划词"),
             ("划词排除", Route(1, 0), "仅手动划词的应用"),
             ("录屏标记", Route(11, 0), "整理图文步骤"),
+            ("进程录音", Route(11, 0), "仅录目标应用声音"),
+            ("process loopback", Route(11, 0), "仅录目标应用声音"),
+            ("应用音轨", Route(11, 0), "应用音轨"),
         ] {
             assert!(
                 hits(query)

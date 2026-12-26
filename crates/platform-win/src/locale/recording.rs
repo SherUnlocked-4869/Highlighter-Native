@@ -1,6 +1,34 @@
 //! Video recording workbench and first-slice status captions (zh-CN / en / zh-TW).
 pub(super) fn lookup(key: &str) -> Option<(&'static str, &'static str)> {
     Some(match key {
+        "应用声音中断，未改录系统声音" => ("App audio interrupted. System mix off.", "應用程式聲音中斷，未改錄系統聲音"),
+        "请先选择窗口录制，并开启播放声音。" => ("Choose Window recording and turn on playback audio first.", "請先選擇視窗錄製，並開啟播放聲音。"),
+        "请先开启播放声音。" => ("Turn on playback audio first.", "請先開啟播放聲音。"),
+        "应用声音" => ("App audio", "應用程式聲音"),
+        "播放声音" => ("Playback audio", "播放聲音"),
+        "应用音量" => ("App volume", "應用程式音量"),
+        "应用音轨" => ("App track", "應用程式音軌"),
+        "麦克风已关闭" => ("Microphone off", "麥克風已關閉"),
+        "恢复应用声" => ("Unmute app", "恢復應用聲"),
+        "应用声静音" => ("Mute app", "應用聲靜音"),
+        "应用声已静音" => ("App muted", "應用聲已靜音"),
+        "仅录目标应用声音" => ("Record target app audio only", "僅錄目標應用程式聲音"),
+        "应用声音增益，100% 为原始音量" => ("App gain. 100% keeps the original volume.", "應用程式聲音增益，100% 為原始音量"),
+        "应用声达到 WAV 时长上限" => ("App audio reached WAV limit", "應用聲達到 WAV 時長上限"),
+        "应用声音不可用，未改录系统声音" => ("App audio unavailable. System mix off.", "應用程式聲音無法使用，未改錄系統聲音"),
+        "应用声音与麦克风均不可用" => ("App audio and mic unavailable", "應用程式聲音與麥克風皆無法使用"),
+        "应用声音片段已另存至录制目录下的 PartialAudio，未混入视频。" => ("A partial app track was saved in PartialAudio under the recording folder. It is not in the video.", "應用程式聲音片段已另存於錄製目錄下的 PartialAudio，未混入影片。"),
+        "实际保留音轨：应用声音" => ("Saved audio tracks · App", "實際保留音軌：應用程式聲音"),
+        "实际保留音轨：应用声音 + 麦克风" => ("Saved audio tracks · App + microphone", "實際保留音軌：應用程式聲音 + 麥克風"),
+        "目标应用已变更或无法验证，请重新选择窗口。未改录系统声音。" => ("The app changed or could not be verified. Select its window again. System audio remains off.", "目標應用程式已變更或無法驗證，請重新選擇視窗。未改錄系統聲音。"),
+        "包含目标窗口所属进程及其子进程，可能录入同一应用的其他窗口或标签页。麦克风单独设置。" => ("Includes the target process and its children, possibly other windows or tabs. Set the mic separately.", "包含目標視窗所屬程序及其子程序，可能錄入同一應用程式的其他視窗或分頁。麥克風另行設定。"),
+        "仅录目标应用的播放声音，不采集默认播放设备的混音。" => ("Capture playback from the chosen app only. The default system mix is excluded.", "僅錄目標應用程式的播放聲音，不擷取預設播放裝置的混音。"),
+        "无法核验目标应用，请刷新窗口列表后重选。未改录系统声音。" => ("Could not verify the app. Refresh and select the window again. System audio remains off.", "無法驗證目標應用程式，請重新整理視窗清單後重選。未改錄系統聲音。"),
+        "将录入该进程及其子进程的播放声音，可能包括同一应用的其他窗口或标签页。失败时不会切换到全系统声音。" => ("Captures this process and its children. Audio from other windows or tabs of the same app may be included. If capture fails, system audio stays off.", "將錄入該程序及其子程序的播放聲音，可能包括同一應用程式的其他視窗或分頁。失敗時不會切換至全系統聲音。"),
+        "确认录制此应用及其子进程的声音？" => ("Record this app and its child processes?", "確認錄製此應用程式及其子程序的聲音？"),
+        "确认录制" => ("Confirm recording", "確認錄製"),
+        "目标应用或录音设置已变更，请重新确认录制。" => ("The app or audio settings changed. Confirm the recording again.", "目標應用程式或錄音設定已變更，請重新確認錄製。"),
+        "应用声音包括所选进程及子进程的播放声音。不可用时不会改录系统声音。" => ("App audio includes the selected process and its children. System audio stays off if capture fails.", "應用程式聲音包括所選程序及子程序的播放聲音。無法使用時不會改錄系統聲音。"),
         "麦克风达到 WAV 时长上限" => ("Mic reached WAV limit", "麥克風達到 WAV 時長上限"),
         "系统声达到 WAV 时长上限" => ("System audio reached WAV limit", "系統聲達到 WAV 時長上限"),
         "音轨达到 WAV 时长上限" => ("Audio reached the WAV limit", "音軌達到 WAV 時長上限"),
@@ -502,4 +530,39 @@ pub(super) fn lookup(key: &str) -> Option<(&'static str, &'static str)> {
         "录制过程中可在控制条暂停/继续、停止，或点击「丢弃录制」两次确认后丢弃本次素材（不保存文件）。倒计时会在控制条显示剩余秒数。" => ("During recording, use the control bar to pause/resume or stop, or click “Discard recording” twice to discard this take without saving a file. The countdown shows the remaining seconds on the control bar.", "錄製過程中可在控制列暫停/繼續、停止，或點擊「丟棄錄製」兩次確認後丟棄本次素材（不儲存檔案）。倒數會在控制列顯示剩餘秒數。"),
         _ => return None,
     })
+}
+
+#[test]
+fn application_consent_and_interrupted_audio_messages_are_translated_and_searchable() {
+    for key in [
+        "窗口录制",
+        "开始窗口录制",
+        "播放声音",
+        "仅录目标应用声音",
+        "请先选择窗口录制，并开启播放声音。",
+        "请先开启播放声音。",
+        "应用声音",
+        "应用音量",
+        "应用音轨",
+        "麦克风已关闭",
+        "默认输入设备",
+        "已选设备不可用",
+        "确认录制此应用及其子进程的声音？",
+        "确认录制",
+        "将录入该进程及其子进程的播放声音，可能包括同一应用的其他窗口或标签页。失败时不会切换到全系统声音。",
+        "应用声音不可用，未改录系统声音",
+        "应用声音中断，未改录系统声音",
+        "应用声音与麦克风均不可用",
+        "目标应用已变更或无法验证，请重新选择窗口。未改录系统声音。",
+        "应用声音片段已另存至录制目录下的 PartialAudio，未混入视频。",
+        "部分音轨暂未另存，请重试中断录制恢复。",
+        "录制盘余量",
+        "分轨盘余量",
+        "WAV 时长余量",
+        "应用声达到 WAV 时长上限",
+    ] {
+        let (english, traditional) = super::search_names(key).unwrap_or_else(|| panic!("{key}"));
+        assert!(!english.trim().is_empty() && english != key, "{key}");
+        assert!(!traditional.trim().is_empty() && traditional != key, "{key}");
+    }
 }

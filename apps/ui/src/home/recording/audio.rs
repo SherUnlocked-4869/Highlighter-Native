@@ -50,6 +50,7 @@ pub(super) enum AudioAction {
 }
 
 pub(super) struct EditorAudio {
+    pub application: bool,
     pub mix: ExportAudio,
     pub warning: Option<String>,
     pub route: AudioRoute,
@@ -63,6 +64,7 @@ impl EditorAudio {
         let volume =
             |value: Option<u32>| value.filter(|v| VOLUME_LEVELS.contains(v)).unwrap_or(100);
         let mut audio = Self {
+            application: project.tracks.iter().any(|track| track == "application"),
             warning: project_warning(project, false),
             mix: ExportAudio {
                 mute: plan.is_some_and(|p| p.mute),
@@ -87,6 +89,7 @@ impl EditorAudio {
     }
 
     pub fn reload(&mut self, project: &Project, split: bool) {
+        self.application = project.tracks.iter().any(|track| track == "application");
         self.split = split;
         self.warning = project_warning(project, false);
         self.mix.expected_tracks = project.expected_tracks();
@@ -323,6 +326,20 @@ mod tests {
             None,
             false,
         )
+    }
+
+    #[test]
+    fn application_mixer_keeps_a_distinct_label_in_the_playback_slot() {
+        let mut project = Project {
+            tracks: vec!["application".into(), "microphone".into()],
+            ..Default::default()
+        };
+        apply_probe(&mut project, vec!["audio".into()]);
+        let mut audio = EditorAudio::new(&project, None, true);
+        assert!(audio.application && audio.has_track(1) && audio.has_track(2));
+        project.tracks = host_recording::tracks_from_mask(3);
+        audio.reload(&project, true);
+        assert!(!audio.application && audio.has_track(1) && audio.has_track(2));
     }
 
     #[test]

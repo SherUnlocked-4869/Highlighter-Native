@@ -250,6 +250,24 @@ impl Page {
     }
 
     pub(super) fn send_recording_command(&mut self, cmd: usize, cx: &mut Context<Self>) {
+        self.send_with_scope(cmd, None, cx);
+    }
+
+    pub(super) fn send_application_request(
+        &mut self,
+        request: host_recording::WindowAudioRequest,
+        cx: &mut Context<Self>,
+    ) {
+        let command = RECORD_START_WINDOW | (request.payload() << 8);
+        self.send_with_scope(command, Some(request), cx);
+    }
+
+    fn send_with_scope(
+        &mut self,
+        cmd: usize,
+        request: Option<host_recording::WindowAudioRequest>,
+        cx: &mut Context<Self>,
+    ) {
         if !self.visible || (!self.status_known && !matches!(cmd, RECORD_STOP | RECORD_SHOW_BAR)) {
             return;
         }
@@ -264,7 +282,11 @@ impl Page {
         let owner = self.owner;
         cx.spawn(async move |this, cx| {
             let accepted = cx
-                .background_spawn(async move { Home::request_from(owner as HWND, cmd) != 0 })
+                .background_spawn(async move {
+                    let reply = Home::request_from(owner as HWND, cmd);
+                    drop(request);
+                    reply != 0
+                })
                 .await;
             let _ = this.update(cx, |this, cx| {
                 this.status_sync.command_finished(visit, cmd, accepted);

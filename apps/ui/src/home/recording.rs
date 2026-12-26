@@ -1,5 +1,6 @@
 //! 录屏工作台、录制历史和剪辑预览。
 mod audio;
+mod application;
 mod editor;
 mod library;
 mod markers;
@@ -153,6 +154,7 @@ fn project_tracks_text(tracks: &[String]) -> String {
         .iter()
         .map(|track| match track.as_str() {
             "system" => tr("系统声音"),
+            "application" => tr("应用声音"),
             "microphone" => tr("麦克风"),
             "audio" => tr("音频"),
             other => other,
@@ -182,6 +184,7 @@ pub(super) struct Page {
     last_output: Option<String>,
     open_after_refresh: Option<String>,
     window_task: Option<gpui::Task<()>>,
+    application_prompt: Option<gpui::Task<()>>,
     window_error: Option<&'static str>,
     history_all: bool,
     history_filter: &'static str,
@@ -272,6 +275,7 @@ impl Page {
             last_output: None,
             open_after_refresh: None,
             window_task: None,
+            application_prompt: None,
             window_error: None,
             history_all: false,
             history_filter: "",
@@ -481,6 +485,7 @@ impl Page {
         self.open_after_refresh = None;
         self.status_sync.hide();
         self.window_task = None;
+        self.application_prompt = None;
         self.hit = None;
         self.project_thumb_tasks.clear();
         self.jobs.invalidate();
@@ -511,6 +516,7 @@ impl Page {
                 | "删除标注"
                 | "分析空闲片段"
                 | "系统音轨"
+                | "应用音轨"
                 | "麦克风音轨"
         );
         if self.player.as_ref().is_some_and(|p| p.pick_zoom.is_some()) {
@@ -545,11 +551,18 @@ impl Page {
                 hint = Some("此项目还没有文字标注。");
                 "标注文字"
             }
-            "系统音轨" | "麦克风音轨" if self.player.as_ref().is_some_and(|p| {
-                !p.audio.has_track(if name == "系统音轨" { 1 } else { 2 })
+            "系统音轨" | "应用音轨" | "麦克风音轨" if self.player.as_ref().is_some_and(|p| {
+                !p.audio.has_track(if name == "麦克风音轨" { 2 } else { 1 })
+                    || (name == "应用音轨" && !p.audio.application)
             }) => {
                 hint = Some("此项目没有所选的独立音轨。");
                 "音轨"
+            }
+            "系统音轨" if self.player.as_ref().is_some_and(|p| p.audio.application) => "应用音轨",
+            "仅录目标应用声音" => {
+                let (target, message) = application::search_target(&self.mode, self.settings.audio_system);
+                hint = message;
+                target
             }
             "开始录制" | "停止录制" | "开始区域录制" | "实际保留音轨" => "当前状态",
             "录制保存目录" | "最近保存" => "保存位置",
@@ -592,6 +605,14 @@ impl Page {
     }
 
     fn save_settings(&mut self, next: RecordingSettings, cx: &mut Context<Self>) {
+        if (next.audio_window_only != self.settings.audio_window_only
+            || next.audio_system != self.settings.audio_system
+            || next.audio_microphone != self.settings.audio_microphone
+            || next.audio_microphone_device_id != self.settings.audio_microphone_device_id)
+            && !self.require_idle(cx)
+        {
+            return;
+        }
         match self.settings.save_changes(next) {
             Some(saved) => {
                 if saved.audio_microphone_device_id != self.settings.audio_microphone_device_id
@@ -799,8 +820,8 @@ impl Page {
         self.save_settings(next, cx);
     }
 
-    fn start_recording(&mut self, cx: &mut Context<Self>) {
-        if self.status_sync.command_pending() || !self.status_known || self.recovering {
+    fn start_recording(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        if self.application_prompt.is_some() || self.status_sync.command_pending() || !self.status_known || self.recovering {
             return;
         }
         if self.status.active() {
@@ -827,6 +848,10 @@ impl Page {
                 self.selected_window = 0;
                 self.message = Some("请先选择要录制的窗口".to_owned());
                 cx.notify();
+                return;
+            }
+            if self.application_audio() {
+                self.confirm_application(w, cx);
                 return;
             }
             RECORD_START_WINDOW | ((self.selected_window as usize) << 8)
@@ -1291,11 +1316,11 @@ impl Render for Page {
         let audio_line = self
             .status
             .audio_known
-            .then(|| tr(host_recording::audio_tracks_key(self.status.audio_tracks)).to_owned());
+            .then(|| tr(self.status.tracks_key()).to_owned());
         let tracks_repaired = self.status.audio_warning == host_recording::AUDIO_WARNING_TRACK_SAVE
             && latest().is_some_and(|p| p.pending_track_bytes == 0);
         let audio_warning = (self.status.audio_known && self.status.audio_warning != 0 && !tracks_repaired)
-            .then(|| tr(host_recording::audio_warning_key(self.status.audio_warning)).to_owned());
+            .then(|| tr(self.status.warning_key()).to_owned());
         let target_ready = match self.mode.as_str() {
             "region" => true,
             "window" => {
@@ -1327,7 +1352,7 @@ impl Render for Page {
             control("record-stopping", "正在停止录制...", false)
                 .w(px(118.))
                 .opacity(0.6)
-        } else if !target_ready || !self.status_known || self.recovering || self.status_sync.command_pending() {
+        } else if !target_ready || !self.status_known || self.recovering || self.application_prompt.is_some() || self.status_sync.command_pending() {
             control("record-start", start_label, false)
                 .w(px(112.))
                 .opacity(0.55)
@@ -1336,7 +1361,7 @@ impl Render for Page {
             control("record-start", start_label, true)
                 .tab_index(0)
                 .w(px(112.))
-                .on_click(cx.listener(|this, _, _, cx| this.start_recording(cx)))
+                .on_click(cx.listener(|this, _, w, cx| this.start_recording(w, cx)))
         };
         let pause_action = match self.status.phase {
             host_recording::PHASE_RECORDING => Some(
@@ -1543,23 +1568,33 @@ impl Render for Page {
                         .on_click(cx.listener(|this, _, _, cx| this.toggle_cursor_highlight(cx))),
                     ),
             );
+        let application = self.application_audio();
+        let playback = if self.mode == "window" { "播放声音" } else { "系统声音" };
+        let gain = if application { "应用音量" } else { "系统音量" };
         let audio_group = self.spot("声音", toolbar::group())
             .child(
                 self.spot("系统声音", toolbar::entry(false))
                     .child(icon("\u{e8d6}"))
-                    .child(general::label("系统声音", "通过 WASAPI 回环录制默认播放设备；可单独使用或与麦克风混合，失败时保留可用音轨"))
+                    .child(general::label(playback, if application {
+                        "仅录目标应用的播放声音，不采集默认播放设备的混音。"
+                    } else {
+                        "通过 WASAPI 回环录制默认播放设备；可单独使用或与麦克风混合，失败时保留可用音轨"
+                    }))
                     .child(
-                        switch("record-system-audio", "系统声音", self.settings.audio_system)
+                        switch("record-system-audio", playback, self.settings.audio_system)
                             .tab_index(0)
                             .on_click(cx.listener(|this, _, _, cx| this.toggle_audio_system(cx))),
                     ),
             )
+            .when(self.mode == "window" && self.settings.audio_system, |group| {
+                group.child(self.application_option(cx))
+            })
             .child(
                 self.spot("系统音量", toolbar::entry(false))
                     .child(icon("\u{e8d6}"))
-                    .child(general::label("系统音量", "系统声音增益；100% 为原始音量"))
+                    .child(general::label(gain, if application { "应用声音增益，100% 为原始音量" } else { "系统声音增益；100% 为原始音量" }))
                     .child(self.recording_number(
-                        "record-system-gain", "系统音量", &GAIN_LEVELS, gain_key,
+                        "record-system-gain", gain, &GAIN_LEVELS, gain_key,
                         |s| &mut s.audio_system_gain, self.settings.audio_system_gain, cx,
                     )),
             )
@@ -1643,7 +1678,9 @@ impl Render for Page {
         page.when(
             !self.status.active() && self.settings.audio_system,
             |page| {
-                page.child(note(if self.mode == "window" {
+                page.child(note(if application {
+                    "应用声音包括所选进程及子进程的播放声音。不可用时不会改录系统声音。"
+                } else if self.mode == "window" {
                     "系统声音还会录入其他应用的声音。"
                 } else {
                     "系统声音录制 Windows 混音，可能包含选区外的声音。"

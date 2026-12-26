@@ -81,7 +81,7 @@ impl Page {
         };
         let mut sources = vec![target];
         if self.settings.audio_system {
-            sources.push(tr("系统声音").to_owned());
+            sources.push(tr(if self.application_audio() { "应用声音" } else { "系统声音" }).to_owned());
         }
         if self.settings.audio_microphone {
             let id = &self.settings.audio_microphone_device_id;
