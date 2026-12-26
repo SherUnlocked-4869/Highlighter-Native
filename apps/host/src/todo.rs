@@ -18,7 +18,7 @@ mod store;
 mod tests;
 mod validate;
 pub use clock::{day, format_day, format_time, now, parse_time, time_label};
-pub use store::{BackupScope, CONFLICT, load, path, save, update, watch_root};
+pub use store::{BackupScope, CONFLICT, load, path, save, save_from, update, watch_root};
 pub(crate) use store::{FILE, FOLDER, MAX_BYTES, WRITER, backup_scope, verify_sealed};
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -149,9 +149,44 @@ impl Task {
     pub fn active(&self) -> bool {
         self.done.is_none() && self.trash.is_none()
     }
+
+    /// The notification scheduler changes only the delivery receipt. Keep
+    /// derived equality for every other field, including future additions.
+    pub fn same_content(&self, other: &Self) -> bool {
+        if self.notified == other.notified {
+            return self == other;
+        }
+        let mut comparable = self.clone();
+        comparable.notified = other.notified;
+        comparable == *other
+    }
 }
 
 impl Board {
+    /// Compare the full editable snapshot, including task order, ID allocation,
+    /// settings and saved workflows. Only revisions and delivery receipts vary.
+    pub fn same_content(&self, other: &Board) -> bool {
+        let Self {
+            revision: _,
+            tasks,
+            lists,
+            filters,
+            templates,
+            hide_title,
+            high_water,
+        } = self;
+        high_water == &other.high_water
+            && hide_title == &other.hide_title
+            && lists == &other.lists
+            && filters == &other.filters
+            && templates == &other.templates
+            && tasks.len() == other.tasks.len()
+            && tasks
+                .iter()
+                .zip(&other.tasks)
+                .all(|(a, b)| a.same_content(b))
+    }
+
     pub fn get(&self, id: u64) -> Option<&Task> {
         self.tasks.iter().find(|t| t.id == id)
     }
@@ -162,6 +197,12 @@ impl Board {
 
     /// Restore the last user edit without rolling back the revision used for conflict detection.
     pub fn undo_from(&mut self, snapshot: &Board) {
+        self.apply_snapshot(snapshot);
+    }
+
+    /// Receipts belong to a single task and reminder minute, never the due
+    /// date. Remember them on finished and trashed items for reopen/restore.
+    fn apply_snapshot(&mut self, snapshot: &Board) {
         let floor = self.high_water.max(snapshot.high_water);
         let revision = self.revision;
         let claims: std::collections::HashMap<_, _> = self
@@ -173,13 +214,11 @@ impl Board {
                     .map(|m| (t.id, m))
             })
             .collect();
-        *self = snapshot.clone();
+        self.clone_from(snapshot);
         for task in &mut self.tasks {
-            if let Some(&m) = claims.get(&task.id)
-                && task.remind == Some(m)
-            {
-                task.notified = Some(m);
-            }
+            task.notified = task
+                .remind
+                .filter(|&m| task.notified == Some(m) || claims.get(&task.id) == Some(&m));
         }
         self.high_water = floor;
         self.revision = revision;

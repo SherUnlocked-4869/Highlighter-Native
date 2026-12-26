@@ -226,10 +226,17 @@ fn publish(path: &Path, contents: &[u8], replace: bool) -> io::Result<()> {
     result
 }
 
+#[derive(Debug)]
+struct Commit<T> {
+    value: T,
+    before: Board,
+    after: Board,
+}
+
 fn write_at<T>(
     root: &Path,
     f: impl FnOnce(&mut Board) -> Result<T, String>,
-) -> Result<(T, u64, bool), String> {
+) -> Result<Commit<T>, String> {
     let _dirs = folders(root, true)?;
     let dir = root.join(FOLDER);
     let _writer = File::options()
@@ -242,53 +249,71 @@ fn write_at<T>(
         .map_err(|_| "待办正在保存，请稍后重试。")?;
     Identity::read(&_writer, false).map_err(|_| DIRECTORY)?;
     let path = dir.join(FILE);
-    let old = read_file(&path)?;
-    let mut board = old.clone();
-    let result = f(&mut board)?;
-    if board == old {
-        return Ok((result, old.revision, false));
+    let before = read_file(&path)?;
+    let mut after = before.clone();
+    let value = f(&mut after)?;
+    if after != before {
+        after.revision = before.revision.checked_add(1).ok_or(WRITE)?;
+        after.high_water = after.high_water.max(before.high_water);
+        after.validate()?;
+        let encoded = seal(&after)?;
+        publish(&path, encoded.data(), before.revision != 0).map_err(|_| WRITE)?;
     }
-    board.revision = old.revision.checked_add(1).ok_or(WRITE)?;
-    board.high_water = board.high_water.max(old.high_water);
-    board.validate()?;
-    let encoded = seal(&board)?;
-    publish(&path, encoded.data(), old.revision != 0).map_err(|_| WRITE)?;
-    Ok((result, board.revision, true))
+    Ok(Commit {
+        value,
+        before,
+        after,
+    })
 }
 
-fn transaction<T>(f: impl FnOnce(&mut Board) -> Result<T, String>) -> Result<(T, u64), String> {
+fn transaction<T>(f: impl FnOnce(&mut Board) -> Result<T, String>) -> Result<Commit<T>, String> {
     let operation = settings::data::try_operation()?;
-    let (value, revision, changed) = write_at(&root()?, f)?;
+    let commit = write_at(&root()?, f)?;
     drop(operation);
-    if changed {
+    if commit.before.revision != commit.after.revision {
         runtime::changed();
     }
-    Ok((value, revision))
+    Ok(commit)
 }
 
 /// Use for a reminder claim or any mutation that should operate on the latest data.
 pub fn update<T>(f: impl FnOnce(&mut Board) -> Result<T, String>) -> Result<T, String> {
-    transaction(f).map(|(value, _)| value)
+    transaction(f).map(|commit| commit.value)
 }
 
-fn apply(current: &mut Board, incoming: &Board) -> Result<(), String> {
-    if current.revision != incoming.revision {
+fn apply(current: &mut Board, base: Option<&Board>, incoming: &Board) -> Result<(), String> {
+    let compatible = match base {
+        Some(base) => base.revision == incoming.revision && current.same_content(base),
+        None => current.revision == incoming.revision,
+    };
+    if !compatible {
         return Err(CONFLICT.into());
     }
-    current.clone_from(incoming);
+    current.apply_snapshot(incoming);
     Ok(())
 }
 
+/// Without a base snapshot a different revision is always a conflict.
 pub fn save(board: &mut Board) -> Result<(), String> {
-    let (_, revision) = transaction(|current| apply(current, board))?;
-    board.revision = revision;
+    *board = transaction(|current| apply(current, None, board))?.after;
     Ok(())
+}
+
+/// Save a user edit based on an earlier snapshot. A delivery between display
+/// and save is folded in under the writer lock, but concurrent edits conflict.
+/// Return the exact pre-edit board for undo, including receipts for reminders
+/// the user just rescheduled or removed. Errors leave the draft unchanged.
+pub fn save_from(base: &Board, changed: &mut Board) -> Result<Board, String> {
+    let commit = transaction(|current| apply(current, Some(base), changed))?;
+    *changed = commit.after;
+    Ok(commit.before)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::todo::Task;
+    mod receipts;
 
     struct Sample(PathBuf);
     impl Sample {
@@ -306,7 +331,7 @@ mod tests {
             Self(dir)
         }
         fn seed(&self) -> Board {
-            let (_, rev, changed) = write_at(&self.0, |b| {
+            let commit = write_at(&self.0, |b| {
                 b.tasks.push(Task {
                     id: 1,
                     title: "SYNTHETIC LOCAL TASK ONLY".into(),
@@ -315,8 +340,8 @@ mod tests {
                 Ok(())
             })
             .unwrap();
-            assert!(changed);
-            assert_eq!(rev, 1);
+            assert_eq!(commit.before.revision, 0);
+            assert_eq!(commit.after.revision, 1);
             load_at(&self.0).unwrap()
         }
     }
@@ -337,20 +362,17 @@ mod tests {
         assert_eq!(backup_scope(&file).unwrap().unwrap().tasks, 1);
         let bytes = fs::read(&file).unwrap();
         assert!(!bytes.windows(9).any(|s| s == b"SYNTHETIC"));
+        let noop = write_at(&sample.0, |b| apply(b, None, &old)).unwrap();
+        assert_eq!(noop.before, noop.after);
+        assert_eq!(noop.after.revision, 1);
+        let edit = write_at(&sample.0, |b| {
+            b.tasks[0].star = true;
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(edit.after.revision, 2);
         assert_eq!(
-            write_at(&sample.0, |b| apply(b, &old)).unwrap(),
-            ((), 1, false)
-        );
-        assert_eq!(
-            write_at(&sample.0, |b| {
-                b.tasks[0].star = true;
-                Ok(())
-            })
-            .unwrap(),
-            ((), 2, true)
-        );
-        assert_eq!(
-            write_at(&sample.0, |b| apply(b, &old)).unwrap_err(),
+            write_at(&sample.0, |b| apply(b, None, &old)).unwrap_err(),
             CONFLICT
         );
         assert!(load_at(&sample.0).unwrap().tasks[0].star);
