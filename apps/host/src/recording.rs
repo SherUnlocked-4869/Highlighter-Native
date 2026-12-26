@@ -20,6 +20,7 @@ use encoder::{
 };
 mod publication;
 mod partials;
+mod ending;
 mod inputs;
 mod space;
 mod recovery;
@@ -1447,28 +1448,21 @@ fn run_recording(
         .unwrap_or_default();
     let disk_failure = ffmpeg_disk_failure(&String::from_utf8_lossy(&encoder_error));
     let _ = capture.join();
-    let (ready_tracks, failed_capture) = audio_inputs.join();
     let track = rec.markers.lock().unwrap_or_else(|e| e.into_inner()).take();
     let markers_ms = track.map(|t| t.finish(elapsed)).unwrap_or_default();
-    if rec.discard.load(Ordering::Acquire) {
-        discard_session(&session_dir);
-        return Ok(RecordOutcome::Cancelled);
-    }
-    if frames_written != 0 && failed_capture != 0 {
-        let report = partials::rescue(&session_dir);
-        if let Ok(mut status) = rec.status.lock() {
-            status.capture_failed = failed_capture;
-            status.partial_audio = report.saved;
-            status.partial_pending = report.pending;
-        }
-    }
-    if let Some(code) = failure {
-        let code = if code == ERROR_ENCODER && disk_failure { ERROR_DISK } else { code };
-        if frames_written > 0 {
-            if let Some(session) = preserve_session(&session_dir) {
-                let mask = ready_tracks
-                    .iter()
-                    .fold(0u8, |mask, track| mask | track.source.bit());
+    let end = ending::End {
+        discard: rec.discard.load(Ordering::Acquire),
+        user_stop,
+        frames: frames_written,
+        encoded,
+        disk_failure,
+        failure,
+        interrupt,
+    };
+    let (ready_tracks, failed_capture) = match end.settle(&session_dir, audio_inputs, &rec.status) {
+        ending::Outcome::Cancelled => return Ok(RecordOutcome::Cancelled),
+        ending::Outcome::Failed { code, project } => {
+            if let Some((session, mask)) = project {
                 record_interrupted_project(
                     &session,
                     elapsed,
@@ -1479,45 +1473,10 @@ fn run_recording(
                     markers_ms,
                 );
             }
-        } else {
-            discard_session(&session_dir);
-        }
-        return Err(code);
-    }
-    if frames_written == 0 {
-        discard_session(&session_dir);
-        if let Some(code) = interrupt {
             return Err(code);
         }
-        if disk_failure {
-            return Err(ERROR_DISK);
-        }
-        if !encoded && !user_stop {
-            return Err(ERROR_ENCODER);
-        }
-        return Ok(RecordOutcome::Cancelled);
-    }
-    if !encoded {
-        if let Some(session) = preserve_session(&session_dir) {
-            let mask = ready_tracks
-                .iter()
-                .fold(0u8, |mask, track| mask | track.source.bit());
-            record_interrupted_project(
-                &session,
-                elapsed,
-                projects::playback_tracks(mask, application_audio),
-                target.mode(),
-                width_u32,
-                height_u32,
-                markers_ms,
-            );
-        }
-        return Err(if disk_failure { ERROR_DISK } else { ERROR_ENCODER });
-    }
-    if !video_path.is_file() || fs::metadata(&video_path).map_or(true, |m| m.len() == 0) {
-        discard_session(&session_dir);
-        return Err(if disk_failure { ERROR_DISK } else { ERROR_ENCODER });
-    }
+        ending::Outcome::Publish { tracks, failed } => (tracks, failed),
+    };
     let muxed = session_dir.join("completed.mp4");
     let mut audio_report = AudioOutcome::reported(0, 0);
     let mut finalized_with_audio = false;

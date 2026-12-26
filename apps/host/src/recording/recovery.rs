@@ -87,6 +87,7 @@ pub(super) fn pending_sessions_in(root: &Path) -> Vec<PathBuf> {
 
 fn video_pending(session: &Path) -> bool {
     !session.join(RECOVERED_MARKER).is_file()
+        && !session.join(ending::AUDIO_ONLY).is_file()
         && (session.join(publication::RECEIPT).is_file() || session_video(session).is_some())
 }
 /// Number of interrupted recording sessions that still await recovery. The

@@ -1,12 +1,13 @@
-//! One worker per selected audio source. Only its own completion promotes a
-//! provisional WAV into a mixable stem. The HUD sees failures immediately,
-//! including while video output is blocked or paused.
+//! One worker per selected audio source. A normal stop returns the original
+//! open file. Only the coordinator may promote it to a mixable stem, after
+//! checking whether any video actually survived. Failures reach the HUD at
+//! once, even while video output is blocked or paused.
 use super::{
     audio::{MixTrack, Source},
     *,
 };
 
-type Worker = (Source, thread::JoinHandle<Option<MixTrack>>);
+type Worker = (Source, u32, thread::JoinHandle<Option<partials::Input>>);
 
 fn changed(status: &mut Status, source: Source, started: bool) {
     if !matches!(
@@ -53,10 +54,9 @@ impl Drop for WorkerGuard<'_> {
 pub(super) fn capture_one(
     session: &Path,
     source: Source,
-    gain: u32,
     status: &Mutex<Status>,
     capture: impl FnOnce(&mut fs::File) -> Result<(), String>,
-) -> Option<MixTrack> {
+) -> Option<partials::Input> {
     let mut guard = WorkerGuard {
         source,
         status,
@@ -71,9 +71,8 @@ pub(super) fn capture_one(
         }
         return None;
     }
-    let path = input.complete().ok()?;
     guard.completed = true;
-    Some(MixTrack { source, gain, path })
+    Some(input)
 }
 
 #[derive(Default)]
@@ -101,7 +100,7 @@ impl Group {
                 Source::Microphone => "highlighter-wasapi-mic",
             };
             let result = thread::Builder::new().name(name.into()).spawn(move || {
-                capture_one(&session, source, gain, &rec.status, |file| {
+                capture_one(&session, source, &rec.status, |file| {
                     audio::capture(
                         file,
                         &route,
@@ -112,7 +111,7 @@ impl Group {
                 })
             });
             match result {
-                Ok(handle) => group.workers.push((source, handle)),
+                Ok(handle) => group.workers.push((source, gain, handle)),
                 Err(_) => {
                     group.failed |= source.bit();
                     report(source, false);
@@ -122,11 +121,26 @@ impl Group {
         group
     }
 
-    pub fn join(mut self) -> (Vec<MixTrack>, u8) {
+    #[cfg(test)]
+    pub fn synthetic(inputs: Vec<(Source, Option<partials::Input>)>) -> Self {
+        Self {
+            workers: inputs
+                .into_iter()
+                .map(|(s, input)| (s, 100, thread::spawn(move || input)))
+                .collect(),
+            failed: 0,
+        }
+    }
+
+    pub fn join(mut self, has_video: bool) -> (Vec<MixTrack>, u8) {
         let mut complete = Vec::new();
-        for (source, worker) in self.workers {
+        for (source, gain, worker) in self.workers {
             match worker.join() {
-                Ok(Some(track)) => complete.push(track),
+                Ok(Some(input)) if has_video => match input.complete() {
+                    Ok(path) => complete.push(MixTrack { source, gain, path }),
+                    Err(_) => self.failed |= source.bit(),
+                },
+                Ok(Some(input)) => drop(input),
                 _ => self.failed |= source.bit(),
             }
         }
