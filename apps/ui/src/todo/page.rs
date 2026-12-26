@@ -432,7 +432,7 @@ impl Render for Page {
         root = match self.surface {
             Surface::Main => root.child(self.main_page(w, cx)),
             Surface::Widget if self.editor.is_some() => root,
-            Surface::Widget => root.child(self.widget(cx)),
+            Surface::Widget => root.child(self.widget(w, cx)),
             Surface::Quick(_) if self.standalone_success => root.child(self.import_status(cx)),
             Surface::Quick(_) => root,
             Surface::Import if self.editor.is_some() => root,

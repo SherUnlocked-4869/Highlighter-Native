@@ -1,6 +1,6 @@
 //! Defer work out of the native dispatcher. The hook observes a single
 //! widget window and never inspects other processes or polls the cursor.
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use windows_sys::Win32::{
     Foundation::{HWND, LPARAM, LRESULT, WPARAM},
     UI::{
@@ -30,6 +30,16 @@ struct Bridge {
 // A desktop widget owns its standalone GPUI process.
 thread_local! {
     static BRIDGE:RefCell<Option<Bridge>>=const{RefCell::new(None)};
+    static MASKING: Cell<bool> = const { Cell::new(false) };
+}
+
+// SetWindowRgn can synchronously deliver window-position notifications.
+// Our own clipping must not be mistaken for the user moving the widget.
+pub(super) fn masking<T>(apply: impl FnOnce() -> T) -> T {
+    let prior = MASKING.replace(true);
+    let result = apply();
+    MASKING.set(prior);
+    result
 }
 
 pub(super) fn state(enabled: bool, folded: bool) {
@@ -83,6 +93,7 @@ unsafe extern "system" fn events(
     let handled = BRIDGE.with_borrow_mut(|v| {
         let b = v.as_mut().filter(|v| v.hwnd == hwnd && v.enabled)?;
         match msg {
+            WM_MOVE | WM_SIZE if MASKING.get() => return None,
             WM_NCHITTEST if b.folded => return Some(HTCLIENT as isize),
             WM_LBUTTONDOWN | WM_NCLBUTTONDOWN if b.folded => {
                 b.pending.reveal = true;

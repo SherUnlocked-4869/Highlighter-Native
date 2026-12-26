@@ -124,6 +124,11 @@ fn desktop_settings_are_independent_of_tasks_and_guard_unsaved_text() {
     });
     cx.run_until_parked();
     assert!(cx.debug_bounds("待录入").is_none());
+    let grip = cx.debug_bounds("展开小窗").unwrap();
+    let mark = cx.debug_bounds("widget-grip-mark").unwrap();
+    assert_eq!(grip.size, size(px(12.), px(60.)));
+    assert_eq!(mark.size, size(px(3.), px(30.)));
+    assert!(grip.contains(&mark.center()) && grip.right() == px(300.));
     click(cx, "展开小窗");
     cx.update(|_, cx| assert!(!page.read(cx).widget.folded()));
     click(cx, "小窗设置");

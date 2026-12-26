@@ -5,6 +5,7 @@ use runtime::WidgetOptions;
 
 mod dock;
 mod events;
+mod slide;
 
 #[derive(Default)]
 pub(super) struct Widget {
@@ -12,6 +13,7 @@ pub(super) struct Widget {
     pub settings: bool,
     pub opening: bool,
     folded: Option<Edge>,
+    motion: slide::Motion,
     composite: bool,
     listening: bool,
     idle: Option<gpui::Task<()>>,
@@ -32,40 +34,6 @@ impl Widget {
 
     fn available(&self) -> bool {
         self.options.tuck && !self.settings && !self.folded()
-    }
-
-    pub fn grip(&self, cx: &Context<Page>) -> Div {
-        let Some(edge) = self.folded else {
-            return div();
-        };
-        let vertical = matches!(edge, Edge::Left | Edge::Right);
-        let c = colors();
-        let handle = row()
-            .absolute()
-            .when(vertical, |d| d.h_full().w(px(16.)).top_0())
-            .when(!vertical, |d| d.w_full().h(px(16.)).left_0())
-            .when(edge == Edge::Left, |d| d.left_0())
-            .when(edge == Edge::Right, |d| d.right_0())
-            .when(edge == Edge::Top, |d| d.top_0())
-            .when(edge == Edge::Bottom, |d| d.bottom_0())
-            .justify_center()
-            .bg(rgb(c.primary))
-            .child(
-                div()
-                    .rounded(px(3.))
-                    .bg(rgb(c.on_primary))
-                    .w(px(if vertical { 4. } else { 40. }))
-                    .h(px(if vertical { 40. } else { 4. })),
-            );
-        // Keep a full-sized view. Only the native 16 x 84 DIP region is hit
-        // testable and the rest of the task list is not painted at all.
-        div().relative().size_full().child(
-            tap("widget-grip", tr("展开小窗"))
-                .size_full()
-                .px_0()
-                .child(handle)
-                .on_click(cx.listener(|this, _, _, cx| this.reveal_widget(cx))),
-        )
     }
 }
 
@@ -116,7 +84,10 @@ impl Page {
                     let signals = events::take();
                     if owner
                         .update_in(cx, |this, w, cx| {
-                            if signals.reveal || signals.recover {
+                            if signals.recover {
+                                this.widget.idle = None;
+                                this.reset_clip(cx);
+                            } else if signals.reveal {
                                 this.reveal_widget(cx);
                             }
                             if signals.recover
@@ -179,15 +150,7 @@ impl Page {
         if !self.widget.folded() {
             return;
         }
-        if let Some(hwnd) = self.handle() {
-            if !dock::unfold(hwnd) {
-                self.fail("未能展开小窗", cx);
-                return;
-            }
-            events::state(self.widget.options.tuck, false);
-        }
-        self.widget.folded = None;
-        cx.notify();
+        self.animate_edge(false, cx);
     }
 
     fn can_tuck(&self, w: &Window, cx: &App) -> bool {
@@ -218,11 +181,11 @@ impl Page {
                 if !this.can_tuck(w, cx) || window_frame::resizing(w) {
                     return;
                 }
-                match dock::fold(hwnd) {
+                match dock::prepare(hwnd) {
                     Ok(Some(edge)) => {
                         events::state(true, true);
                         this.widget.folded = Some(edge);
-                        cx.notify();
+                        this.animate_edge(true, cx);
                     }
                     Ok(None) => {}
                     Err(()) => this.fail("暂时无法启用贴边收起", cx),

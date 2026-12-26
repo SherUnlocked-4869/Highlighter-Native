@@ -87,12 +87,21 @@ fn snap(work: BoxPx, client: BoxPx, dpi: i32) -> Option<(Edge, BoxPx)> {
     Some((edge, rect))
 }
 
-fn region(client: BoxPx, window: BoxPx, dpi: i32, edge: Edge) -> BoxPx {
-    let narrow = scaled(16, dpi);
-    let long = scaled(84, dpi);
+pub(super) const GRIP: i32 = 12;
+pub(super) const LENGTH: i32 = 60;
+
+// Slide toward the chosen edge first. Contract the other axis more gently
+// so the contents keep their scale and settle into a short centered grip.
+fn region(client: BoxPx, window: BoxPx, dpi: i32, edge: Edge, amount: f32) -> BoxPx {
+    let amount = amount.clamp(0., 1.);
+    let shrink = |full: i32, end: i32, portion: f32| {
+        full - ((full - scaled(end, dpi).min(full)) as f32 * portion).round() as i32
+    };
+    let narrow = |full| shrink(full, GRIP, amount);
+    let long = |full| shrink(full, LENGTH, amount * amount);
     let (w, h) = match edge {
-        Edge::Left | Edge::Right => (narrow.min(client.w), long.min(client.h)),
-        _ => (long.min(client.w), narrow.min(client.h)),
+        Edge::Left | Edge::Right => (narrow(client.w), long(client.h)),
+        _ => (long(client.w), narrow(client.h)),
     };
     let x = client.x - window.x
         + match edge {
@@ -140,7 +149,7 @@ fn bounds(hwnd: HWND) -> Option<(BoxPx, BoxPx, BoxPx, i32)> {
     }
 }
 
-pub(super) fn fold(hwnd: HWND) -> Result<Option<Edge>, ()> {
+pub(super) fn prepare(hwnd: HWND) -> Result<Option<Edge>, ()> {
     let mut point = POINT::default();
     unsafe {
         if IsIconic(hwnd) != 0
@@ -178,29 +187,38 @@ pub(super) fn fold(hwnd: HWND) -> Result<Option<Edge>, ()> {
     }
     // A monitor or DPI change during SetWindowPos invalidates the old client
     // offsets. Re-read the actual location before transferring the region.
-    let (frame, client, work, dpi) = bounds(hwnd).ok_or(())?;
+    let (_, client, work, dpi) = bounds(hwnd).ok_or(())?;
     let Some((edge, target)) = snap(work, client, dpi) else {
         return Ok(None);
     };
     if target != client {
         return Ok(None);
     }
-    let r = region(client, frame, dpi, edge);
+    Ok(Some(edge))
+}
+
+pub(super) fn clip(hwnd: HWND, edge: Edge, amount: f32) -> Result<(), ()> {
+    let (frame, client, _, dpi) = bounds(hwnd).ok_or(())?;
+    if client.w <= 0 || client.h <= 0 {
+        return Err(());
+    }
+    let r = region(client, frame, dpi, edge, amount);
+    let diameter = scaled(GRIP, dpi).min(r.w.min(r.h));
     unsafe {
-        let handle = CreateRectRgn(r.x, r.y, r.right(), r.bottom());
+        let handle = CreateRoundRectRgn(r.x, r.y, r.right(), r.bottom(), diameter, diameter);
         if handle.is_null() {
             return Err(());
         }
-        if SetWindowRgn(hwnd, handle, 1) == 0 {
+        if events::masking(|| SetWindowRgn(hwnd, handle, 1)) == 0 {
             DeleteObject(handle);
             return Err(());
         }
     }
-    Ok(Some(edge))
+    Ok(())
 }
 
 pub(super) fn unfold(hwnd: HWND) -> bool {
-    unsafe { SetWindowRgn(hwnd, null_mut(), 1) != 0 }
+    events::masking(|| unsafe { SetWindowRgn(hwnd, null_mut(), 1) != 0 })
 }
 
 /// GPUI normally owns a premultiplied DirectComposition swap chain. Apply
@@ -309,7 +327,18 @@ mod tests {
                     w: out.w + 20,
                     h: out.h + 17,
                 };
-                let grip = region(out, frame, dpi, edge);
+                let mut previous = region(out, frame, dpi, edge, 0.);
+                assert_eq!((previous.w, previous.h), (out.w, out.h));
+                for step in 1..=20 {
+                    let r = region(out, frame, dpi, edge, step as f32 / 20.);
+                    assert!(r.x >= previous.x && r.y >= previous.y);
+                    assert!(r.right() <= previous.right() && r.bottom() <= previous.bottom());
+                    assert!(r.w > 0 && r.h > 0);
+                    previous = r;
+                }
+                let grip = region(out, frame, dpi, edge, 1.);
+                assert_eq!(grip.w.min(grip.h), scaled(GRIP, dpi));
+                assert_eq!(grip.w.max(grip.h), scaled(LENGTH, dpi));
                 assert!(
                     grip.x >= 10
                         && grip.y >= 7

@@ -270,10 +270,7 @@ impl Page {
             )
     }
 
-    pub(super) fn widget(&self, cx: &mut Context<Self>) -> Div {
-        if self.widget.folded() {
-            return self.widget.grip(cx);
-        }
+    pub(super) fn widget_body(&self, cx: &mut Context<Self>) -> Div {
         if self.widget.settings {
             return self.widget_settings(cx);
         }
