@@ -476,6 +476,71 @@ fn review_keyboard_and_continuation() {
     cx.update(|w, cx| assert!(page.read(cx).form.title.focus_handle(cx).is_focused(w)));
 }
 #[test]
+fn chain_from_review_through_due_today_undo_and_reopen() {
+    fixture();
+    *LOCAL.lock().unwrap() = Board::default();
+    {
+        let mut app = TestAppContext::single();
+        let (page, cx) = panel(&mut app, Surface::Main);
+        cx.simulate_resize(size(px(1280.), px(860.)));
+        cx.run_until_parked();
+        cx.update(|w, cx| {
+            page.update(cx, |p, cx| {
+                p.begin_import(
+                    runtime::Transfer {
+                        text: "复现问题\r\n修改代码\r\n回归验证".into(),
+                        source: "剪贴板".into(),
+                        ..Default::default()
+                    },
+                    w,
+                    cx,
+                );
+            });
+        });
+        click(cx, "按顺序做");
+        click(cx, "创建 3 项");
+        assert!(cx.debug_bounds("完成任务 · 复现问题").is_some());
+        click(cx, "全部 3");
+        click(cx, "回归验证");
+        click(cx, "截止时间");
+        click(cx, "今天");
+        click(cx, "确定");
+        click(cx, "今天 1");
+        cx.update(|_, cx| {
+            let p = page.read(cx);
+            assert_eq!(p.rows.ids, [3]);
+            assert_eq!(p.board.waiting(3, p.at), "等待「修改代码」");
+        });
+        click(cx, "接下来 1");
+        for (action, next) in [
+            ("完成任务 · 复现问题", 2),
+            ("撤销", 1),
+            ("完成任务 · 复现问题", 2),
+        ] {
+            click(cx, action);
+            cx.update(|_, cx| {
+                let p = page.read(cx);
+                assert_eq!(p.rows.ids, [next]);
+                assert!(p.board.today(3, p.at));
+                assert!(!p.board.ready(3, p.at));
+            });
+        }
+    }
+    // The input and the entire first GPUI context are gone. The reopened
+    // window can only use the saved board in the isolated repository.
+    let mut app = TestAppContext::single();
+    let (page, cx) = panel(&mut app, Surface::Main);
+    cx.update(|_, cx| {
+        let p = page.read(cx);
+        assert_eq!(p.rows.ids, [2]);
+        assert_eq!(p.board.get(2).unwrap().title, "修改代码");
+        assert_eq!(p.board.get(3).unwrap().deps, [2]);
+    });
+    click(cx, "完成任务 · 修改代码");
+    cx.update(|_, cx| assert_eq!(page.read(cx).rows.ids, [3]));
+}
+
+#[test]
 fn inline_paste() {
     for surface in [Surface::Main, Surface::Widget] {
         fixture();
