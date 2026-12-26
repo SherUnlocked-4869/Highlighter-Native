@@ -173,7 +173,7 @@ def run(work, name):
             "unresponsive": "没有响应", "still running": "尚未退出", "contended": "占用",
             "legacy recording": "录屏", "new zero": "无法确认退出状态",
             "old first": "旧版无法检查", "old cancel": "旧版无法检查",
-            "drafts": "截图修订与贴图 1，文档与录屏编辑 2，译文草稿 3",
+            "drafts": "截图、白板、贴图与长图 1，文档与录屏编辑 2，译文草稿 3",
             "pending write": "尚有未保存或正在处理",
         }.get(case, "")
         assert result.returncode == expected and fragment in reason, (case, result.returncode, reason)

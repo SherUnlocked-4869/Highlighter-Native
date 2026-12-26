@@ -63,7 +63,7 @@ Function TryReserveForInstall
     IntCmpU $6 0x00040000 query_host warn_old_edits query_host
   warn_old_edits:
     StrCpy $Problem "旧版无法检查未保存的编辑。请保存工作并从托盘退出后重试。"
-    MessageBox MB_OKCANCEL|MB_ICONEXCLAMATION|MB_DEFBUTTON2 "当前运行的旧版无法汇总未保存的编辑。请先处理截图修订、文档和译文草稿。点击「确定」请求正常退出旧版并继续安装。" /SD IDCANCEL IDOK query_host
+    MessageBox MB_OKCANCEL|MB_ICONEXCLAMATION|MB_DEFBUTTON2 "当前运行的旧版无法汇总未保存的编辑。请先处理截图、白板、贴图、长图、文档和译文草稿。点击「确定」请求正常退出旧版并继续安装。" /SD IDCANCEL IDOK query_host
     Goto release
   query_host:
     ; Check the same HWND and process handle again after the user prompt.
@@ -132,7 +132,7 @@ Function TryReserveForInstall
     IntOp $7 $5 >> 16
     IntOp $7 $7 & 255
     IntOp $8 $5 >> 24
-    StrCpy $Problem "尚有未保存或正在处理的内容。截图修订与贴图 $6，文档与录屏编辑 $7，译文草稿 $8。请返回处理后重试安装。"
+    StrCpy $Problem "尚有未保存或正在处理的内容。截图、白板、贴图与长图 $6，文档与录屏编辑 $7，译文草稿 $8。请返回处理后重试安装。"
     Goto release
   recording:
     StrCpy $Problem "请先结束录屏，等待录制保存或恢复完成、控制条关闭后再重试。"
