@@ -250,7 +250,7 @@ impl Page {
 
     pub(super) fn list_view(&self, cx: &mut Context<Self>) -> Div {
         if self.rows.lines.is_empty() {
-            let filtering = self.filter != Filter::default() || self.smart.is_some();
+            let filtering = self.has_query() || self.smart.is_some();
             let message = if !self.loaded {
                 "正在读取待办…"
             } else if filtering {
@@ -288,7 +288,7 @@ impl Page {
                     d.child(
                         button("reset-empty", "清除筛选", "")
                             .text_color(rgb(colors().link))
-                            .on_click(cx.listener(|this, _, w, cx| this.reset_filters(w, cx))),
+                            .on_click(cx.listener(|this, _, w, cx| this.clear_query(w, cx))),
                     )
                 })
                 .when(

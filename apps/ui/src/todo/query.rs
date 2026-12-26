@@ -34,6 +34,35 @@ pub(super) struct Query {
 }
 
 impl Page {
+    // The list is navigation context. Only the fields above the tasks
+    // (including star/week from a legacy saved query) are cleared here.
+    pub(super) fn has_query(&self) -> bool {
+        let f = &self.filter;
+        !f.query.is_empty()
+            || !f.tag.is_empty()
+            || f.due_range.is_some()
+            || f.created_range.is_some()
+            || f.star
+            || f.week
+    }
+
+    pub(super) fn clear_query(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        if self.has_query() {
+            self.set_filter(
+                Filter {
+                    list: self.filter.list,
+                    ..Default::default()
+                },
+                w,
+                cx,
+            );
+            self.refresh(false, cx);
+        } else if self.smart.is_some() {
+            self.reset_filters(w, cx);
+        }
+        w.focus(&self.focus, cx);
+    }
+
     fn query_tag(&self, cx: &Context<Self>) -> Div {
         let c = colors();
         let selected = !self.filter.tag.is_empty();
@@ -134,13 +163,11 @@ impl Page {
             .child(div().flex_1().min_w_0().child(self.search.clone()));
         let clear = small("todo-clear", "清除筛选", "\u{e894}")
             .flex_none()
-            .when(
-                self.filter == Filter::default() && self.smart.is_none(),
-                |v| v.opacity(0.45),
-            )
+            .when(!self.has_query() && self.smart.is_none(), |v| {
+                v.opacity(0.45)
+            })
             .on_click(cx.listener(|this, _, w, cx| {
-                this.reset_filters(w, cx);
-                w.focus(&this.focus, cx);
+                this.clear_query(w, cx);
             }));
         let label = self
             .query_tag(cx)

@@ -14,13 +14,13 @@ pub(super) struct Tags {
 }
 
 impl Tags {
-    fn new(board: &Arc<Board>) -> Self {
+    fn new(board: &Arc<Board>, trash: bool) -> Self {
         let mut unique = std::collections::BTreeMap::new();
         for (row, t) in board
             .tasks
             .iter()
             .enumerate()
-            .filter(|(_, t)| t.trash.is_none())
+            .filter(|(_, t)| t.trash.is_some() == trash)
         {
             for (slot, tag) in t.tags.iter().enumerate() {
                 unique.insert(tag, (row, slot));
@@ -56,7 +56,10 @@ impl Page {
         {
             self.menu_tags = None;
         }
-        let tags = self.menu_tags.get_or_insert_with(|| Tags::new(&self.board));
+        let trash = self.view == View::Trash && !self.agenda.open;
+        let tags = self
+            .menu_tags
+            .get_or_insert_with(|| Tags::new(&self.board, trash));
         let board = tags.board.clone();
         let slots = tags.slots.clone();
         let count = FIRST_TAG + slots.len();
@@ -410,6 +413,14 @@ impl Page {
             let width = if menu == Menu::Tags { 208. } else { 478. };
             let panel = card()
                 .occlude()
+                .on_mouse_down_out(cx.listener(|this, e: &gpui::MouseDownEvent, w, cx| {
+                    if e.button == MouseButton::Left {
+                        this.menu = None;
+                        w.prevent_default();
+                        cx.stop_propagation();
+                        cx.notify();
+                    }
+                }))
                 .w(px(width))
                 .shadow_lg()
                 .p(px(4.))

@@ -73,17 +73,17 @@ pub(super) fn month(
     let on_pick = Rc::new(on_pick);
     let key = format_day(first);
     let year = &key[..4];
-    let number = &key[5..7].trim_start_matches('0');
+    let number = key[5..7].trim_start_matches('0');
     let title = platform_win::tr_format!(
         "{year}年 {number}月",
         "{year} / {number}",
         "{year}年 {number}月"
     );
     let turns = [
-        (-12, "上一年", "\u{e892}"),
+        (-12, "上一年", "\u{e76b}"),
         (-1, "上个月", "\u{e76b}"),
         (1, "下个月", "\u{e76c}"),
-        (12, "下一年", "\u{e893}"),
+        (12, "下一年", "\u{e76c}"),
     ];
     let mut top = row().h(px(30.)).flex_none();
     for (i, (step, label, mark)) in turns.into_iter().enumerate() {
@@ -110,7 +110,11 @@ pub(super) fn month(
                 .flex_none()
                 .justify_center()
                 .px_0()
+                .gap_0()
                 .child(glyph(mark, 12., rgb(c.secondary)))
+                .when(step.abs() == 12, |d| {
+                    d.child(glyph(mark, 12., rgb(c.secondary)).ml(px(-6.)))
+                })
                 .when(!available, |d| d.opacity(0.3))
                 .on_click(move |_, w, cx| {
                     if available {

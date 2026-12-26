@@ -152,3 +152,38 @@ fn keyword_tag_and_both_ranges_intersect_and_round_trip_as_a_saved_filter() {
     click(cx, "清除");
     cx.update(|_, cx| assert_eq!(page.read(cx).rows.ids.len(), 2));
 }
+
+#[test]
+fn clearing_fields_keeps_the_list_and_trash_can_filter_by_its_own_tags() {
+    fixture();
+    {
+        let mut b = LOCAL.lock().unwrap();
+        b.get_mut(4).unwrap().trash = Some(now());
+        b.get_mut(4).unwrap().tags = vec!["已回收".into()];
+        b.get_mut(2).unwrap().tags = vec!["材料".into()];
+    }
+    let mut app = TestAppContext::single();
+    let (page, cx) = panel(&mut app, Surface::Main);
+    cx.simulate_resize(size(px(1200.), px(880.)));
+    click(cx, "本地合成");
+    click(cx, "query-keyword");
+    cx.simulate_input("没有匹配项");
+    click(cx, "清除筛选");
+    cx.update(|_, cx| {
+        let p = page.read(cx);
+        assert_eq!(p.filter.list, Some(1));
+        assert_eq!(p.rows.ids.len(), 2);
+        assert!(p.search.read(cx).query().is_empty());
+    });
+    click(cx, "回收站");
+    click(cx, "标签");
+    assert!(cx.debug_bounds("#材料").is_none());
+    click(cx, "#已回收");
+    cx.update(|_, cx| assert_eq!(page.read(cx).rows.ids, [4]));
+    click(cx, "截止时间区间");
+    click(cx, "下个月");
+    cx.simulate_click(gpui::point(px(2.), px(10.)), Default::default());
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("range-calendar").is_none());
+    cx.update(|_, cx| assert!(page.read(cx).filter.due_range.is_none()));
+}
