@@ -7,6 +7,20 @@ use platform_win::locale::pick;
 const FIRST: usize = 0x1000;
 const RESET: usize = FIRST + 0x200;
 
+#[derive(Default, Clone, Copy, PartialEq)]
+pub(super) struct Layout {
+    pub slots: Slots,
+    pub disabled: [Option<Action>; 2],
+}
+
+impl Layout {
+    pub(super) fn current(editor: &Editor) -> Self {
+        let slots = editor.pinned_tools;
+        let disabled = [0, 1].map(|i| slots.get(i).map(action).filter(|a| editor.disabled(*a)));
+        Self { slots, disabled }
+    }
+}
+
 pub(super) fn action(tool: Extra) -> Action {
     match tool {
         Extra::Table => Action::Table,
@@ -185,12 +199,16 @@ mod tests {
                         picker,
                         Tool::Select,
                         34,
-                        Some(Slots::default()),
+                        Some(Layout::default()),
                         mode,
                     );
                     for (tool, title) in Extra::CHOICES {
                         let slots = Slots::default().replace(0, Some(tool)).unwrap();
-                        let layout = strip(area, area, picker, Tool::Select, 34, Some(slots), mode);
+                        let pins = Layout {
+                            slots,
+                            ..Layout::default()
+                        };
+                        let layout = strip(area, area, picker, Tool::Select, 34, Some(pins), mode);
                         let count = |layout: &Strip, action| {
                             layout.items.iter().filter(|v| v.0 == action).count()
                                 + layout.overflow.iter().filter(|v| v.0 == action).count()

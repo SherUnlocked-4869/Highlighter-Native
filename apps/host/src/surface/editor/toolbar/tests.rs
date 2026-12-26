@@ -112,6 +112,36 @@ fn simple_document_menu_distinguishes_preview_from_two_confirmed_sends() {
 }
 
 #[test]
+fn narrow_bar_keeps_a_usable_pin_before_disabled_redo_and_refreshes_hit_targets() {
+    use crate::settings::pinned_tools::Extra;
+    let screen = Area { x: 0, y: 0, w: 476, h: 100 };
+    let mut c = Canvas::allocate_dib(screen, BitmapSource::Fill(235)).unwrap();
+    c.editing = true;
+    c.selection = Area { x: 8, y: 8, w: 460, h: 24 };
+    c.editor.tool = Tool::Select;
+    c.editor.show_picker = true;
+    c.editor.strip_dpi = 96;
+    c.editor.toolbar_theme = ToolbarTheme::new(Tones::resolve(false, 0x155fb0), 13, true);
+    c.editor.simple_toolbar = true;
+    c.editor.pinned_tools = Slots::default()
+        .replace(0, Some(Extra::Redo)).unwrap()
+        .replace(1, Some(Extra::Table)).unwrap();
+
+    let verify = |c: &Canvas, shown: Action, hidden: Action| {
+        let layout = c.strip();
+        let r = layout.items.iter().find(|v| v.0 == shown).expect("usable pin").2;
+        assert!(c.button(((r.left + r.right) / 2, (r.top + r.bottom) / 2)) == Some(shown));
+        assert!(layout.overflow.iter().any(|v| v.0 == hidden));
+        assert!(!layout.overflow.iter().any(|v| v.0 == shown));
+    };
+    verify(&c, Action::Table, Action::Redo);
+    c.editor.redo.push(Edit::Truncate(0));
+    verify(&c, Action::Redo, Action::Table);
+    c.editor.redo.clear();
+    verify(&c, Action::Table, Action::Redo);
+}
+
+#[test]
 fn two_positions_rebuild_hit_targets_without_changing_full_toolbar_or_selection() {
     use crate::settings::pinned_tools::Extra;
     let mut c = canvas();

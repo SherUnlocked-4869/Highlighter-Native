@@ -122,7 +122,7 @@ fn separator(a: Action) -> bool {
 }
 
 pub(super) struct CachedStrip {
-    key: (Area, Area, bool, Tool, i32, i32, Option<Slots>, Mode),
+    key: (Area, Area, bool, Tool, i32, i32, Option<pins::Layout>, Mode),
     layout: Rc<Strip>,
 }
 
@@ -158,8 +158,16 @@ fn output_width(rows: usize, side: i32) -> i32 {
     columns * (side + GAP) - GAP + DIVIDER
 }
 
-fn strip(area: Area, screen: Area, picker: bool, tool: Tool, side: i32, slots: Option<Slots>, mode: Mode) -> Strip {
-    let simple = slots.is_some();
+fn strip(
+    area: Area,
+    screen: Area,
+    picker: bool,
+    tool: Tool,
+    side: i32,
+    pins: Option<pins::Layout>,
+    mode: Mode,
+) -> Strip {
+    let simple = pins.is_some();
     let available = (screen.w - HORIZONTAL_INSET).max(side);
     let max_rows = ((screen.h - VERTICAL_INSET + GAP) / (side + GAP)).max(1) as usize;
     let mut overflow = Vec::new();
@@ -167,12 +175,12 @@ fn strip(area: Area, screen: Area, picker: bool, tool: Tool, side: i32, slots: O
     let simple_output;
     let output;
     let mut tools;
-    if let Some(slots) = slots {
+    if let Some(pins) = pins {
         let direct = |action: &Action| {
             TOOLS.iter().chain(all_output).find(|(a, _)| a == action).copied()
         };
         tools = SIMPLE_TOOLS.iter().filter_map(direct).collect::<Vec<_>>();
-        for extra in slots.tools() {
+        for extra in pins.slots.tools() {
             let action = pins::action(extra);
             if mode.available(action) && (picker || action != Action::Sample)
                 && let Some((_, label)) = direct(&action)
@@ -313,9 +321,12 @@ fn strip(area: Area, screen: Area, picker: bool, tool: Tool, side: i32, slots: O
         if (row as usize) < limit || tools.is_empty() {
             break (width, row + 1);
         }
-        if let Some(t) = tools.pop() {
-            overflow.insert(0, t);
-        }
+        // Preserve the configured order whenever it fits. In a tight row
+        // move a disabled optional pin to More before a usable one.
+        let index = pins
+            .and_then(|pins| tools.iter().rposition(|(a, _)| pins.disabled.contains(&Some(*a))))
+            .unwrap_or(tools.len() - 1);
+        overflow.insert(0, tools.remove(index));
     };
     // Keep the two pin actions adjacent even on the compact toolbar.
     if mode == Mode::Pin {
@@ -826,7 +837,7 @@ impl Canvas {
             tool,
             dpi,
             self.toolbar_side(),
-            self.editor.simple_toolbar.then_some(self.editor.pinned_tools),
+            self.editor.simple_toolbar.then(|| pins::Layout::current(&self.editor)),
             Mode::from_editor(&self.editor),
         );
         let mut cache = self.editor.strip_cache.borrow_mut();

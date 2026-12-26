@@ -150,7 +150,7 @@ mod tests {
                             w: width,
                             h: 360,
                         };
-                        let layout = strip(screen, screen, true, Tool::Box, side, simple.then(Slots::default), mode);
+                        let layout = strip(screen, screen, true, Tool::Box, side, simple.then(pins::Layout::default), mode);
                         for (index, (action, _, r)) in layout.items.iter().enumerate() {
                             assert!(mode.available(*action));
                             assert!(r.left >= 0 && r.right <= width);
