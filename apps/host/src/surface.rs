@@ -569,6 +569,7 @@ fn dispatch(hwnd: HWND, action: Action, copy_start: Option<(u32, HWND)>, private
     let Some((skip, whiteboard)) = CANVASES.with_borrow(|all| {
         let c = all.get(&hwnd).filter(|c| {
             c.editing
+                && !reannotate::reflow::blocked(c)
                 && c.pass.interactive()
                 && !c.editor.composing
                 && !c.editor.busy()
@@ -1006,6 +1007,29 @@ fn update(hwnd: HWND, f: impl FnOnce(&mut Canvas)) {
     })
 }
 unsafe extern "system" fn callback(hwnd: HWND, msg: u32, wp: usize, lp: isize) -> isize {
+    if msg == reannotate::reflow::APPLY {
+        reannotate::reflow::apply(hwnd);
+        return 0;
+    }
+    if matches!(
+        msg,
+        WM_KEYDOWN
+            | WM_KEYUP
+            | WM_CHAR
+            | WM_MOUSEMOVE
+            | WM_MOUSEWHEEL
+            | WM_MOUSEHWHEEL
+            | WM_LBUTTONDOWN
+            | WM_LBUTTONDBLCLK
+            | WM_LBUTTONUP
+            | WM_RBUTTONDOWN
+            | WM_RBUTTONUP
+            | WM_IME_STARTCOMPOSITION
+            | WM_CLOSE
+    ) && reannotate::reflow::stale(hwnd)
+    {
+        return 0;
+    }
     if record::probe_event(hwnd, msg, wp) || privacy::event(hwnd, msg, wp, lp) {
         return 0;
     }
@@ -1499,7 +1523,9 @@ unsafe extern "system" fn callback(hwnd: HWND, msg: u32, wp: usize, lp: isize) -
             {
                 return DefWindowProcW(hwnd, msg, wp, lp);
             }
-            WM_CLOSE if reannotate::history(hwnd) => reannotate::close(hwnd),
+            WM_CLOSE if reannotate::history(hwnd) || reannotate::missing_target(hwnd) => {
+                reannotate::close(hwnd)
+            }
             WM_KEYDOWN if wp == VK_ESCAPE as usize && first_press(lp) => {
                 let mut handled = false;
                 update(hwnd, |c| handled = c.editor.escape());
@@ -1707,6 +1733,13 @@ unsafe extern "system" fn callback(hwnd: HWND, msg: u32, wp: usize, lp: isize) -
                 (lp as *mut SIZE).write(SIZE { cx: a.w, cy: a.h });
                 return 1;
             }
+            WM_SETTINGCHANGE if wp == SPI_SETWORKAREA as usize => {
+                // A taskbar move changes the available work area without
+                // changing the physical capture coordinates.
+                if !reannotate::reflow::request(hwnd, None) {
+                    return DefWindowProcW(hwnd, msg, wp, lp);
+                }
+            }
             WM_DPICHANGED | WM_DISPLAYCHANGE => {
                 if msg == WM_DPICHANGED && zoom::sizing(hwnd) {
                     // The explicit anchored resize already chose physical bounds.
@@ -1719,7 +1752,10 @@ unsafe extern "system" fn callback(hwnd: HWND, msg: u32, wp: usize, lp: isize) -
                     } else {
                         None
                     };
-                    if !ocr::reflow(hwnd, suggested) && !long_view::arrange(hwnd, suggested, false) {
+                    if !reannotate::reflow::request(hwnd, suggested)
+                        && !ocr::reflow(hwnd, suggested)
+                        && !long_view::arrange(hwnd, suggested, false)
+                    {
                         placement::display_changed(hwnd, a, pinned, suggested);
                     }
                 }
@@ -1881,7 +1917,7 @@ fn capture_with_selection(
     if let Some(existing) =
         CANVASES.with_borrow(|m| m.iter().find_map(|(&hwnd, c)| (!c.pinned).then_some(hwnd)))
     {
-        if !quiet && !record::pending_window(existing) {
+        if !quiet && !record::pending_window(existing) && !reannotate::reflow::recover(existing) {
             unsafe {
                 SetForegroundWindow(existing);
             }

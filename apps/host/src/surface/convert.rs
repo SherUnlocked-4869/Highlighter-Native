@@ -33,6 +33,7 @@ fn notice(hwnd: HWND, message: Option<&'static str>) {
 pub(super) struct Review {
     pub(super) source: HWND,
     bitmap: HBITMAP,
+    epoch: u64,
     crop: Area,
     revision: u64,
     pub(super) html: bool,
@@ -46,6 +47,8 @@ impl Review {
 
     fn matches(&self, c: &Canvas) -> bool {
         c.bmp == self.bitmap
+            && reannotate::epoch(c) == self.epoch
+            && !reannotate::reflow::blocked(c)
             && !c.pinned
             && c.editing
             && c.pass.interactive()
@@ -115,6 +118,7 @@ pub(super) fn start(hwnd: HWND, html: bool) {
         let review = Review {
             source: hwnd,
             bitmap: c.bmp,
+            epoch: reannotate::epoch(c),
             crop: c.selection,
             revision: c.editor.content_key(),
             html,
@@ -209,10 +213,15 @@ pub(super) fn finish(hwnd: HWND) {
     }) else {
         return;
     };
+    let epoch = CANVASES.with_borrow(|all| all.get(&hwnd).map(reannotate::epoch));
     let current = || {
         CANVASES.with_borrow(|all| {
-            all.get(&hwnd)
-                .is_some_and(|c| c.bmp == job.bitmap && !c.pinned)
+            all.get(&hwnd).is_some_and(|c| {
+                c.bmp == job.bitmap
+                    && !c.pinned
+                    && Some(reannotate::epoch(c)) == epoch
+                    && !reannotate::reflow::blocked(c)
+            })
         })
     };
     if !current() {
@@ -262,6 +271,7 @@ mod tests {
             let review = Review {
                 source: null_mut(),
                 bitmap: c.bmp,
+                epoch: reannotate::epoch(&c),
                 crop: c.selection,
                 revision: c.editor.content_key(),
                 html: false,

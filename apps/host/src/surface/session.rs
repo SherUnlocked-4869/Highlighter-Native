@@ -300,7 +300,13 @@ pub(super) fn resume() -> bool {
     };
     detach(hwnd);
     unsafe {
+        if !pinned && reannotate::reflow::recover(hwnd) {
+            return true;
+        }
         if !pinned && !placement::ready(hwnd, area) {
+            if reannotate::reflow::reveal(hwnd) {
+                return true;
+            }
             // Match the editor's existing invalidation rule after a display change.
             DestroyWindow(hwnd);
             return true;
@@ -310,7 +316,7 @@ pub(super) fn resume() -> bool {
             if IsWindowVisible(hwnd) != 0 {
                 SetForegroundWindow(hwnd);
                 InvalidateRect(hwnd, null_mut(), 0);
-            } else {
+            } else if !reannotate::reflow::reveal(hwnd) {
                 // A hidden editor must never permanently block the screenshot entry.
                 DestroyWindow(hwnd);
             }

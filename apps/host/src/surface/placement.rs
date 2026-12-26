@@ -128,7 +128,7 @@ pub(super) fn drag(hwnd: HWND, (x, y): Pt) {
     }
 }
 
-// Only a finished interactive pin can survive a monitor or DPI change. While
+// Detached editors handle reflow before this fallback. While
 // dragging, keep the suggested origin so the pin can straddle two monitors.
 fn relocate(
     a: Area,
@@ -271,6 +271,10 @@ pub(super) fn constrain(hwnd: HWND, a: Area, pinned: bool, pos: &mut WINDOWPOS) 
         return;
     }
     if !allowed(hwnd, proposed) {
+        if !pinned && reannotate::reflow::constrain(hwnd) {
+            pos.flags |= SWP_NOMOVE | SWP_NOSIZE;
+            return;
+        }
         // Fail closed without destroying a window in the middle of SetWindowPos.
         pos.flags = (pos.flags & !SWP_SHOWWINDOW) | SWP_NOMOVE | SWP_NOSIZE | SWP_HIDEWINDOW;
         reannotate::detach(hwnd);

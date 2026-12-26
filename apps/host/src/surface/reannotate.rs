@@ -3,6 +3,7 @@
 //! teardown, and failed commits never overwrite the original.
 use super::*;
 use std::cell::Cell;
+pub(super) mod reflow;
 
 const MAX_BASE: usize = 16 * 1024 * 1024;
 const TOTAL_BASE: usize = 32 * 1024 * 1024;
@@ -92,9 +93,20 @@ pub(super) struct Session {
     clean: u64,
     saving: Option<(u64, bool)>,
     prompting: bool,
+    layout: reflow::State,
     view: Area,
     pub(super) header: Option<Area>,
     region: Option<[Option<Area>; 8]>,
+}
+
+pub(super) fn epoch(c: &Canvas) -> u64 {
+    c.editor.reedit.as_ref().map_or(0, |s| s.layout.epoch)
+}
+
+pub(super) fn missing_target(hwnd: HWND) -> bool {
+    CANVASES
+        .with_borrow(|all| all.get(&hwnd)?.editor.reedit.as_ref()?.target)
+        .is_some_and(|target| !target.current())
 }
 
 fn scaled(value: i32, num: i32, den: i32) -> i32 {
@@ -243,12 +255,33 @@ fn layout(mut edit: Canvas, target: Option<Target>, work: RECT, display: Area) -
     edit.editor.skip_history_locked = !gallery::enabled();
     edit.editor.show_picker = !crate::STATE.with_borrow(|state| state.hide_picker);
     edit.editing = true;
-    let (ww, wh) = (work.right - work.left, work.bottom - work.top);
+    let (screen, view, header) = geometry(work, display, target.is_some(), edit.editor.strip_dpi)?;
+    edit.screen = screen;
+    edit.editor.reedit = Some(Session {
+        target,
+        document: None,
+        is_copy: false,
+        clean: edit.editor.content_key(),
+        saving: None,
+        prompting: false,
+        layout: reflow::State::new(display),
+        view,
+        header,
+        region: None,
+    });
+    Some(edit)
+}
+
+fn geometry(work: RECT, display: Area, pin: bool, dpi: i32) -> Option<(Area, Area, Option<Area>)> {
+    let (ww, wh) = (
+        work.right.checked_sub(work.left)?,
+        work.bottom.checked_sub(work.top)?,
+    );
     let (width, height) = (display.w, display.h);
-    let dip = |n: i32| n * edit.editor.strip_dpi.max(96) / 96;
+    let dip = |n: i32| n * dpi.clamp(96, 480) / 96;
     let header_h = dip(30);
-    let margin = if target.is_none() { dip(118) } else { 56 };
-    if ww < 320 || wh < 100 || wh <= margin {
+    let margin = if pin { dip(56) } else { dip(118) };
+    if width <= 0 || height <= 0 || ww < 320 || wh < 100 || wh <= margin {
         return None;
     }
     let scale = (ww as f64 / width as f64)
@@ -256,7 +289,7 @@ fn layout(mut edit: Canvas, target: Option<Target>, work: RECT, display: Area) -
         .min(1.);
     let w = ((width as f64 * scale).round() as i32).max(1);
     let h = ((height as f64 * scale).round() as i32).max(1);
-    let (x, y) = if target.is_some() {
+    let (x, y) = if pin {
         (
             display.x.clamp(work.left, work.right - w),
             display.y.clamp(work.top, work.bottom - h),
@@ -269,45 +302,36 @@ fn layout(mut edit: Canvas, target: Option<Target>, work: RECT, display: Area) -
     };
     let screen_w = w.max(dip(1040)).min(ww);
     let screen_h = (h + margin).max(500).min(wh);
-    let top = if target.is_none() {
+    let top = if !pin {
         y - header_h
-    } else if y + h + 56 > work.bottom {
-        (y - 56).max(work.top)
+    } else if y + h > work.bottom - margin {
+        y.saturating_sub(margin).max(work.top)
     } else {
         y
     };
-    edit.screen = Area {
-        x: (x - (screen_w - w) / 2).clamp(work.left, work.right - screen_w),
+    let screen = Area {
+        x: x.saturating_sub((screen_w - w) / 2)
+            .clamp(work.left, work.right - screen_w),
         y: top.clamp(work.top, work.bottom - screen_h),
         w: screen_w,
         h: screen_h,
     };
     let view = Area {
-        x: x - edit.screen.x,
-        y: (y - edit.screen.y).min(screen_h - h),
+        x: x - screen.x,
+        y: (y - screen.y).min(screen_h - h),
         w,
         h,
     };
-    edit.editor.reedit = Some(Session {
-        target,
-        document: None,
-        is_copy: false,
-        clean: edit.editor.content_key(),
-        saving: None,
-        prompting: false,
-        view,
-        header: target.is_none().then(|| {
-            let width = w.max(dip(410)).min(screen_w);
-            Area {
-                x: (screen_w - width) / 2,
-                y: view.y - header_h,
-                w: width,
-                h: header_h,
-            }
-        }),
-        region: None,
+    let header = (!pin).then(|| {
+        let width = w.max(dip(410)).min(screen_w);
+        Area {
+            x: (screen_w - width) / 2,
+            y: view.y - header_h,
+            w: width,
+            h: header_h,
+        }
     });
-    Some(edit)
+    Some((screen, view, header))
 }
 
 pub(crate) fn open_history(
@@ -388,8 +412,7 @@ pub(super) fn pending(c: &Canvas, current: u64) -> (bool, bool) {
         return (false, false);
     };
     let saving = session.prompting || session.saving.is_some();
-    let dirty = saving || c.editor.busy() || c.editor.composing
-        || session.clean != current;
+    let dirty = saving || c.editor.busy() || c.editor.composing || session.clean != current;
     (dirty, saving)
 }
 
@@ -404,18 +427,20 @@ pub(super) fn history(hwnd: HWND) -> bool {
 pub(super) fn close(hwnd: HWND) {
     enum Choice {
         Close,
-        Ask(HBITMAP, bool, u64),
+        Ask(HBITMAP, bool, u64, u64),
         Keep,
     }
+    let orphaned = missing_target(hwnd);
     let choice = CANVASES.with_borrow_mut(|all| {
         let Some(c) = all.get_mut(&hwnd) else {
             return Choice::Keep;
         };
-        if !c
-            .editor
-            .reedit
-            .as_ref()
-            .is_some_and(|s| s.document.is_some())
+        if !orphaned
+            && !c
+                .editor
+                .reedit
+                .as_ref()
+                .is_some_and(|s| s.document.is_some())
         {
             return Choice::Close;
         }
@@ -433,16 +458,30 @@ pub(super) fn close(hwnd: HWND) {
             return Choice::Close;
         }
         session.prompting = true;
-        Choice::Ask(c.bmp, !c.editor.skip_history && gallery::enabled(), key)
+        Choice::Ask(
+            c.bmp,
+            !orphaned && !c.editor.skip_history && gallery::enabled(),
+            key,
+            session.layout.epoch,
+        )
     });
     match choice {
         Choice::Keep => return,
         Choice::Close => {}
-        Choice::Ask(bitmap, writable, key) => {
+        Choice::Ask(bitmap, writable, key, epoch) => {
             let (text, flags) = if writable {
                 (
                     "保存修改后退出截图编辑？选择“否”将放弃修改，选择“取消”继续编辑。",
                     MB_YESNOCANCEL | MB_DEFBUTTON3,
+                )
+            } else if orphaned {
+                (
+                    pick(
+                        "原贴图已关闭。放弃修改并退出吗？选择“否”返回编辑，可按 Ctrl+S 另存 PNG。",
+                        "The original pin closed. Discard changes? Choose No to return and press Ctrl+S to save a PNG.",
+                        "原貼圖已關閉。要放棄修改並退出嗎？選擇「否」返回編輯，可按 Ctrl+S 另存 PNG。",
+                    ),
+                    MB_YESNO | MB_DEFBUTTON2,
                 )
             } else {
                 (
@@ -469,6 +508,7 @@ pub(super) fn close(hwnd: HWND) {
                 };
                 session.prompting = false;
                 session.saving.is_none()
+                    && session.layout.epoch == epoch
                     && !c.editor.busy()
                     && !c.editor.composing
                     && c.editor.content_key() == key
@@ -535,7 +575,7 @@ pub(super) fn conflict(hwnd: HWND) -> bool {
     if !session::foreground(hwnd) || !gallery::enabled() {
         return false;
     }
-    let Some((bitmap, key, close)) = CANVASES.with_borrow_mut(|all| {
+    let Some((bitmap, key, close, epoch)) = CANVASES.with_borrow_mut(|all| {
         let c = all.get_mut(&hwnd)?;
         if c.editor.busy() || c.editor.composing || c.editor.skip_history {
             return None;
@@ -547,7 +587,7 @@ pub(super) fn conflict(hwnd: HWND) -> bool {
             return None;
         }
         s.prompting = true;
-        Some((c.bmp, key, close))
+        Some((c.bmp, key, close, s.layout.epoch))
     }) else {
         return false;
     };
@@ -569,6 +609,7 @@ pub(super) fn conflict(hwnd: HWND) -> bool {
         s.prompting = false;
         Some(
             s.saving.is_none()
+                && s.layout.epoch == epoch
                 && !c.editor.busy()
                 && !c.editor.composing
                 && c.editor.content_key() == key,
@@ -675,7 +716,7 @@ pub(super) fn open(hwnd: HWND) {
     if let Some(other) =
         CANVASES.with_borrow(|all| all.iter().find_map(|(h, c)| (!c.pinned).then_some(*h)))
     {
-        if !session::resume() {
+        if !session::resume() && !reflow::recover(other) {
             unsafe {
                 SetForegroundWindow(other);
             }
@@ -781,10 +822,24 @@ pub(super) fn detach(hwnd: HWND) {
             })
         });
         if let Some(editor) = editing {
-            unsafe {
-                PostMessageW(editor, WM_CLOSE, 0, 0);
-            }
+            // The independent DIB belongs to the editor. A recycled HWND
+            // must never consume it, even if the user confirms much later.
+            reflow::request(editor, None);
+            missing_notice(editor);
         }
+    }
+}
+
+fn missing_notice(hwnd: HWND) {
+    update(hwnd, |c| {
+        c.editor.status = Some(pick(
+            "原贴图已关闭，按 Ctrl+S 另存 PNG",
+            "Original pin closed. Ctrl+S saves a PNG.",
+            "原貼圖已關閉，按 Ctrl+S 另存 PNG",
+        ));
+    });
+    unsafe {
+        InvalidateRect(hwnd, null_mut(), 0);
     }
 }
 
@@ -878,7 +933,11 @@ pub(super) fn confirm(
 ) -> bool {
     let target = CANVASES.with_borrow(|all| all.get(&hwnd)?.editor.reedit.as_ref()?.target);
     let Some(target) = target else { return false };
-    if !target.current() || !session::foreground(hwnd) {
+    if !target.current() {
+        missing_notice(hwnd);
+        return true;
+    }
+    if !session::foreground(hwnd) {
         return true;
     }
     session::changed(hwnd);

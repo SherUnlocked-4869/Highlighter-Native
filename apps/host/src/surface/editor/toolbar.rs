@@ -681,7 +681,7 @@ fn popup(hwnd: HWND, choices: &[(Action, &str)]) {
                 };
                 AppendMenuW(m, flags, 1 + i, wide(tr(label)).as_ptr());
             }
-            Some(c.bmp)
+            Some((c.bmp, reannotate::epoch(c)))
         });
         let mut p = POINT::default();
         GetCursorPos(&mut p);
@@ -700,7 +700,7 @@ fn popup(hwnd: HWND, choices: &[(Action, &str)]) {
             && session::foreground(hwnd)
             && CANVASES.with_borrow(|all| {
                 all.get(&hwnd)
-                    .is_some_and(|c| !c.pinned && Some(c.bmp) == token)
+                    .is_some_and(|c| !c.pinned && Some((c.bmp, reannotate::epoch(c))) == token)
             })
             && let Some(&(action, _)) = choices.get(choice as usize - 1)
         {

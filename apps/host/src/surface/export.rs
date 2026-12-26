@@ -132,7 +132,8 @@ pub(super) fn needs_feedback(hwnd: HWND) -> bool {
 pub(super) fn writing() -> Option<bool> {
     ACTIVE.with(|slot| {
         Some(slot.try_borrow().ok()?.as_ref().is_some_and(|job| {
-            job.table_cancel.is_none() && (!job.window.is_null() || !job.worker.handle.is_finished())
+            job.table_cancel.is_none()
+                && (!job.window.is_null() || !job.worker.handle.is_finished())
         }))
     })
 }
@@ -166,7 +167,9 @@ fn begin(hwnd: HWND, path: Option<std::path::PathBuf>, pdf: bool) -> Outcome {
     }
     // A history editor's PNG is always an independent file. Only the explicit
     // revision and copy commands may clear dirty state or advance the head.
-    let history = reannotate::history(hwnd);
+    let history = reannotate::history(hwnd)
+        || reannotate::missing_target(hwnd)
+        || CANVASES.with_borrow(|all| all.get(&hwnd).is_some_and(reannotate::reflow::blocked));
     let (archive, close) = CANVASES.with_borrow(|all| {
         let Some(c) = all.get(&hwnd) else {
             return (None, false);
@@ -258,6 +261,10 @@ pub(super) fn save_document(hwnd: HWND, path: std::path::PathBuf, text: String) 
 }
 
 pub(super) fn start(hwnd: HWND) {
+    if reannotate::missing_target(hwnd) {
+        save_png_as(hwnd);
+        return;
+    }
     let fast = CANVASES
         .with_borrow(|all| all.get(&hwnd)?.editor.fast_save)
         .unwrap_or_else(|| crate::STATE.with_borrow(|s| s.fast_save));
@@ -355,6 +362,14 @@ pub(super) fn pdf(hwnd: HWND) {
 }
 
 fn dialog(hwnd: HWND, pdf: bool) {
+    choose_output(hwnd, pdf, false);
+}
+
+pub(super) fn rescue(hwnd: HWND) {
+    choose_output(hwnd, false, true);
+}
+
+fn choose_output(hwnd: HWND, pdf: bool, rescue: bool) {
     if ACTIVE.with_borrow(|job| {
         job.as_ref()
             .is_some_and(|j| !j.window.is_null() || !j.worker.handle.is_finished())
@@ -362,12 +377,17 @@ fn dialog(hwnd: HWND, pdf: bool) {
         feedback(hwnd, Err("正在保存上一张截图"), "");
         return;
     }
-    let token = CANVASES.with_borrow(|all| all.get(&hwnd).map(|c| c.bmp));
-    match file::choose(hwnd, pdf) {
+    let token = CANVASES.with_borrow(|all| all.get(&hwnd).map(|c| (c.bmp, reannotate::epoch(c))));
+    // A recovery dialog must not be centered on the disconnected monitor.
+    match file::choose(if rescue { null_mut() } else { hwnd }, pdf) {
         Ok(Some(path))
-            if session::foreground(hwnd)
-                && CANVASES
-                    .with_borrow(|all| all.get(&hwnd).is_some_and(|c| Some(c.bmp) == token)) =>
+            if (rescue || session::foreground(hwnd))
+                && CANVASES.with_borrow(|all| {
+                    all.get(&hwnd).is_some_and(|c| {
+                        reannotate::reflow::blocked(c) == rescue
+                            && Some((c.bmp, reannotate::epoch(c))) == token
+                    })
+                }) =>
         {
             feedback(
                 hwnd,
@@ -408,12 +428,15 @@ pub(super) fn progress(hwnd: HWND, token: Option<usize>) {
                     feedback(hwnd, Err("请返回原窗口重新识别表格"), "");
                     return;
                 }
-                let identity = CANVASES.with_borrow(|all| all.get(&hwnd).map(|v| v.bmp));
+                let identity = CANVASES
+                    .with_borrow(|all| all.get(&hwnd).map(|v| (v.bmp, reannotate::epoch(v))));
                 match workbook.preview(hwnd, private) {
                     Ok(Some(path))
                         if session::foreground(hwnd)
                             && CANVASES.with_borrow(|all| {
-                                all.get(&hwnd).is_some_and(|v| Some(v.bmp) == identity)
+                                all.get(&hwnd).is_some_and(|v| {
+                                    Some((v.bmp, reannotate::epoch(v))) == identity
+                                })
                             }) =>
                     {
                         feedback(

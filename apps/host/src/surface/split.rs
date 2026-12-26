@@ -43,7 +43,7 @@ struct EditorProcess {
     opened: bool,
     transfer: Option<std::thread::JoinHandle<()>>,
     outcome: Arc<AtomicU8>,
-    pending: Option<(HWND, HBITMAP, bool)>,
+    pending: Option<(HWND, HBITMAP, bool, u64)>,
 }
 thread_local! { static EDITORS:RefCell<Vec<EditorProcess>>=const {RefCell::new(Vec::new())}; }
 
@@ -93,7 +93,7 @@ fn document_pipes(child: &UiChild) -> Option<(std::io::PipeWriter, std::io::Pipe
 
 // Reuse only an existing document review. Do not tear down an edited
 // document when another screenshot cannot be attached.
-fn append(hwnd: HWND, host: HWND, image: Snapshot, bitmap: HBITMAP, pinned: bool) {
+fn append(hwnd: HWND, host: HWND, image: Snapshot, bitmap: HBITMAP, pinned: bool, epoch: u64) {
     let started = EDITORS.with_borrow_mut(|editors| {
         let editor = editors
             .iter_mut()
@@ -142,7 +142,7 @@ fn append(hwnd: HWND, host: HWND, image: Snapshot, bitmap: HBITMAP, pinned: bool
         };
         editor.transfer = Some(worker);
         editor.outcome = outcome;
-        editor.pending = Some((hwnd, bitmap, pinned));
+        editor.pending = Some((hwnd, bitmap, pinned, epoch));
         Some(())
     });
     if started.is_none() {
@@ -185,17 +185,17 @@ fn launch(hwnd: HWND, kind: Kind) {
         );
         return;
     }
-    let Some((image, bitmap, pinned)) = CANVASES.with_borrow(|all| {
+    let Some((image, bitmap, pinned, epoch)) = CANVASES.with_borrow(|all| {
         let c = all.get(&hwnd)?;
         let image = kind.snapshot(c)?;
-        Some((image, c.bmp, c.pinned))
+        Some((image, c.bmp, c.pinned, reannotate::epoch(c)))
     }) else {
         failure(hwnd, "无法生成选区图片");
         return;
     };
     let host = crate::STATE.with_borrow(|s| s.icon.hWnd);
     if existing {
-        append(hwnd, host, image, bitmap, pinned);
+        append(hwnd, host, image, bitmap, pinned, epoch);
         return;
     }
     let launched = std::env::current_exe().and_then(|exe| {
@@ -272,7 +272,7 @@ fn launch(hwnd: HWND, kind: Kind) {
             opened: false,
             transfer: None,
             outcome,
-            pending: Some((hwnd, bitmap, pinned)),
+            pending: Some((hwnd, bitmap, pinned, epoch)),
         })
     });
     if !pinned {
@@ -318,7 +318,7 @@ pub(crate) fn ready(host: HWND, pid: u32, expired: bool) {
         }
         Some((item, result, append))
     });
-    let Some(((hwnd, bmp, pinned), result, append)) = pending else {
+    let Some(((hwnd, bmp, pinned, epoch), result, append)) = pending else {
         return;
     };
     unsafe {
@@ -328,6 +328,14 @@ pub(crate) fn ready(host: HWND, pid: u32, expired: bool) {
         map.get(&hwnd)
             .is_some_and(|c| c.bmp == bmp && c.pinned == pinned)
     }) {
+        return;
+    }
+    if CANVASES.with_borrow(|map| {
+        map.get(&hwnd)
+            .is_some_and(|c| reannotate::epoch(c) != epoch)
+    }) {
+        // A completed hand-off cannot close an editor that changed monitors.
+        reannotate::reflow::reveal(hwnd);
         return;
     }
     if result == transfer::ACCEPTED {
