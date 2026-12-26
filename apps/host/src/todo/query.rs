@@ -1,7 +1,97 @@
 use super::{Board, Filter, Sort, Task, View, day, time_label};
 use std::collections::HashMap;
 
+/// A small, immutable row summary. Refresh with the board revision or clock.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct TaskStatus {
+    pub ready: bool,
+    pub blocks: usize,
+    pub first: Option<u64>,
+    pub unlocks: usize,
+}
+
+impl TaskStatus {
+    pub fn waiting(&self, task: &Task, first: Option<&Task>, at: i64) -> String {
+        if !task.active() {
+            return String::new();
+        }
+        let mut reasons = match (self.blocks, first.filter(|t| Some(t.id) == self.first)) {
+            (0, _) => String::new(),
+            (1, Some(p)) => {
+                platform_win::tr_format!("等待「{}」", "Waiting for “{}”", "等待「{}」", p.title)
+            }
+            (1, None) => platform_win::locale::pick("等待 1 项", "Waiting for 1 task", "等待 1 項")
+                .to_owned(),
+            (n, _) => {
+                platform_win::tr_format!("等待 {} 项", "Waiting for {} tasks", "等待 {} 項", n)
+            }
+        };
+        if let Some(s) = task.start.filter(|&s| s > at) {
+            if !reasons.is_empty() {
+                reasons.push_str(platform_win::locale::pick("，", ", ", "，"));
+            }
+            reasons.push_str(&platform_win::tr_format!(
+                "{} 起可做",
+                "Available from {}",
+                "{} 起可做",
+                time_label(s, at)
+            ));
+        }
+        reasons
+    }
+}
+
 impl Board {
+    /// Build the row cache in O(tasks + edges), without copying any user text.
+    pub fn statuses(&self, at: i64) -> HashMap<u64, TaskStatus> {
+        // First record which tasks are unfinished, independent of their own
+        // prerequisites. Only the final pass converts this flag to readiness.
+        let mut rows: HashMap<_, _> = self
+            .tasks
+            .iter()
+            .map(|t| {
+                (
+                    t.id,
+                    TaskStatus {
+                        ready: t.active(),
+                        ..TaskStatus::default()
+                    },
+                )
+            })
+            .collect();
+        for t in self
+            .tasks
+            .iter()
+            .filter(|t| t.active() && !t.deps.is_empty())
+        {
+            let mut blocks = 0;
+            let mut first = None;
+            for &id in &t.deps {
+                if rows.get(&id).is_some_and(|r| r.ready) {
+                    first.get_or_insert(id);
+                    blocks += 1;
+                }
+            }
+            let row = rows.get_mut(&t.id).unwrap();
+            row.blocks = blocks;
+            row.first = first;
+            if blocks == 1
+                && t.start.is_none_or(|s| s <= at)
+                && let Some(id) = first
+            {
+                rows.get_mut(&id).unwrap().unlocks += 1;
+            }
+        }
+        for t in &self.tasks {
+            let row = rows.get_mut(&t.id).unwrap();
+            row.ready &= row.blocks == 0 && t.start.is_none_or(|s| s <= at);
+            if !row.ready {
+                row.unlocks = 0;
+            }
+        }
+        rows
+    }
+
     pub fn before(&self, id: u64) -> Vec<u64> {
         let Some(t) = self.get(id) else { return vec![] };
         t.deps
@@ -69,35 +159,13 @@ impl Board {
         let Some(t) = self.get(id).filter(|t| t.active()) else {
             return String::new();
         };
-        let mut reasons = Vec::new();
-        match self.blocked_by(id).as_slice() {
-            [] => {}
-            [one] => {
-                if let Some(p) = self.get(*one) {
-                    reasons.push(platform_win::tr_format!(
-                        "等待「{}」",
-                        "Waiting for “{}”",
-                        "等待「{}」",
-                        p.title
-                    ));
-                }
-            }
-            ids => reasons.push(platform_win::tr_format!(
-                "等待 {} 项",
-                "Waiting for {} tasks",
-                "等待 {} 項",
-                ids.len()
-            )),
-        }
-        if let Some(s) = t.start.filter(|&s| s > at) {
-            reasons.push(platform_win::tr_format!(
-                "{} 起可做",
-                "Available from {}",
-                "{} 起可做",
-                time_label(s, at)
-            ));
-        }
-        reasons.join(platform_win::locale::pick("，", ", ", "，"))
+        let ids = self.blocked_by(id);
+        let summary = TaskStatus {
+            blocks: ids.len(),
+            first: ids.first().copied(),
+            ..TaskStatus::default()
+        };
+        summary.waiting(t, summary.first.and_then(|i| self.get(i)), at)
     }
 
     pub fn count(&self, view: View, at: i64) -> usize {
@@ -297,6 +365,45 @@ mod tests {
         assert_eq!(b.unlocks(1, 12), vec![2, 3]);
         assert_eq!(b.blocked_by(4), vec![1, 3]);
         assert!(b.waiting(4, 11).contains('2'));
+    }
+
+    #[test]
+    fn cached_rows_agree_with_individual_queries_across_time_and_reordering() {
+        let mut b = Board::default();
+        for id in 1..=145u64 {
+            let mut deps = vec![id - 1, id / 2, id / 3];
+            deps.retain(|&p| p != 0 && p % 13 != 0 && id % 5 != 0);
+            deps.dedup();
+            b.tasks.push(Task {
+                id,
+                title: format!("Task {id}"),
+                done: (id % 7 == 0).then_some(5),
+                trash: (id % 13 == 0).then_some(10),
+                start: (id % 3 == 0).then_some(12),
+                deps,
+                ..Task::default()
+            });
+        }
+        b.validate().unwrap();
+        for at in [11, 12, 1440] {
+            b.tasks.rotate_left(39);
+            let rows = b.statuses(at);
+            assert_eq!(rows.len(), b.tasks.len());
+            for t in &b.tasks {
+                let row = rows[&t.id];
+                let waiting = row.waiting(t, row.first.and_then(|id| b.get(id)), at);
+                assert_eq!(waiting, b.waiting(t.id, at));
+                assert_eq!(row.ready, b.ready(t.id, at));
+                assert_eq!(row.unlocks, b.unlocks(t.id, at).len());
+                if t.active() {
+                    let ids = b.blocked_by(t.id);
+                    assert_eq!(row.blocks, ids.len());
+                    assert_eq!(row.first, ids.first().copied());
+                } else {
+                    assert_eq!(row, TaskStatus::default());
+                }
+            }
+        }
     }
 
     #[test]

@@ -39,11 +39,7 @@ pub fn time_label(minute: i64, at: i64) -> String {
             if y == time::civil_from_days(day(at)).0 {
                 platform_win::tr_format!("{m}月{d}日", "{m:02}-{d:02}", "{m}月{d}日")
             } else {
-                platform_win::tr_format!(
-                    "{y}年{m}月{d}日",
-                    "{y}-{m:02}-{d:02}",
-                    "{y}年{m}月{d}日"
-                )
+                platform_win::tr_format!("{y}年{m}月{d}日", "{y}-{m:02}-{d:02}", "{y}年{m}月{d}日")
             }
         }
     };

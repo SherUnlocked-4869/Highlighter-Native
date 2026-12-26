@@ -8,6 +8,7 @@ mod export;
 mod import;
 pub mod ingress;
 mod query;
+pub use query::TaskStatus;
 mod recognize;
 pub use recognize::recognize;
 mod repeat;
