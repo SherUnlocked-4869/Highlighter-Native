@@ -9,6 +9,48 @@ fn column() -> Div {
 }
 
 impl Page {
+    fn task_from_step(&mut self, visit: &Arc<()>, time: u64, w: &Window, cx: &mut Context<Self>) {
+        if self.status.active() {
+            return;
+        }
+        let Some(p) = self.player.as_mut() else {
+            return;
+        };
+        let Some(s) = p.steps.as_mut() else {
+            return;
+        };
+        let Some(source) = s.source else {
+            return;
+        };
+        if !Arc::ptr_eq(&s.visit, visit)
+            || s.loading
+            || s.phase != Phase::Edit
+            || s.discard
+            || !s.rows[s.at].included
+            || s.rows[s.at].time != time
+            || s.image.is_none()
+        {
+            return;
+        }
+        let field = s.field.read(cx);
+        if field.composing() || field.selecting() {
+            return;
+        }
+        let result = highlighter_host::todo::ingress::marker(&p.target.id, source, time).and_then(
+            |mut draft| {
+                let caption = field.query().trim();
+                if !caption.is_empty() {
+                    draft.text = caption.to_owned();
+                }
+                crate::todo::import::present(w, draft)
+            },
+        );
+        if let Err(message) = result {
+            s.error = Some(message);
+            cx.notify();
+        }
+    }
+
     pub(in crate::home::recording) fn step_panel(
         &self,
         s: &Review,
@@ -263,6 +305,15 @@ impl Page {
         }
         if editing {
             panel = panel.child(div().w_full().child(s.field.clone()));
+            let visit = s.visit.clone();
+            let time = m.time;
+            bar = bar.child(
+                control("step-todo", "转为待办", false)
+                    .tab_index(0)
+                    .on_click(
+                        cx.listener(move |this, _, w, cx| this.task_from_step(&visit, time, w, cx)),
+                    ),
+            );
             if current_ok {
                 bar = bar.child(note("此步已复核"));
             } else {

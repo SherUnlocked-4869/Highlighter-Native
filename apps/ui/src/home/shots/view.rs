@@ -181,9 +181,13 @@ impl Gallery {
                     .gap_1()
                     .child(
                         div()
-                            .font_weight(gpui::FontWeight::MEDIUM)
-                            .text_size(px(12.5))
-                            .child(item.date.clone()),
+                            .flex().items_center().gap(px(4.))
+                            .child(div().flex_1().min_w_0().text_ellipsis()
+                                .font_weight(gpui::FontWeight::MEDIUM)
+                                .text_size(px(12.5)).child(item.date.clone()))
+                            .child(button(("todo-shot", token), "转为待办")
+                                .flex_none().h(px(22.)).px(px(5.)).tab_index(0)
+                                .on_click(handler(owner, item, Action::Todo))),
                     )
                     .child(
                         div()
@@ -283,6 +287,7 @@ impl Gallery {
         let v = w.viewport_size();
         let index = p.index;
         let count = p.document.version_count();
+        let current = p.item.clone();
         let dpi = w.scale_factor();
         let previous = p.scroll_dpi.replace(dpi);
         if p.zoom && previous != dpi {
@@ -439,6 +444,16 @@ impl Gallery {
                                             })),
                                     )
                                 })
+                                .child(button("todo-viewer", "转为待办").tab_index(0).on_click(
+                                    cx.listener(move |this, _, w, cx| {
+                                        if !this.busy && this.preview.as_ref()
+                                            .is_some_and(|p| p.index == index && p.item.same_file(&current))
+                                        {
+                                            this.todo_from_shot(&current, w);
+                                            cx.notify();
+                                        }
+                                    }),
+                                ))
                                 .child(button("copy-viewer", "复制").on_click(
                                     cx.listener(|this, _, w, cx| this.copy_preview(w, cx)),
                                 ))

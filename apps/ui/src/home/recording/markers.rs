@@ -33,6 +33,24 @@ fn available(p: &PlayerState) -> bool {
     !p.timeline.dragging() && p.time_fields.is_none() && p.pick_zoom.is_none() && !p.exporting
 }
 
+// A task must point to the chosen marker, never the nearest tick sampled
+// while a video plays. Wait until the actual original has been opened.
+fn current_marker(p: &PlayerState) -> Option<host_recording::FrameSource> {
+    if !available(p)
+        || p.playing
+        || p.loading
+        || p.steps.is_some()
+        || p.audio.prompt.is_some()
+        || p.pin_task.is_some()
+        || p.draft.saving
+        || p.draft.blocked
+        || p.markers.binary_search(&p.position_ms).is_err()
+    {
+        return None;
+    }
+    p.presented.map(|point| point.source)
+}
+
 impl Page {
     fn jump_to_marker(&mut self, owner: &Arc<[u64]>, at: u64, cx: &mut Context<Self>) {
         let Some(p) = self.player.as_mut() else {
@@ -87,6 +105,41 @@ impl Page {
         let owner = marks.clone();
         actions = actions.child(if can_review {
             button.on_click(cx.listener(move |this, _, w, cx| this.open_steps(&owner, w, cx)))
+        } else {
+            button
+        });
+        let selected = current_marker(p).filter(|_| can_review);
+        let button = action_button(
+            "marker-todo",
+            tr("转为待办").into(),
+            false,
+            selected.is_some(),
+        );
+        let owner = marks.clone();
+        actions = actions.child(if let Some(source) = selected {
+            button
+                .tab_index(0)
+                .on_click(cx.listener(move |this, _, w, cx| {
+                    if this.status.active() || this.rename.is_some() {
+                        return;
+                    }
+                    let Some(player) = &mut this.player else {
+                        return;
+                    };
+                    if !Arc::ptr_eq(&owner, &player.markers)
+                        || player.position_ms != pos
+                        || current_marker(player) != Some(source)
+                    {
+                        return;
+                    }
+                    if let Err(message) =
+                        highlighter_host::todo::ingress::marker(&player.target.id, source, pos)
+                            .and_then(|draft| crate::todo::import::present(w, draft))
+                    {
+                        player.error = Some(tr(message).to_owned());
+                        cx.notify();
+                    }
+                }))
         } else {
             button
         });

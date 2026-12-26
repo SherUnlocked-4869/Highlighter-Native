@@ -34,6 +34,7 @@ enum Removal {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Action {
     Preview,
+    Todo,
     Copy,
     Address,
     Edit,
@@ -507,6 +508,7 @@ impl Gallery {
         let item = self.items[i].clone();
         self.message.clear();
         match action {
+            Action::Todo => self.todo_from_shot(&item, w),
             Action::Ocr => {
                 if self.index.can_request(&item) {
                     self.enqueue_ocr(Some(id), cx);
@@ -549,6 +551,12 @@ impl Gallery {
             }
         }
         cx.notify();
+    }
+
+    fn todo_from_shot(&mut self, item: &Item, w: &Window) {
+        let result = highlighter_host::todo::ingress::capture(item)
+            .and_then(|draft| crate::todo::import::present(w, draft));
+        self.message = result.err().unwrap_or_default().to_owned();
     }
 
     fn change_version(&mut self, index: usize, w: &mut Window, cx: &mut Context<Self>) {
