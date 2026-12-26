@@ -295,6 +295,12 @@ impl Relay {
                                     !cancelled.load(Ordering::Acquire)
                                         && Instant::now() < until
                                         && (running)()
+                                        && (!gesture
+                                            || selection::toolbar_pending(
+                                                host,
+                                                pid,
+                                                selection::AUTO_READ,
+                                            ))
                                 })?;
                             target = next;
                             Some((next.sequence, text))

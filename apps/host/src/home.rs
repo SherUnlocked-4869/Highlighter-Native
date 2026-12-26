@@ -1,6 +1,7 @@
 //! The home window and tray share the host's session and shortcut registrations.
 use super::*;
 mod capture;
+pub mod manual;
 pub mod snapshot;
 pub use capture::install_capture;
 pub(super) use capture::{HiddenHome, hide_for_capture};
@@ -22,6 +23,8 @@ pub const CLIP_MANAGER: usize = 23;
 pub const CLIP_OWNER: usize = 24;
 pub const OPEN_MODELS: usize = 25;
 pub const RELOAD_CUSTOM: usize = 27;
+pub const SUSPEND_SELECTION_RULES: usize = 79;
+pub const RELOAD_SELECTION_RULES: usize = 80;
 pub const PERSIST_ON: usize = 28;
 pub const PERSIST_OFF: usize = 29;
 pub const CLIP_FALLBACK: usize = 30;
@@ -555,6 +558,9 @@ pub(super) fn dispatch(host: HWND, command: usize, window: HWND) -> isize {
         CLIP_OWNER => return (unsafe { GetForegroundWindow() } == window) as isize,
         CLIP_SAVE => tools::sync_clipboard(),
         RELOAD_CUSTOM => return tools::reload_custom(host) as isize,
+        SUSPEND_SELECTION_RULES | RELOAD_SELECTION_RULES => {
+            return tools::selection_rules(host, command == RELOAD_SELECTION_RULES) as isize;
+        }
         PERSIST_ON | PERSIST_OFF => return crate::ai::transcript::toggle(command == PERSIST_ON),
         CLIP_FALLBACK | WINC_OCR => {
             let (key, enabled) = if command == WINC_OCR {

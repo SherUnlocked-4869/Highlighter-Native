@@ -48,7 +48,7 @@ struct Monitor {
 struct PendingSelection {
     target: Target,
     time: Instant,
-    points: [i32; 4],
+    drag: Drag,
     web: bool,
 }
 
@@ -274,13 +274,17 @@ pub(crate) fn handle(hwnd: HWND) {
                 .is_some_and(|p| p.id() == target.pid)
             && !s.child.as_ref().is_some_and(|p| p.id() == target.pid)
             && !tools.relay.answers.owns(target.pid)
+            && let Some(permit) = tools.selection_rules.permit(target)
         {
             let web = selection::chromium_renderer(unsafe { WindowFromPoint(start) } as usize);
             if unsafe { SetTimer(hwnd, TIMER, if web { 16 } else { 65 }, Some(finish)) } != 0 {
                 monitor.selection = Some(PendingSelection {
                     target,
                     time,
-                    points: [start.x, start.y, end.x, end.y],
+                    drag: Drag {
+                        points: [start.x, start.y, end.x, end.y],
+                        permit,
+                    },
                     web,
                 });
                 return;
@@ -321,7 +325,7 @@ unsafe extern "system" fn finish(host: HWND, _: u32, id: usize, _: u32) {
     if let Some(PendingSelection {
         target,
         time,
-        points,
+        drag,
         ..
     }) = pending
         && time.elapsed() < Duration::from_millis(450)
@@ -330,7 +334,7 @@ unsafe extern "system" fn finish(host: HWND, _: u32, id: usize, _: u32) {
         request_selection(NextToolbar::Replace(
             target,
             time + RESELECT_LIMIT,
-            Some(points),
+            Some(drag),
         ));
     }
 }

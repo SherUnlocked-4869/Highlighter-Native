@@ -1,5 +1,6 @@
-//! A pause belongs to a running process, not to a file name or a persisted PID.
-//! Only an explicit tray request opens process handles. No polling or title capture.
+//! A tray pause belongs to one running process. Persistent exclusions match
+//! the complete image path. Bind an allowed gesture to the process handle
+//! only when a list is configured. Never query a title or poll processes.
 use super::*;
 use std::{
     os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle},
@@ -28,32 +29,115 @@ fn basename(path: &str) -> Option<String> {
     (!label.trim().is_empty()).then(|| label.replace('&', "&&"))
 }
 
-impl Process {
-    fn open(pid: u32) -> Option<Rc<Self>> {
-        unsafe {
-            let handle = OpenProcess(
-                PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_SYNCHRONIZE,
-                0,
-                pid,
-            );
-            if handle.is_null() {
-                return None;
-            }
-            let handle = OwnedHandle::from_raw_handle(handle);
-            let mut path = vec![0u16; 32768];
+fn image(pid: u32) -> Option<(OwnedHandle, String)> {
+    unsafe {
+        let handle = OpenProcess(
+            PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_SYNCHRONIZE,
+            0,
+            pid,
+        );
+        if handle.is_null() {
+            return None;
+        }
+        let handle = OwnedHandle::from_raw_handle(handle);
+        let mut path = vec![0u16; 512];
+        loop {
             let mut size = path.len() as u32;
             if QueryFullProcessImageNameW(handle.as_raw_handle(), 0, path.as_mut_ptr(), &mut size)
-                == 0
+                != 0
             {
+                let path = String::from_utf16(&path[..size as usize]).ok()?;
+                return Some((handle, path));
+            }
+            if GetLastError() != ERROR_INSUFFICIENT_BUFFER || path.len() == 32768 {
                 return None;
             }
-            let label = basename(&String::from_utf16_lossy(&path[..size as usize]))?;
-            Some(Rc::new(Self { pid, handle, label }))
+            path.resize(32768, 0);
         }
+    }
+}
+
+fn live(handle: &OwnedHandle) -> bool {
+    unsafe { WaitForSingleObject(handle.as_raw_handle(), 0) == WAIT_TIMEOUT }
+}
+
+impl Process {
+    fn open(pid: u32) -> Option<Rc<Self>> {
+        let (handle, path) = image(pid)?;
+        let label = basename(&path)?;
+        Some(Rc::new(Self { pid, handle, label }))
     }
 
     fn live(&self) -> bool {
-        unsafe { WaitForSingleObject(self.handle.as_raw_handle(), 0) == WAIT_TIMEOUT }
+        live(&self.handle)
+    }
+}
+
+#[derive(Default)]
+pub(super) struct Policy {
+    generation: u64,
+    rules: Option<home::manual::List>,
+}
+
+pub(super) struct Permit<Handle = OwnedHandle> {
+    pub(super) pid: u32,
+    generation: u64,
+    process: Option<Handle>,
+}
+
+impl Policy {
+    pub(super) fn replace(&mut self, rules: Option<home::manual::List>) {
+        self.generation = self.generation.wrapping_add(1);
+        self.rules = rules;
+    }
+
+    // This runs on the host window thread after the low-level hook has
+    // returned. No process enumeration, disk lookup or stored PID.
+    pub(super) fn permit(&self, target: Target) -> Option<Permit> {
+        self.inspect(target.pid, || {
+            let (process, path) = image(target.pid)?;
+            let original = Origin(target.window, target.pid, target.thread);
+            (live(&process) && Origin::read(target.window as HWND) == Some(original))
+                .then_some((process, path))
+        })
+    }
+
+    fn inspect<H>(
+        &self,
+        pid: u32,
+        image: impl FnOnce() -> Option<(H, String)>,
+    ) -> Option<Permit<H>> {
+        let rules = self.rules.as_ref()?;
+        let process = if rules.is_empty() {
+            None
+        } else {
+            let (handle, path) = image()?;
+            if !rules.allows(&path) {
+                return None;
+            }
+            Some(handle)
+        };
+        Some(Permit {
+            pid,
+            process,
+            generation: self.generation,
+        })
+    }
+
+    fn valid<H>(&self, permit: &Permit<H>, pid: u32, running: impl FnOnce(&H) -> bool) -> bool {
+        self.generation == permit.generation
+            && permit.pid == pid
+            && self
+                .rules
+                .as_ref()
+                .is_some_and(|rules| match &permit.process {
+                    Some(handle) => running(handle),
+                    None => rules.is_empty(),
+                })
+    }
+
+    pub(super) fn accepts(&self, permit: &Permit, pid: u32) -> bool {
+        self.valid(permit, pid, live)
     }
 }
 
@@ -245,6 +329,39 @@ mod tests {
     use super::*;
 
     #[test]
+    fn manual_list_binds_the_original_process_and_revokes_every_old_generation() {
+        use home::manual::List;
+        const EXCLUDED: &str = r"D:\Synthetic\Private\app.exe";
+        const OTHER: &str = r"D:\Synthetic\Public\app.exe";
+        let mut policy = Policy::default();
+        // Unreadable storage is distinct from a missing (empty) value.
+        assert!(policy.inspect::<u32>(71, || panic!()).is_none());
+        policy.replace(Some(List::default()));
+        let prior = policy
+            .inspect::<u32>(71, || panic!("empty list must not open a process"))
+            .unwrap();
+        assert!(policy.valid(&prior, 71, |_| panic!()));
+        let configured = List::synthetic(EXCLUDED);
+        policy.replace(Some(configured.clone()));
+        assert!(!policy.valid(&prior, 71, |_| true));
+        assert!(policy.inspect::<u32>(71, || None).is_none());
+        assert!(policy.inspect(71, || Some((1, "app.exe".into()))).is_none());
+        assert!(policy.inspect(71, || Some((1, EXCLUDED.into()))).is_none());
+        let permit = policy.inspect(71, || Some((1, OTHER.into()))).unwrap();
+        assert!(policy.valid(&permit, 71, |handle| *handle == 1));
+        assert!(!policy.valid(&permit, 72, |_| true));
+        // A new process with the same PID cannot make the old handle live.
+        assert!(!policy.valid(&permit, 71, |handle| *handle == 2));
+        assert!(policy.inspect(71, || Some((2, EXCLUDED.into()))).is_none());
+        policy.replace(None);
+        assert!(!policy.valid(&permit, 71, |_| true));
+        policy.replace(Some(configured));
+        assert!(!policy.valid(&permit, 71, |_| true));
+        policy.replace(Some(List::default()));
+        assert!(policy.inspect::<u32>(71, || panic!()).is_some());
+    }
+
+    #[test]
     fn manual_requests_and_other_processes_survive_cancellation() {
         let target = Target {
             pid: 71,
@@ -258,7 +375,11 @@ mod tests {
         let mut manual = NextToolbar::hotkey(Some(target), now);
         manual.cancel_automatic(71, Some(71));
         assert!(manual.take_fresh(true, now, || Some(target)) == Some(target));
-        let mut queued = NextToolbar::Replace(target, now + RESELECT_LIMIT, Some([0; 4]));
+        let mut queued = NextToolbar::Replace(
+            target,
+            now + RESELECT_LIMIT,
+            Some(Drag::sample(target, [0; 4])),
+        );
         queued.cancel_automatic(99, Some(99));
         assert_eq!(queued.automatic_pid(), Some(71));
         queued.cancel_automatic(71, None);

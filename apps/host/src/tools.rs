@@ -26,6 +26,23 @@ const TOOLBAR_LIMIT: Duration = Duration::from_secs(20);
 const RESELECT_LIMIT: Duration = Duration::from_secs(2);
 pub(super) const TOOLBAR_EXITED: u32 = WM_APP + 48;
 
+struct Drag {
+    points: [i32; 4],
+    permit: pause::Permit,
+}
+
+#[cfg(test)]
+impl Drag {
+    fn sample(target: Target, points: [i32; 4]) -> Self {
+        let mut policy = pause::Policy::default();
+        policy.replace(Some(Default::default()));
+        Self {
+            points,
+            permit: policy.permit(target).unwrap(),
+        }
+    }
+}
+
 // One slot, no text. A later invalid hotkey or disabling the binding also
 // discards an earlier request that is still waiting for the old process.
 #[derive(Default)]
@@ -33,7 +50,7 @@ enum NextToolbar {
     #[default]
     Idle,
     Dismiss,
-    Replace(Target, Instant, Option<[i32; 4]>),
+    Replace(Target, Instant, Option<Drag>),
 }
 
 impl NextToolbar {
@@ -76,7 +93,7 @@ impl NextToolbar {
 
 struct Toolbar {
     child: TimedChild,
-    automatic_pid: Option<u32>,
+    automatic: Option<pause::Permit>,
     window: usize,
     next: NextToolbar,
 }
@@ -124,16 +141,24 @@ pub(super) struct Tools {
     keys: keys::Keys,
     automatic: gesture::Automatic,
     pauses: pause::Session,
+    selection_rules: pause::Policy,
     actions: ToolbarSettings,
     custom: Vec<(Tool, String, usize)>,
 }
 
 impl Tools {
+    fn allows_gesture(&self, permit: &pause::Permit, pid: u32) -> bool {
+        self.automatic.active()
+            && !self.pauses.blocked(pid)
+            && self.selection_rules.accepts(permit, pid)
+    }
+
     fn cancel_automatic(&mut self, hwnd: HWND, pid: u32) {
         self.automatic.cancel_process(hwnd, pid);
         if let Some(bar) = &mut self.toolbar {
-            bar.next.cancel_automatic(pid, bar.automatic_pid);
-            if bar.automatic_pid == Some(pid) {
+            let running = bar.automatic.as_ref().map(|permit| permit.pid);
+            bar.next.cancel_automatic(pid, running);
+            if running == Some(pid) {
                 self.relay.cancel_toolbar();
                 bar.dismiss_if_ready();
             }
@@ -284,6 +309,36 @@ pub(super) fn reload_custom(hwnd: HWND) -> bool {
         tools.dismiss(hwnd);
         tools.custom = crate::ai::custom_buttons(tools.actions);
         true
+    })
+}
+
+// Suspend before the home process changes the encrypted value. A failed
+// reload cannot leave a previously allowed reader active. Keep manual
+// hotkeys and temporary, handle-bound tray pauses independent.
+pub(super) fn selection_rules(hwnd: HWND, reload: bool) -> bool {
+    let rules = reload.then(home::manual::List::load).and_then(Result::ok);
+    let ready = !reload || rules.is_some();
+    STATE.with_borrow_mut(|s| {
+        let Some(tools) = s.tools.as_mut() else {
+            return false;
+        };
+        tools.selection_rules.replace(rules);
+        if let Some(bar) = &mut tools.toolbar {
+            if bar.next.automatic_pid().is_some()
+                || bar.automatic.is_some() && matches!(bar.next, NextToolbar::Idle)
+            {
+                bar.next = NextToolbar::Dismiss;
+            }
+            if bar.automatic.is_some() {
+                tools.relay.cancel_toolbar();
+            }
+            bar.dismiss_if_ready();
+        }
+        if reload && tools.automatic.enabled {
+            // A new monitor also drops old button-downs and timer callbacks.
+            tools.automatic.configure(hwnd, true);
+        }
+        ready
     })
 }
 
@@ -461,9 +516,8 @@ fn request_selection(request: NextToolbar) {
         let Some(tools) = s.tools.as_mut() else {
             return;
         };
-        if request
-            .automatic_pid()
-            .is_some_and(|id| tools.pauses.blocked(id))
+        if let NextToolbar::Replace(target, _, Some(drag)) = &request
+            && !tools.allows_gesture(&drag.permit, target.pid)
         {
             return;
         }
@@ -491,14 +545,14 @@ pub(super) fn toolbar_pending(pid: usize, mode: isize) -> bool {
                         && tools.toolbar.as_ref().is_some_and(|bar| {
                             bar.child.pid as usize == pid
                                 && matches!(bar.next, NextToolbar::Idle)
-                                && bar.automatic_pid.is_none_or(|id| {
-                                    tools.automatic.active() && !tools.pauses.blocked(id)
+                                && bar.automatic.as_ref().is_none_or(|permit| {
+                                    tools.allows_gesture(permit, permit.pid)
                                 })
                                 && match mode {
                                     0 => bar.window == 0,
-                                    selection::AUTO_READ => bar.automatic_pid.is_some(),
+                                    selection::AUTO_READ => bar.automatic.is_some(),
                                     selection::WINC_READ => {
-                                        bar.automatic_pid.is_some()
+                                        bar.automatic.is_some()
                                             && crate::home::winc_ocr_allowed()
                                     }
                                     _ => false,
@@ -545,10 +599,8 @@ impl Tools {
             NextToolbar::Replace(_, until, _) => Trace::dispatch((*until - RESELECT_LIMIT).elapsed()),
             _ => Trace::default(),
         };
-        let gesture = match &next {
-            NextToolbar::Replace(_, _, Some([x1, y1, x2, y2])) => {
-                Some(format!("--selection-gesture:{x1}:{y1}:{x2}:{y2}"))
-            }
+        let drag = match &mut next {
+            NextToolbar::Replace(_, _, drag) => drag.take(),
             _ => None,
         };
         let Some(target) =
@@ -556,9 +608,16 @@ impl Tools {
         else {
             return;
         };
-        if gesture.is_some() && (!self.automatic.active() || self.pauses.blocked(target.pid)) {
+        if drag
+            .as_ref()
+            .is_some_and(|drag| !self.allows_gesture(&drag.permit, target.pid))
+        {
             return;
         }
+        let gesture = drag.as_ref().map(|d| {
+            let [x1, y1, x2, y2] = d.points;
+            format!("--selection-gesture:{x1}:{y1}:{x2}:{y2}")
+        });
         let until = Instant::now() + TOOLBAR_LIMIT;
         let options = format!("--toolbar-actions:{}", self.actions.encode());
         let snapshot = target.session_args();
@@ -594,7 +653,7 @@ impl Tools {
         }
         self.toolbar = launched.ok().map(|child| Toolbar {
             child,
-            automatic_pid: gesture.is_some().then_some(target.pid),
+            automatic: drag.map(|drag| drag.permit),
             window: 0,
             next: NextToolbar::Idle,
         });
@@ -612,7 +671,13 @@ fn first_selection_before_copy_can_launch_but_never_survives_a_copy() {
         sequence: 0,
         owner: 0,
     };
-    let drag = || NextToolbar::Replace(first, now + RESELECT_LIMIT, Some([2, 8, 72, 8]));
+    let drag = || {
+        NextToolbar::Replace(
+            first,
+            now + RESELECT_LIMIT,
+            Some(Drag::sample(first, [2, 8, 72, 8])),
+        )
+    };
     assert!(first.external(10));
     for mut pending in [drag(), NextToolbar::hotkey(Some(first), now)] {
         assert!(pending.take_fresh(true, now, || Some(first)) == Some(first));

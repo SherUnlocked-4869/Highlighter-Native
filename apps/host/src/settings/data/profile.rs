@@ -159,6 +159,13 @@ fn tray_quick_capture_is_optional_and_strictly_boolean() {
 }
 
 #[test]
+fn manual_selection_paths_are_local_and_never_part_of_a_profile() {
+    let key = crate::home::manual::KEY;
+    assert!(fields().all(|(name, _)| name != key));
+    assert!(!valid(&Profile::from([(key.to_owned(), Some(vec![1]))])));
+}
+
+#[test]
 fn selection_ocr_consent_is_never_restored_from_a_profile() {
     let profile = Profile::from([(
         "SelectionWincOcr".to_owned(),
@@ -267,6 +274,8 @@ pub(super) fn publish(
 }
 
 pub(super) fn reset() -> Result<(), &'static str> {
+    // Keep local manual-selection exclusions. Only the dedicated list
+    // manager can remove them after explaining that automatic reads resume.
     transaction(|key| {
         fields().all(|(name, _)| set_value(key, &name, REG_BINARY, None))
             && [

@@ -208,6 +208,7 @@ pub(super) fn lookup(key: &str) -> Option<(&'static str, &'static str)> {
         "选中文本后显示已启用的快捷操作" => ("Shows the enabled quick actions after text is selected", "選取文字後顯示已啟用的快捷操作"),
         "剪贴板兼容模式" => ("Clipboard compatibility mode", "剪貼簿相容模式"),
         "Winc 划词识字" => ("Winc selection OCR", "Winc 劃詞識字"),
+        "仅手动划词的应用" => ("Apps with manual selection only", "僅手動劃詞的應用程式"),
         "在本机识别 Winc 选区图像，请先核对预览。需开启自动划词和文字识别" => {
             (
                 "Reads the highlighted area in Winc locally. Check the preview first. Requires automatic selection and OCR.",
@@ -328,7 +329,7 @@ pub(super) fn lookup(key: &str) -> Option<(&'static str, &'static str)> {
         "更改软件数据目录并重启？" => ("Change the app data folder and restart?", "變更軟體資料目錄並重新啟動？"),
         "更改并重启" => ("Change and restart", "變更並重新啟動"),
         "确定恢复默认设置？" => ("Restore the default settings?", "確定還原預設設定？"),
-        "将清除快捷键、模型与 API 密钥、自定义功能和个人偏好。数据目录及历史文件保留。重启将关闭贴图和编辑窗口，请先保存工作。" => ("This clears shortcuts, models, API keys, custom actions and preferences. Your data folder and history will be kept. Save your work before restarting. Pinned images and editors will close.", "將清除快速鍵、模型與 API 金鑰、自訂功能和個人偏好。資料目錄及歷史檔案保留。重新啟動將關閉貼圖和編輯視窗，請先儲存工作。"),
+        "将清除快捷键、模型与 API 密钥、自定义功能和个人偏好。保留数据目录、历史文件和仅手动划词的应用名单。重启将关闭贴图和编辑窗口，请先保存工作。" => ("This clears shortcuts, models, API keys, custom actions and preferences. Your data folder, history and manual-only selection list will be kept. Save your work before restarting. Pinned images and editors will close.", "將清除快速鍵、模型與 API 金鑰、自訂功能和個人偏好。保留資料目錄、歷史檔案和僅手動劃詞的應用程式名單。重新啟動將關閉貼圖和編輯視窗，請先儲存工作。"),
         "恢复并重启" => ("Reset and restart", "還原並重新啟動"),
         "正在处理，请等待应用重启。" => ("Working… Wait for the app to restart.", "正在處理，請等候應用程式重新啟動。"),
         "确定清空截图历史并删除对应图片文件？" => ("Clear the capture history and delete the matching image files?", "確定清空截圖歷史並刪除對應圖片檔案？"),

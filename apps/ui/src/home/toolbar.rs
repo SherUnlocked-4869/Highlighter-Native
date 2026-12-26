@@ -1,6 +1,8 @@
 use platform_win::locale::tr;
 use super::*;
 use platform_win::selection::Tool;
+mod exclusions;
+pub(super) use exclusions::Manual;
 
 pub(super) fn group() -> Div {
     div()
@@ -270,6 +272,7 @@ impl Home {
             .child(note("自定义工具栏顺序、内置提示词和你自己的 AI 功能。").text_size(px(13.)))
             .child(heading("工具栏"))
             .child(basics)
+            .child(self.manual_section(cx))
             .child(order_heading(self.spot("功能与顺序", heading("功能与顺序"))));
         let buttons = self.ordered_tools();
         let total = buttons.len();

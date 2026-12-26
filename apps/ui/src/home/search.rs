@@ -22,6 +22,7 @@ const FIELDS: &[(usize, usize, &str, &str)] = &[
         "启用划词工具栏 自动划词 按应用暂停自动划词 恢复自动划词 托盘 pause automatic selection per app",
     ),
     (1, 0, "剪贴板兼容模式", ""),
+    (1, 0, "仅手动划词的应用", "应用排除 划词排除 手动名单 关闭自动划词 应用路径 例外程序 僅手動劃詞 manual selection exclusions exe"),
     (
         1,
         0,
@@ -816,6 +817,7 @@ mod tests {
         for (query, route, field) in [
             ("通用 功能模块 启用文字识别", Route(3, 1), "启用文字识别"),
             ("按应用暂停自动划词", Route(1, 0), "启用自动划词"),
+            ("划词排除", Route(1, 0), "仅手动划词的应用"),
             ("录屏标记", Route(11, 0), "整理图文步骤"),
         ] {
             assert!(

@@ -253,6 +253,11 @@ fn run() -> Option<()> {
         screen()?
     };
     let source = watch::Source::start(target, desktop)?;
+    // A list edit can revoke an already launched automatic reader while
+    // it connects to the host. Check before creating or querying UIA.
+    if gesture.is_some() && !pipe.as_ref().is_some_and(|p| source.pending(p, 0)) {
+        return None;
+    }
     let (_apartment, client) = automation()?;
     #[cfg(feature = "selection-timing")]
     trace.mark(Stage::UiaBegin);
@@ -286,7 +291,8 @@ fn run() -> Option<()> {
         None if fallbacks.clipboard
             && gesture.is_none_or(|g| g.starts_in(target.focus))
             && Instant::now() < until
-            && source.anchored() =>
+            && source.anchored()
+            && (gesture.is_none() || pipe.as_ref().is_some_and(|p| source.pending(p, 0))) =>
         {
             uia::Selection::from_edit(&client, target, desktop, pipe.as_mut()?)?
         }

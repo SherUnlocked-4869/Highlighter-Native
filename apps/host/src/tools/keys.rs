@@ -217,6 +217,7 @@ pub(crate) fn restore(hwnd: HWND, options: u32) {
                 )
             });
         t.custom = crate::ai::custom_buttons(t.actions);
+        t.selection_rules.replace(home::manual::List::load().ok());
         t.automatic.configure(hwnd, options & 256 != 0);
     });
 }
