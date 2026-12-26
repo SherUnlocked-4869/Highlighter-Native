@@ -17,7 +17,7 @@ pub(super) const RECEIPT: &str = "publication-v1.json";
 const MAX_RECEIPT: u64 = 16 * 1024;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-struct Stamp {
+pub(super) struct Stamp {
     volume: u32,
     index: u64,
     created: u64,
@@ -25,18 +25,37 @@ struct Stamp {
     bytes: u64,
 }
 
-fn stamp(path: &Path) -> io::Result<Stamp> {
+impl Stamp {
+    pub(super) fn same_file(self, other: Self) -> bool {
+        (self.volume, self.index, self.created) == (other.volume, other.index, other.created)
+    }
+
+    // Windows may inherit a recently deleted namesake's creation time on
+    // rename. Keep the file ID, volume, size and last write checks intact.
+    pub(super) fn moved_to(self, found: Self) -> bool {
+        found == Self { created: found.created, ..self }
+    }
+}
+
+pub(super) fn stamp(path: &Path) -> io::Result<Stamp> {
     if fs::symlink_metadata(path)?.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
         return Err(io::ErrorKind::InvalidData.into());
     }
-    let file = fs::File::open(path)?;
+    let value = opened_stamp(&fs::File::open(path)?)?;
+    if value.bytes == 0 {
+        return Err(io::ErrorKind::InvalidData.into());
+    }
+    Ok(value)
+}
+
+pub(super) fn opened_stamp(file: &fs::File) -> io::Result<Stamp> {
     let meta = file.metadata()?;
     let mut info = BY_HANDLE_FILE_INFORMATION::default();
     if unsafe { GetFileInformationByHandle(file.as_raw_handle(), &mut info) } == 0 {
         return Err(io::Error::last_os_error());
     }
     let index = (u64::from(info.nFileIndexHigh) << 32) | u64::from(info.nFileIndexLow);
-    if !meta.is_file() || meta.len() == 0 || index == 0 {
+    if !meta.is_file() || index == 0 || info.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
         return Err(io::ErrorKind::InvalidData.into());
     }
     Ok(Stamp {
@@ -116,7 +135,7 @@ impl Ticket {
         let mut wav = [None, None];
         for (i, name) in tracks::RAW.iter().enumerate() {
             let path = session.join(name);
-            if captured & (1 << i) != 0 && path.try_exists()? {
+            if captured & (1 << i) != 0 && path.try_exists()? && !partials::unfinished(session, i) {
                 let meta = fs::metadata(&path)?;
                 if meta.len() > 44 {
                     wav[i] = Some(stamp(&path)?);
@@ -248,15 +267,8 @@ impl Ticket {
                 });
             }
         }
-        // Windows can inherit the creation time of a recently removed
-        // namesake on rename. Verify the file ID, volume, size and write time.
         let found = stamp(&dest).map_err(|_| Issue::Conflict)?;
-        if found
-            != (Stamp {
-                created: found.created,
-                ..stamp_ready
-            })
-        {
+        if !stamp_ready.moved_to(found) {
             return Err(Issue::Conflict);
         }
         Ok(dest)

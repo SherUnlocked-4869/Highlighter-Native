@@ -68,7 +68,7 @@ pub(super) struct MixTrack {
 /// file. Run on a dedicated thread; failures leave the caller to publish the
 /// video and any remaining tracks.
 pub(super) fn capture(
-    wav_path: &Path,
+    file: &mut File,
     source: Source,
     device_id: &str,
     stop: Arc<AtomicBool>,
@@ -79,13 +79,13 @@ pub(super) fn capture(
     if !initialized {
         return Err("CoInitializeEx failed".to_owned());
     }
-    let result = capture_endpoint(wav_path, source, device_id, stop, paused, clock);
+    let result = capture_endpoint(file, source, device_id, stop, paused, clock);
     unsafe { CoUninitialize() };
     result
 }
 
 fn capture_endpoint(
-    wav_path: &Path,
+    file: &mut File,
     source: Source,
     device_id: &str,
     stop: Arc<AtomicBool>,
@@ -116,6 +116,13 @@ fn capture_endpoint(
     if format_ptr.is_null() {
         return Err(format!("{name} empty mix format"));
     }
+    struct MixFormat(*mut WAVEFORMATEX);
+    impl Drop for MixFormat {
+        fn drop(&mut self) {
+            unsafe { CoTaskMemFree(Some(self.0.cast())) }
+        }
+    }
+    let _format_owner = MixFormat(format_ptr);
     let format = unsafe { *format_ptr };
     let block_align = format.nBlockAlign.max(1) as usize;
     let average_rate = format.nAvgBytesPerSec.max(1);
@@ -143,7 +150,6 @@ fn capture_endpoint(
     }
     let capture: IAudioCaptureClient =
         unsafe { client.GetService() }.map_err(|e| format!("{name} capture service: {e}"))?;
-    let mut file = File::create(wav_path).map_err(|e| format!("{name} create wav: {e}"))?;
     let mut header = Vec::with_capacity(28 + format_bytes.len());
     header.extend_from_slice(b"RIFF");
     header.extend_from_slice(&0u32.to_le_bytes());
@@ -157,18 +163,12 @@ fn capture_endpoint(
     let data_size_pos = 24u64 + format_bytes.len() as u64;
     let mut data_len = 0u64;
     unsafe { client.Start() }.map_err(|e| format!("{name} start: {e}"))?;
+    super::inputs::report(source, true);
     loop {
         if stop.load(Ordering::Acquire) {
             break;
         }
-        drain(
-            &capture,
-            &mut data_len,
-            &mut file,
-            block_align,
-            source,
-            name,
-        )?;
+        drain(&capture, &mut data_len, file, block_align, source, name)?;
         if paused.load(Ordering::Acquire) {
             thread::sleep(Duration::from_millis(10));
             continue;
@@ -177,7 +177,7 @@ fn capture_endpoint(
         let written = Duration::from_secs_f64(data_len as f64 / average_rate as f64);
         if target > written + Duration::from_millis(45) {
             pad_silence(
-                &mut file,
+                file,
                 &mut data_len,
                 block_align,
                 average_rate,
@@ -191,7 +191,7 @@ fn capture_endpoint(
     let written = Duration::from_secs_f64(data_len as f64 / average_rate as f64);
     if total_active > written + Duration::from_millis(45) {
         pad_silence(
-            &mut file,
+            file,
             &mut data_len,
             block_align,
             average_rate,
@@ -499,25 +499,29 @@ fn drain(
             Source::System => (&rec.system_muted, &rec.system_after),
         };
         let muted = mute.load(Ordering::Acquire) || stamp < resume.load(Ordering::Acquire) as u64;
-        if !rec.paused.load(Ordering::Acquire)
-            && !rec.stop.load(Ordering::Acquire)
-            && stamp >= after
-            && frames > 0
-        {
-            let bytes = (frames as usize)
-                .saturating_mul(block_align)
-                .min(16 * 1024 * 1024);
-            if muted || data.is_null() || flags & AUDCLNT_BUFFERFLAGS_SILENT.0 as u32 != 0 {
-                write_silence(file, data_len, bytes)?;
-            } else {
-                let slice = unsafe { std::slice::from_raw_parts(data, bytes) };
-                file.write_all(slice)
-                    .map_err(|e| format!("{name} write audio: {e}"))?;
-                *data_len += bytes as u64;
+        let write = (|| -> Result<(), String> {
+            if !rec.paused.load(Ordering::Acquire)
+                && !rec.stop.load(Ordering::Acquire)
+                && stamp >= after
+                && frames > 0
+            {
+                let bytes = (frames as usize)
+                    .saturating_mul(block_align)
+                    .min(16 * 1024 * 1024);
+                if muted || data.is_null() || flags & AUDCLNT_BUFFERFLAGS_SILENT.0 as u32 != 0 {
+                    write_silence(file, data_len, bytes)?;
+                } else {
+                    let slice = unsafe { std::slice::from_raw_parts(data, bytes) };
+                    file.write_all(slice)
+                        .map_err(|e| format!("{name} write audio: {e}"))?;
+                    *data_len += bytes as u64;
+                }
             }
-        }
+            Ok(())
+        })();
         unsafe { capture.ReleaseBuffer(frames) }
             .map_err(|e| format!("{name} release buffer: {e}"))?;
+        write?;
     }
 }
 
@@ -563,7 +567,14 @@ pub(super) fn mux(ffmpeg: &Path, video: &Path, tracks: &[MixTrack], output: &Pat
         command.arg("-i").arg(&track.path);
     }
     command.args([
-        "-filter_complex", &filter, "-map", "0:v:0", "-map", "[aout]", "-c:v", "copy",
+        "-filter_complex",
+        &filter,
+        "-map",
+        "0:v:0",
+        "-map",
+        "[aout]",
+        "-c:v",
+        "copy",
     ]);
     if output.extension().is_some_and(|ext| ext == "webm") {
         command.args(["-c:a", "libvorbis", "-q:a", "5"]);

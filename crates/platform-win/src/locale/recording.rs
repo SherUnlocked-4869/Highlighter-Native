@@ -1,6 +1,13 @@
 //! Video recording workbench and first-slice status captions (zh-CN / en / zh-TW).
 pub(super) fn lookup(key: &str) -> Option<(&'static str, &'static str)> {
     Some(match key {
+        "麦克风采集中断" => ("Microphone interrupted", "麥克風擷取中斷"),
+        "系统声音采集中断" => ("System audio interrupted", "系統聲音擷取中斷"),
+        "系统声与麦克风采集中断" => ("Audio inputs interrupted", "系統聲與麥克風擷取中斷"),
+        "麦克风片段已另存至录制目录下的 PartialAudio，未混入视频。" => ("A partial microphone track was saved in PartialAudio under the recording folder. It is not in the video.", "麥克風片段已另存至錄製目錄下的 PartialAudio，未混入影片。"),
+        "系统声音片段已另存至录制目录下的 PartialAudio，未混入视频。" => ("A partial system track was saved in PartialAudio under the recording folder. It is not in the video.", "系統聲音片段已另存至錄製目錄下的 PartialAudio，未混入影片。"),
+        "两条中断音轨已另存至录制目录下的 PartialAudio，未混入视频。" => ("Both partial tracks were saved in PartialAudio under the recording folder. They are not in the video.", "兩條中斷音軌已另存至錄製目錄下的 PartialAudio，未混入影片。"),
+        "部分音轨暂未另存，请重试中断录制恢复。" => ("Some partial tracks could not be saved. Retry interrupted recording recovery.", "部分音軌暫未另存，請重試中斷錄製復原。"),
         "自定义颜色" => ("Custom color", "自訂顏色"),
         "局部放大" => ("Zooms", "局部放大"),
         "局部放大参数无效" => ("Invalid zoom settings", "局部放大參數無效"),

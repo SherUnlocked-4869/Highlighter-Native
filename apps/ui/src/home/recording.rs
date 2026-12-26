@@ -1434,6 +1434,15 @@ impl Render for Page {
                     .when_some(audio_warning, |row, text| {
                         row.child(note(text).text_color(rgb(0xb56a00)))
                     })
+                    .when_some(self.status.input_warning().filter(|_| !self.status.audio_known), |row, text| {
+                        row.child(note(tr(text)).text_color(rgb(0xb56a00)))
+                    })
+                    .when_some(self.status.fragment_notice(), |row, text| {
+                        row.child(note(tr(text)).text_color(rgb(0xb56a00)))
+                    })
+                    .when(self.status.partial_pending != 0 && self.pending_recovery != 0, |row| {
+                        row.child(note(tr("部分音轨暂未另存，请重试中断录制恢复。")).text_color(rgb(0xb56a00)))
+                    })
             });
         let storage = self.storage_card(cx);
         let microphone_id = self.settings.audio_microphone_device_id.trim();
@@ -1621,7 +1630,7 @@ impl Render for Page {
             .when(show_probe, |page| {
                 page.child(note("正在读取录制信息…"))
             })
-            .when(self.player.is_none() || self.status.active(), |page| {
+            .when(self.player.is_none() || self.status.active() || self.status.capture_failed != 0, |page| {
                 page.when_some(status_group, |page, section| page.child(section))
             })
             .when_some(self.message.clone(), |page, message| {

@@ -5,11 +5,11 @@ use super::*;
 
 fn set_error(code: u8) {
     if let Ok(mut status) = recorder().status.lock() {
-        status.phase = PHASE_ERROR;
-        status.error_code = code;
-        status.audio_tracks = 0;
-        status.audio_warning = 0;
-        status.audio_known = false;
+        *status = Status {
+            phase: PHASE_ERROR,
+            error_code: code,
+            ..Default::default()
+        };
     }
 }
 pub fn status() -> Status {

@@ -37,6 +37,9 @@ struct Recovery {
     failed: usize,
     incomplete: usize,
     conflicts: usize,
+    fragments: usize,
+    invalid: usize,
+    unsaved: usize,
 }
 
 impl Recovery {
@@ -46,11 +49,15 @@ impl Recovery {
             failed: (reply >> 16) & 0xff,
             incomplete: (reply >> 24) & 0xff,
             conflicts: (reply >> 32) & 0xff,
+            fragments: (reply >> 40) & 0xff,
+            invalid: (reply >> 48) & 0xff,
+            unsaved: (reply >> 56) & 0x7f,
         })
     }
 
     fn pending(&self, scanned: usize) -> usize {
         scanned.max(self.failed + self.incomplete + self.conflicts)
+            .max(usize::from(self.unsaved > 0))
     }
 
     fn message(&self, pending: usize) -> String {
@@ -87,7 +94,25 @@ impl Recovery {
                 n = self.conflicts
             ));
         }
-        if pending > self.pending(0) {
+        if self.fragments > 0 {
+            parts.push(platform_win::tr_format!(
+                "{n} 条中断音轨另存至录制目录下的 PartialAudio，未混入视频",
+                "{n} partial tracks saved in PartialAudio under the recording folder, separate from the video",
+                "{n} 條中斷音軌另存至錄製目錄下的 PartialAudio，未混入影片",
+                n = self.fragments
+            ));
+        }
+        if self.invalid > 0 {
+            parts.push(platform_win::tr_format!(
+                "{n} 条空白或损坏的中断音轨未使用",
+                "{n} empty or damaged partial tracks skipped",
+                "{n} 條空白或損壞的中斷音軌未使用",
+                n = self.invalid
+            ));
+        }
+        if self.unsaved > 0 {
+            parts.push(tr("部分音轨暂未另存，请重试中断录制恢复。").to_owned());
+        } else if pending > self.pending(0) {
             parts.push(tr("仍有录制待处理，请重试恢复。").to_owned());
         }
         if parts.is_empty() {
@@ -266,7 +291,10 @@ mod tests {
                 done: 4,
                 failed: 3,
                 incomplete: 2,
-                conflicts: 1
+                conflicts: 1,
+                fragments: 0,
+                invalid: 0,
+                unsaved: 0,
             }
         );
         assert_eq!(result.pending(0), 6);

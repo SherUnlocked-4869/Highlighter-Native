@@ -47,8 +47,31 @@ pub struct Status {
     pub audio_warning: u8,
     pub audio_known: bool,
     pub countdown_secs: u8,
+    /// Bit masks for the system source (1) and microphone (2). These are
+    /// distinct from the streams actually present in the published video.
+    pub capture_failed: u8,
+    pub partial_audio: u8,
+    pub partial_pending: u8,
 }
 impl Status {
+    pub fn input_warning(&self) -> Option<&'static str> {
+        match self.capture_failed {
+            AUDIO_TRACK_MIC => Some("麦克风采集中断"),
+            AUDIO_TRACK_SYSTEM => Some("系统声音采集中断"),
+            3 => Some("系统声与麦克风采集中断"),
+            _ => None,
+        }
+    }
+
+    pub fn fragment_notice(&self) -> Option<&'static str> {
+        match self.partial_audio {
+            AUDIO_TRACK_MIC => Some("麦克风片段已另存至录制目录下的 PartialAudio，未混入视频。"),
+            AUDIO_TRACK_SYSTEM => Some("系统声音片段已另存至录制目录下的 PartialAudio，未混入视频。"),
+            3 => Some("两条中断音轨已另存至录制目录下的 PartialAudio，未混入视频。"),
+            _ => None,
+        }
+    }
+
     pub fn active(&self) -> bool {
         matches!(
             self.phase,
@@ -119,24 +142,35 @@ pub fn pack(status: &Status) -> usize {
     let tracks = usize::from(status.audio_tracks & 3);
     let warning = usize::from(status.audio_warning & 15);
     let known = usize::from(status.audio_known);
-    let countdown = usize::from(status.countdown_secs.min(99));
+    let detail = if status.phase == PHASE_STARTING {
+        status.countdown_secs.min(99)
+    } else {
+        (status.capture_failed & 3) | ((status.partial_audio & 3) << 2)
+            | ((status.partial_pending & 3) << 4)
+    };
     phase
         | (elapsed << 8)
         | (error << 40)
         | (tracks << 48)
         | (warning << 50)
         | (known << 54)
-        | (countdown << 55)
+        | (usize::from(detail) << 55)
 }
 pub fn unpack(value: usize) -> Status {
+    let phase = (value & 0xff) as u8;
+    let detail = (value >> 55) as u8;
+    let audio = if phase == PHASE_STARTING { 0 } else { detail };
     Status {
-        phase: (value & 0xff) as u8,
+        phase,
         elapsed_secs: ((value >> 8) & 0xffff_ffff) as u32,
         error_code: ((value >> 40) & 0xff) as u8,
         audio_tracks: ((value >> 48) & 3) as u8,
         audio_warning: ((value >> 50) & 15) as u8,
         audio_known: ((value >> 54) & 1) != 0,
-        countdown_secs: ((value >> 55) & 0xff) as u8,
+        countdown_secs: if phase == PHASE_STARTING { detail } else { 0 },
+        capture_failed: audio & 3,
+        partial_audio: (audio >> 2) & 3,
+        partial_pending: (audio >> 4) & 3,
     }
 }
 
@@ -162,6 +196,7 @@ mod tests {
                 audio_warning: AUDIO_WARNING_MIX_FAILED,
                 audio_known: true,
                 countdown_secs: 0,
+                ..Default::default()
             };
             let packed = pack(&status);
             assert_ne!(packed, 0);

@@ -93,9 +93,21 @@ impl ExportAudio {
     }
 }
 
-// Native capture writes RIFF/WAVE, with a PCM, float or extensible fmt chunk.
-// Bound header I/O even on a very large or malformed file.
+// Recovery and normal publication must agree about what counts as a complete
+// sample. A zero length is allowed only for our interrupted writer.
+pub(super) struct Wave {
+    pub bytes: u64,
+    pub data_size_at: u64,
+    pub data_bytes: u32,
+    pub duration_ms: u64,
+    pub unfinished: bool,
+}
+
 pub(super) fn valid_wav(path: &Path) -> io::Result<u64> {
+    inspect_wav(path, false).map(|wave| wave.bytes)
+}
+
+pub(super) fn inspect_wav(path: &Path, interrupted: bool) -> io::Result<Wave> {
     let bad = || io::Error::from(io::ErrorKind::InvalidData);
     if !path.is_absolute()
         || fs::symlink_metadata(path)?.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0
@@ -111,11 +123,14 @@ pub(super) fn valid_wav(path: &Path) -> io::Result<u64> {
     let head = &mut header[..(len as usize).min(4096)];
     file.read_exact(head)?;
     let size = |b: &[u8]| u32::from_le_bytes(b[..4].try_into().unwrap()) as usize;
-    if &head[..4] != b"RIFF" || &head[8..12] != b"WAVE" || size(&head[4..]) as u64 + 8 != len {
+    let riff = size(&head[4..]) as u64;
+    if &head[..4] != b"RIFF" || &head[8..12] != b"WAVE" ||
+        (riff + 8 != len && !(interrupted && riff == 0)) {
         return Err(bad());
     }
     let mut at = 12;
     let mut alignment = 0;
+    let mut rate = 0;
     while at + 8 <= head.len() {
         let n = size(&head[at + 4..]);
         let start = at + 8;
@@ -123,23 +138,38 @@ pub(super) fn valid_wav(path: &Path) -> io::Result<u64> {
             b"fmt " if n >= 16 && start + n <= head.len() => {
                 let fmt = &head[start..start + n];
                 let word = |i| u16::from_le_bytes([fmt[i], fmt[i + 1]]);
-                if !matches!(word(0), 1 | 3 | 0xfffe)
+                let kind = match word(0) {
+                    0xfffe if n >= 40 && word(16) >= 22 && usize::from(word(16)) + 18 <= n
+                        && fmt[26..40] == [0,0,0,0,16,0,128,0,0,170,0,56,155,113] => word(24),
+                    ordinary => ordinary,
+                };
+                let bits = word(14);
+                if alignment != 0
+                    || !matches!((kind, bits), (1, 8 | 16 | 24 | 32) | (3, 32 | 64))
                     || word(2) == 0
                     || size(&fmt[4..]) == 0
-                    || (word(0) == 0xfffe && n < 40)
-                    || word(14) == 0
-                    || usize::from(word(2)) * usize::from(word(14)).div_ceil(8)
+                    || size(&fmt[4..]) * usize::from(word(12)) != size(&fmt[8..])
+                    || usize::from(word(2)) * usize::from(bits).div_ceil(8)
                         != usize::from(word(12))
                 {
                     return Err(bad());
                 }
                 alignment = usize::from(word(12));
+                rate = size(&fmt[8..]);
             }
             b"data" => {
-                if alignment == 0 || n == 0 || n % alignment != 0 || (start + n) as u64 != len {
+                let actual = len - start as u64;
+                if alignment == 0 || actual == 0 || !actual.is_multiple_of(alignment as u64)
+                    || (n as u64 != actual && !(interrupted && n == 0)) {
                     return Err(bad());
                 }
-                return Ok(len);
+                return Ok(Wave {
+                    bytes: len,
+                    data_size_at: at as u64 + 4,
+                    data_bytes: actual as u32,
+                    duration_ms: (actual * 1000).div_ceil(rate as u64),
+                    unfinished: riff == 0 || n == 0,
+                });
             }
             _ => {}
         }

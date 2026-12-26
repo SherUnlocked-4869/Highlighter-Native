@@ -93,7 +93,7 @@ impl Hud {
             PHASE_RECORDING | PHASE_PAUSED if self.more => {
                 let rec = recorder();
                 let mut buttons = vec![(More, "←")];
-                if self.system {
+                if self.system && self.status.capture_failed & AUDIO_TRACK_SYSTEM == 0 {
                     buttons.push((
                         System,
                         if rec.system_muted.load(Ordering::Acquire) {
@@ -103,7 +103,7 @@ impl Hud {
                         },
                     ));
                 }
-                if self.mic {
+                if self.mic && self.status.capture_failed & AUDIO_TRACK_MIC == 0 {
                     buttons.push((
                         Mic,
                         if rec.mic_muted.load(Ordering::Acquire) {
@@ -232,15 +232,23 @@ impl Hud {
         }
         if self.system && recorder().system_muted.load(Ordering::Acquire) {
             info.push(tr("系统声已静音"));
+        } else if s.audio_tracks & AUDIO_TRACK_SYSTEM != 0 {
+            info.push(tr("系统声音"));
         }
         if self.mic && recorder().mic_muted.load(Ordering::Acquire) {
             info.push(tr("麦克风已静音"));
+        } else if s.audio_tracks & AUDIO_TRACK_MIC != 0 {
+            info.push(tr("麦克风"));
         }
         if !self.more {
             info.push(&self.target);
         }
         let info = info.join("  ·  ");
-        let detail = if self.drawing {
+        let detail = if self.confirm {
+            tr("丢弃后无法恢复")
+        } else if let Some(warning) = s.input_warning().filter(|_| s.active()) {
+            tr(warning)
+        } else if self.drawing {
             tr("右键退出绘制")
         } else if self.ink_error && self.more {
             tr("无法打开标注层")
@@ -251,9 +259,7 @@ impl Hud {
         } else if s.audio_warning != 0 {
             tr(audio_warning_key(s.audio_warning))
         } else {
-            if self.confirm {
-                tr("丢弃后无法恢复")
-            } else if matches!(s.phase, PHASE_RECORDING | PHASE_PAUSED) {
+            if matches!(s.phase, PHASE_RECORDING | PHASE_PAUSED) {
                 info.as_str()
             } else {
                 self.target.as_str()
@@ -321,7 +327,7 @@ impl Hud {
                     right: end,
                     bottom: px(55),
                 },
-                0xb5bdca,
+                if s.capture_failed != 0 { 0xffbe65 } else { 0xb5bdca },
                 12,
                 DT_LEFT,
             );
@@ -601,7 +607,8 @@ fn refresh(hwnd: HWND) {
     // Piggyback on the bar's existing refresh. Elapsed time and level
     // changes must never cause IPC or a redraw in the home window.
     if HUD.with_borrow(|slot| slot.as_ref().is_some_and(|h| {
-        h.bar == hwnd && (h.status.phase, h.status.error_code) != (current.phase, current.error_code)
+        h.bar == hwnd && (h.status.phase, h.status.error_code, h.status.capture_failed)
+            != (current.phase, current.error_code, current.capture_failed)
     })) {
         crate::home::notify_recording();
     }

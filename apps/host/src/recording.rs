@@ -13,6 +13,8 @@ use encoder::{
     ffmpeg_capabilities, ffmpeg_disk_failure, find_ffmpeg, media_output, remux_video, wait_encoder,
 };
 mod publication;
+mod partials;
+mod inputs;
 mod recovery;
 pub use recovery::{RECOVERY_BUSY, RECOVERY_DONE, recovery_pending};
 pub(crate) use recovery::{begin_recovery, recovery_status};
@@ -1197,8 +1199,6 @@ fn run_recording(
         requests
     };
     let audio_enabled = !audio_requests.is_empty();
-    let system_wav = session_dir.join("system.audio.wav");
-    let mic_wav = session_dir.join("mic.audio.wav");
     let video_path = session_dir.join(VIDEO_PART_NAME);
     // Keep completed fragments recoverable even if the encoder never gets
     // EOF. Finalization copies H.264 packets into a regular MP4 without loss.
@@ -1320,47 +1320,7 @@ fn run_recording(
         }
     }
     let paused = rec.paused.clone();
-    let mut audio_handles: Vec<(
-        audio::Source,
-        u32,
-        PathBuf,
-        thread::JoinHandle<Result<(), String>>,
-    )> = Vec::new();
-    let mut failed_capture: u8 = 0;
-    for (source, gain, device_id) in audio_requests {
-        if stop.load(Ordering::Acquire) { break; }
-        let wav = match source {
-            audio::Source::System => system_wav.clone(),
-            audio::Source::Microphone => mic_wav.clone(),
-        };
-        let stop_audio = stop.clone();
-        let paused_audio = paused.clone();
-        let clock_audio = clock.clone();
-        let path_for_thread = wav.clone();
-        let thread_name = match source {
-            audio::Source::System => "highlighter-wasapi-system",
-            audio::Source::Microphone => "highlighter-wasapi-mic",
-        };
-        match thread::Builder::new()
-            .name(thread_name.into())
-            .spawn(move || {
-                audio::capture(
-                    &path_for_thread,
-                    source,
-                    &device_id,
-                    stop_audio,
-                    paused_audio,
-                    clock_audio,
-                )
-            })
-        {
-            Ok(handle) => audio_handles.push((source, gain, wav, handle)),
-            Err(_) => {
-                failed_capture |= source.bit();
-                let _ = fs::remove_file(&wav);
-            }
-        }
-    }
+    let audio_inputs = inputs::Group::start(&session_dir, audio_requests, rec);
     let mut highlighted = Vec::new();
     let mut last_report = Instant::now();
     let mut failure = watchdog.is_err().then_some(ERROR_ENCODER);
@@ -1509,22 +1469,20 @@ fn run_recording(
         .unwrap_or_default();
     let disk_failure = ffmpeg_disk_failure(&encoder_error);
     let _ = capture.join();
-    let mut ready_tracks: Vec<audio::MixTrack> = Vec::new();
-    for (source, gain, path, handle) in audio_handles {
-        let ok = matches!(handle.join(), Ok(Ok(())))
-            && fs::metadata(&path).map(|meta| meta.len() > 44).unwrap_or(false);
-        if ok {
-            ready_tracks.push(audio::MixTrack { path, gain, source });
-        } else {
-            failed_capture |= source.bit();
-            let _ = fs::remove_file(&path);
-        }
-    }
+    let (ready_tracks, failed_capture) = audio_inputs.join();
     let track = rec.markers.lock().unwrap_or_else(|e| e.into_inner()).take();
     let markers_ms = track.map(|t| t.finish(elapsed)).unwrap_or_default();
     if rec.discard.load(Ordering::Acquire) {
         discard_session(&session_dir);
         return Ok(RecordOutcome::Cancelled);
+    }
+    if frames_written != 0 && failed_capture != 0 {
+        let report = partials::rescue(&session_dir);
+        if let Ok(mut status) = rec.status.lock() {
+            status.capture_failed = failed_capture;
+            status.partial_audio = report.saved;
+            status.partial_pending = report.pending;
+        }
     }
     if let Some(code) = failure {
         let code = if code == ERROR_ENCODER && disk_failure { ERROR_DISK } else { code };

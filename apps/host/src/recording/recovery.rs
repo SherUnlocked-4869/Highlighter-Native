@@ -71,15 +71,20 @@ pub(super) fn pending_sessions_in(root: &Path) -> Vec<PathBuf> {
     let mut sessions = Vec::new();
     for entry in entries.filter_map(Result::ok) {
         let path = entry.path();
-        if !entry.file_type().is_ok_and(|ty| ty.is_dir()) || path.join(RECOVERED_MARKER).is_file() {
+        if !entry.file_type().is_ok_and(|ty| ty.is_dir()) {
             continue;
         }
-        if path.join(publication::RECEIPT).is_file() || session_video(&path).is_some() {
+        if partials::pending(&path) || video_pending(&path) {
             sessions.push(path);
         }
     }
     sessions.sort();
     sessions
+}
+
+fn video_pending(session: &Path) -> bool {
+    !session.join(RECOVERED_MARKER).is_file()
+        && (session.join(publication::RECEIPT).is_file() || session_video(session).is_some())
 }
 /// Number of interrupted recording sessions that still await recovery. The
 /// workbench only calls this while no recording is active so `.recording`
@@ -106,78 +111,41 @@ pub(super) fn prepare_recoverable_wav(
     session_dir: &Path,
     source: &Path,
 ) -> Option<(PathBuf, bool)> {
-    let mut file = fs::File::open(source).ok()?;
-    let file_len = file.metadata().ok()?.len();
-    if file_len <= 44 || file_len > u64::from(u32::MAX) + 8 {
-        return None;
-    }
-    let mut header = vec![0u8; file_len.min(4096) as usize];
-    file.read_exact(&mut header).ok()?;
-    if header.len() < 12 || &header[..4] != b"RIFF" || &header[8..12] != b"WAVE" {
-        return None;
-    }
-    let mut pos = 12usize;
-    let mut data_size_pos = None;
-    let mut data_start = None;
-    while pos + 8 <= header.len() {
-        let id = &header[pos..pos + 4];
-        let size = u32::from_le_bytes(header[pos + 4..pos + 8].try_into().ok()?) as usize;
-        if id == b"data" {
-            data_size_pos = Some((pos + 4) as u64);
-            data_start = Some((pos + 8) as u64);
-            break;
-        }
-        let next = pos
-            .checked_add(8)?
-            .checked_add(size)?
-            .checked_add(size & 1)?;
-        if next <= pos || next > header.len() {
-            break;
-        }
-        pos = next;
-    }
-    let data_size_pos = data_size_pos?;
-    let data_start = data_start?;
-    if file_len <= data_start {
-        return None;
-    }
-    let actual_data = (file_len - data_start).min(u64::from(u32::MAX)) as u32;
-    let actual_riff = file_len.saturating_sub(8).min(u64::from(u32::MAX)) as u32;
-    let stored_riff = u32::from_le_bytes(header[4..8].try_into().ok()?);
-    let stored_data = u32::from_le_bytes(
-        header[data_size_pos as usize..data_size_pos as usize + 4]
-            .try_into()
-            .ok()?,
-    );
-    if stored_riff == actual_riff && stored_data == actual_data {
+    let wave = tracks::inspect_wav(source, true).ok()?;
+    if !wave.unfinished {
         return Some((source.to_path_buf(), false));
     }
-    // A zero is the unfinished native writer's placeholder. Never bless a
-    // truncated, previously finalized WAV by shrinking non-zero lengths.
-    if (stored_riff != 0 && stored_riff != actual_riff)
-        || (stored_data != 0 && stored_data != actual_data)
-    {
-        return None;
-    }
-    let copy_path = session_dir.join(format!("repair-{}.wav", projects::unique_id(&[])));
-    let mut out = fs::File::create_new(&copy_path).ok()?;
+    copy_wave(session_dir, source, &wave)
+        .ok()
+        .map(|copy| (copy, true))
+}
+
+// A failed or truncated write never turns into an apparently playable stem.
+// Finalized inputs also go through a private copy when salvaging a fragment.
+pub(super) fn copy_wave(session: &Path, source: &Path, wave: &tracks::Wave) -> io::Result<PathBuf> {
+    let copy_path = session.join(format!("repair-{}.wav", projects::unique_id(&[])));
+    let mut out = fs::File::create_new(&copy_path)?;
     let result = (|| -> io::Result<()> {
-        file.seek(SeekFrom::Start(0))?;
-        if io::copy(&mut file, &mut out)? != file_len {
+        let file = fs::File::open(source)?;
+        if io::copy(&mut file.take(wave.bytes + 1), &mut out)? != wave.bytes {
             return Err(io::ErrorKind::UnexpectedEof.into());
         }
         out.seek(SeekFrom::Start(4))?;
-        out.write_all(&actual_riff.to_le_bytes())?;
-        out.seek(SeekFrom::Start(data_size_pos))?;
-        out.write_all(&actual_data.to_le_bytes())?;
-        out.flush()
+        out.write_all(&((wave.bytes - 8) as u32).to_le_bytes())?;
+        out.seek(SeekFrom::Start(wave.data_size_at))?;
+        out.write_all(&wave.data_bytes.to_le_bytes())?;
+        out.sync_all()?;
+        if tracks::valid_wav(&copy_path)? != wave.bytes {
+            return Err(io::ErrorKind::InvalidData.into());
+        }
+        Ok(())
     })();
     drop(out);
-    if result.is_err() {
+    if let Err(error) = result {
         let _ = fs::remove_file(copy_path);
-        return None;
+        return Err(error);
     }
-    Some((copy_path, true))
+    Ok(copy_path)
 }
 
 // Requests are serialized on the host window thread. The four independent
@@ -227,11 +195,22 @@ fn recover() -> Result<usize, &'static str> {
     let dir = output_dir(&settings);
     let mut sessions = pending_sessions_in(&dir.join(RECOVERY_DIR));
     sessions.extend(pending_sessions_in(&dir.join(RECORDING_TMP_DIR)));
-    Ok(recovery_reply(
-        sessions
-            .into_iter()
-            .map(|session| publication::resume(&session, &dir)),
-    ))
+    Ok(recover_sessions(sessions, &dir))
+}
+
+pub(super) fn recover_sessions(sessions: Vec<PathBuf>, dir: &Path) -> usize {
+    let (mut rescued, mut rejected, mut waiting) = (0u8, 0u8, 0u8);
+    let videos = recovery_reply(sessions.into_iter().filter_map(|session| {
+        let fragments = partials::rescue(&session);
+        rescued = rescued.saturating_add(fragments.saved.count_ones() as u8);
+        rejected = rejected.saturating_add(fragments.rejected.count_ones() as u8);
+        waiting = waiting.saturating_add(fragments.pending.count_ones() as u8);
+        video_pending(&session).then(|| publication::resume(&session, dir))
+    }));
+    videos
+        | (usize::from(rescued) << 40)
+        | (usize::from(rejected) << 48)
+        | (usize::from(waiting.min(127)) << 56)
 }
 
 // Match the workbench decoder. Exhausting one byte must not change a
