@@ -232,7 +232,7 @@ impl Import {
         .size_full();
         card()
             .flex_none()
-            .h(px((len.min(if fit.short { 2 } else { 3 }) * 51 + 2) as f32))
+            .h(px((len.min(fit.review_rows) * 51 + 2) as f32))
             .child(list)
     }
 

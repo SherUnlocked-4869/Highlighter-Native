@@ -169,6 +169,11 @@ impl Import {
         };
         review.load(index, w, cx);
         if review.current().is_some() {
+            if w.viewport_size().height < px(285.) {
+                // A very small widget has room for the selected row and
+                // title once the toolbar is scrolled out of the way.
+                self.body_scroll.set_offset(gpui::point(px(0.), px(-52.)));
+            }
             w.focus(&review.title.focus_handle(cx), cx);
         } else {
             w.focus(&self.close_focus, cx);

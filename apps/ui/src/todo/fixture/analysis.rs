@@ -257,3 +257,22 @@ fn missing_model_is_not_a_blocker_for_manual_work_or_a_silent_send_after_setup()
     assert!(cx.debug_bounds("创建 3 项").is_some());
     assert_eq!(load().unwrap().tasks.len(), 3);
 }
+
+#[test]
+fn a_new_task_is_visible_and_editable_at_minimum_window_size() {
+    let mut app = TestAppContext::single();
+    let (_, cx) = open(&mut app, "核实报价，安排后续");
+    cx.simulate_resize(size(px(436.), px(360.)));
+    click(cx, "AI 分析");
+    click(cx, "新增待办");
+    let body = cx.debug_bounds("conversion-body").unwrap();
+    let title = cx.debug_bounds("ai-title").unwrap();
+    assert!(body.contains(&cx.debug_bounds("编辑第 4 项").unwrap().center()));
+    assert!(
+        body.contains(&title.center()) && title.bottom() <= body.bottom(),
+        "{title:?} {body:?}"
+    );
+    cx.simulate_input("跟踪回执");
+    click(cx, "创建 4 项");
+    assert_eq!(load().unwrap().tasks[3].title, "跟踪回执");
+}

@@ -7,6 +7,7 @@ use platform_win::locale::{pick, tr};
 struct Fit {
     narrow: bool,
     short: bool,
+    review_rows: usize,
 }
 
 impl Fit {
@@ -14,6 +15,14 @@ impl Fit {
         Self {
             narrow: width < 430.,
             short: height < 360.,
+            // Reserve the selected title and save controls even in Quick.
+            review_rows: if height < 330. {
+                1
+            } else if height < 415. {
+                2
+            } else {
+                3
+            },
         }
     }
 

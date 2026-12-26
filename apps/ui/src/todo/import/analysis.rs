@@ -125,7 +125,7 @@ impl Import {
         // submit the clipboard, an image, the source path, or the user's board.
         let text = match self.draft.confirmed(ImportMode::One) {
             Ok(value) => value,
-            Err(msg) => return self.failed(msg.into(), cx),
+            Err(msg) => return self.failed(msg, cx),
         };
         if self.analysis.review.is_some() && !(replace && self.analysis.replacing) {
             self.analysis.replacing = true;
@@ -191,7 +191,7 @@ impl Import {
         if self.draft.selected() > 0 {
             let text = match self.draft.confirmed(self.mode) {
                 Ok(t) => t,
-                Err(e) => return self.failed(e.into(), cx),
+                Err(e) => return self.failed(e, cx),
             };
             if let Err(e) = board.import(&text, self.mode, Task::default()) {
                 return self.failed(e, cx);
