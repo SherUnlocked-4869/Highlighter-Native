@@ -58,54 +58,51 @@ fn probe(width: usize, height: usize, stalls: &[u64], highlight: bool) {
     let mut capacity = 0;
     thread::scope(|scope| {
         let producer = scope.spawn(|| {
-            let mut source = vec![0x54; bytes];
             for seq in 1..=stalls.len() {
                 gate.wait();
                 let captured = Instant::now();
+                let mut guard = slot.lock().unwrap();
+                let wait = captured.elapsed();
+                let mut source = guard.checkout().unwrap();
+                drop(guard);
+                source.resize(bytes, 0x54);
                 mark(&mut source, seq);
                 let start = Instant::now();
                 let mut guard = slot.lock().unwrap();
-                let wait = start.elapsed();
-                guard.frame.clear();
-                guard.frame.extend_from_slice(&source);
+                let wait = wait + start.elapsed();
+                guard.publish(source, width, height, seq as i64, true);
                 drop(guard);
-                tx.send((captured, wait, source.capacity())).unwrap();
+                tx.send((captured, wait)).unwrap();
             }
         });
-        let mut highlight_copy = Vec::new();
+        let mut writer = WriterFrame::new(width, height, bytes);
         let mut latest = Instant::now();
         for (i, &delay) in stalls.iter().enumerate() {
-            let guard = slot.lock().unwrap();
-            verify(&guard.frame, i);
+            assert_eq!(writer.select(&mut slot.lock().unwrap(), 0), Ok(true));
+            writer.write(None, |frame| verify(frame, i));
             if i > 0 {
                 ages.push(latest.elapsed());
             }
             gate.wait();
             let start = Instant::now();
-            let frame = if highlight {
-                highlight_copy.clone_from(&guard.frame);
-                draw_cursor_highlight(&mut highlight_copy, width, height, 80., 80.);
-                &highlight_copy
-            } else {
-                &guard.frame
-            };
-            thread::sleep(Duration::from_millis(delay));
-            verify(frame, i);
+            writer.write(highlight.then_some((80., 80.)), |frame| {
+                thread::sleep(Duration::from_millis(delay));
+                verify(frame, i);
+            });
             writes.push(start.elapsed());
-            drop(guard);
-            let (captured, wait, producer_capacity) = rx.recv().unwrap();
+            let (captured, wait) = rx.recv().unwrap();
             waits.push(wait);
             latest = captured;
             let guard = slot.lock().unwrap();
             verify(&guard.frame, i + 1);
-            capacity = capacity
-                .max(producer_capacity + guard.frame.capacity() + highlight_copy.capacity());
+            capacity = capacity.max(guard.frame.capacity() + writer.capacity());
+            assert!(capacity <= 2 * bytes + 46 * 46 * 4);
             peak = peak.max(private_bytes());
         }
         producer.join().unwrap();
     });
     eprintln!(
-        "locked size={width}x{height} highlighted={highlight} steps={} stall_ms={} wait_us={:?} write_us={:?} age_us={:?} buffers={} private={}",
+        "swapped size={width}x{height} highlighted={highlight} steps={} stall_ms={} wait_us={:?} write_us={:?} age_us={:?} buffers={} private={}",
         stalls.len(),
         stalls.iter().sum::<u64>(),
         quantiles(waits),

@@ -1,5 +1,7 @@
 //! Host-owned screen, region and window recording with WGC, WASAPI and FFmpeg.
 mod wgc;
+mod frame_pipe;
+use frame_pipe::{Slot, WriterFrame};
 #[cfg(test)]
 mod frame_probe;
 mod audio;
@@ -164,19 +166,6 @@ impl RunTarget {
     }
 }
 
-struct Slot {
-    frame: Vec<u8>,
-    width: usize,
-    height: usize,
-    ready: bool,
-    error: Option<u8>,
-    closed: bool,
-}
-impl Default for Slot {
-    fn default() -> Self {
-        Self { frame: Vec::new(), width: 0, height: 0, ready: false, error: None, closed: false }
-    }
-}
 type SlotSync = (Mutex<Slot>, Condvar);
 
 /// Shared active-time clock for the video loop and every audio track, so all
@@ -886,18 +875,26 @@ fn monitor_area(monitor: HMONITOR) -> Option<[i32; 4]> {
     Some([info.rcMonitor.left, info.rcMonitor.top, info.rcMonitor.right, info.rcMonitor.bottom])
 }
 
-fn draw_cursor_highlight(frame: &mut [u8], width: usize, height: usize, cx: f32, cy: f32) {
-    if width == 0 || height == 0 || frame.len() < width.saturating_mul(height).saturating_mul(4) {
-        return;
-    }
-    let outer = 22.0_f32;
-    let ring_outer = 19.0_f32;
-    let ring_inner = 15.0_f32;
-    let dot = 3.0_f32;
+const HIGHLIGHT_RADIUS: f32 = 22.0;
+
+fn highlight_bounds(width: usize, height: usize, cx: f32, cy: f32) -> (usize, usize, usize, usize) {
+    let outer = HIGHLIGHT_RADIUS;
     let x0 = (cx - outer).floor().max(0.0) as usize;
     let y0 = (cy - outer).floor().max(0.0) as usize;
     let x1 = ((cx + outer).ceil() + 1.0).min(width as f32).max(0.0) as usize;
     let y1 = ((cy + outer).ceil() + 1.0).min(height as f32).max(0.0) as usize;
+    (x0, y0, x1, y1)
+}
+
+fn draw_cursor_highlight(frame: &mut [u8], width: usize, height: usize, cx: f32, cy: f32) {
+    if width == 0 || height == 0 || frame.len() < width.saturating_mul(height).saturating_mul(4) {
+        return;
+    }
+    let outer = HIGHLIGHT_RADIUS;
+    let ring_outer = 19.0_f32;
+    let ring_inner = 15.0_f32;
+    let dot = 3.0_f32;
+    let (x0, y0, x1, y1) = highlight_bounds(width, height, cx, cy);
     for y in y0..y1 {
         for x in x0..x1 {
             let dx = x as f32 + 0.5 - cx;
@@ -1060,20 +1057,16 @@ fn run_recording(
                 if capture_stop.load(Ordering::Acquire) {
                     break;
                 }
-                match source.next_frame(&capture_stop) {
+                match source.next_frame(&capture_stop, || {
+                    capture_slot.0.lock().unwrap_or_else(|e| e.into_inner()).checkout()
+                }) {
                     Ok((bytes, width, height, stamp)) => {
-                        if rec.paused.load(Ordering::Acquire)
-                            || stamp < rec.resume_after.load(Ordering::Acquire)
-                        {
-                            continue;
-                        }
                         let (lock, cv) = &*capture_slot;
                         let mut guard = lock.lock().unwrap_or_else(|e| e.into_inner());
-                        guard.frame.clear();
-                        guard.frame.extend_from_slice(bytes);
-                        guard.width = width;
-                        guard.height = height;
-                        guard.ready = true;
+                        let eligible = !capture_stop.load(Ordering::Acquire)
+                            && !rec.paused.load(Ordering::Acquire)
+                            && stamp >= rec.resume_after.load(Ordering::Acquire);
+                        guard.publish(bytes, width, height, stamp, eligible);
                         cv.notify_all();
                     }
                     Err(error) if error.kind() == io::ErrorKind::TimedOut => continue,
@@ -1105,11 +1098,8 @@ fn run_recording(
     let first_deadline = Instant::now() + Duration::from_secs(10);
     let first = {
         let (lock, cv) = &*slot;
-        let mut guard = lock.lock().unwrap_or_else(|e| e.into_inner());
         loop {
             if stop.load(Ordering::Acquire) {
-                guard.closed = true;
-                cv.notify_all();
                 break None;
             }
             if let Some(target) = &window_target
@@ -1118,10 +1108,12 @@ fn run_recording(
                 stop.store(true, Ordering::Release);
                 break Some(Err(code));
             }
+            let mut guard = lock.lock().unwrap_or_else(|e| e.into_inner());
             if let Some(code) = guard.error {
                 break Some(Err(code));
             }
             if guard.ready {
+                guard.requested = false;
                 break Some(Ok((guard.width, guard.height)));
             }
             if guard.closed {
@@ -1131,10 +1123,10 @@ fn run_recording(
                 stop.store(true, Ordering::Release);
                 break Some(Err(ERROR_CAPTURE));
             }
-            let (next, _) = cv
+            guard.requested = true;
+            drop(cv
                 .wait_timeout(guard, Duration::from_millis(100))
-                .unwrap_or_else(|e| e.into_inner());
-            guard = next;
+                .unwrap_or_else(|e| e.into_inner()));
         }
     };
     let Some(first) = first else {
@@ -1302,7 +1294,7 @@ fn run_recording(
     }
     let paused = rec.paused.clone();
     let audio_inputs = inputs::Group::start(&session_dir, audio_requests, rec);
-    let mut highlighted = Vec::new();
+    let mut writer = WriterFrame::new(width, height, frame_bytes);
     let mut last_report = Instant::now();
     let mut failure = watchdog.is_err().then_some(ERROR_ENCODER);
     let mut interrupt = None;
@@ -1344,77 +1336,74 @@ fn run_recording(
                     }
                 }
             }
-            let (lock, _) = &*slot;
-            let guard = lock.lock().unwrap_or_else(|e| e.into_inner());
-            if let Some(code) = guard.error {
+            let error = slot.0.lock().unwrap_or_else(|e| e.into_inner()).error;
+            if let Some(code) = error {
                 match window_target.as_ref().and_then(|target| {
                     window_problem(target, window_baseline)
                 }) {
                     Some(state) => interrupt = Some(state),
                     None => failure = Some(code),
                 }
-                drop(guard);
                 stop.store(true, Ordering::Release);
                 break;
             }
-            drop(guard);
             thread::sleep(Duration::from_millis(10));
             continue;
         }
-        // Rawvideo has no per-frame timestamps. Keep its frame count aligned
-        // with active audio time, including after short encoder stalls.
-        let due = Duration::from_secs_f64(frames_written as f64 / f64::from(fps));
-        let now = clock.elapsed();
-        if due > now {
-            thread::sleep((due - now).min(Duration::from_millis(10)));
-            continue;
+        match frame_pipe::wait_before(frames_written, fps, clock.elapsed()) {
+            Ok(delay) if !delay.is_zero() => {
+                thread::sleep(delay);
+                continue;
+            }
+            Err(code) => {
+                interrupt = Some(code);
+                stop.store(true, Ordering::Release);
+                break;
+            }
+            Ok(_) => {}
         }
-        if now - due > Duration::from_secs(2) {
-            interrupt = Some(ERROR_SLOW);
-            stop.store(true, Ordering::Release);
-            break;
-        }
-        let (lock, _) = &*slot;
-        let guard = lock.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(code) = guard.error {
-            match window_target.as_ref().and_then(|target| {
-                window_problem(target, window_baseline)
-            }) {
+        let selected = {
+            let (lock, cv) = &*slot;
+            let mut guard = lock.lock().unwrap_or_else(|e| e.into_inner());
+            let selected = writer.select(&mut guard, rec.resume_after.load(Ordering::Acquire));
+            if selected == Ok(false) {
+                drop(cv.wait_timeout(guard, Duration::from_millis(5))
+                    .unwrap_or_else(|e| e.into_inner()));
+                continue;
+            }
+            selected
+        };
+        // No capture lock during HWND calls, highlighting, FFmpeg writes or
+        // the external first-frame notification.
+        if let Err(code) = selected {
+            match window_target.as_ref().and_then(|target| window_problem(target, window_baseline)) {
                 Some(ERROR_WINDOW_MINIMIZED) => {
                     pause();
-                    drop(guard);
                     continue;
                 }
                 Some(state) => interrupt = Some(state),
                 None => failure = Some(code),
             }
-        } else if guard.ready
-            && guard.width == width
-            && guard.height == height
-            && guard.frame.len() == frame_bytes
-        {
-            if paused.load(Ordering::Acquire) || stop.load(Ordering::Acquire) { continue; }
-            let frame = if recorder().highlight.load(Ordering::Acquire)
-                && let Some((x, y)) = cursor_space.position(width, height)
-            {
-                highlighted.clone_from(&guard.frame);
-                draw_cursor_highlight(&mut highlighted, width, height, x, y);
-                &highlighted
-            } else {
-                &guard.frame
-            };
-            if stdin.write_all(frame).is_err() {
-                failure = Some(ERROR_ENCODER);
-            } else {
-                frames_written += 1;
-                if frames_written == 1 {
-                    target.notice(REGION_FIRST_FRAME);
+        } else {
+            let cursor = rec.highlight.load(Ordering::Acquire)
+                .then(|| cursor_space.position(width, height)).flatten();
+            let result = writer.write(cursor, |frame| {
+                if paused.load(Ordering::Acquire) || stop.load(Ordering::Acquire) {
+                    return None;
+                }
+                Some(stdin.write_all(frame))
+            });
+            match result {
+                None => continue,
+                Some(Err(_)) => failure = Some(ERROR_ENCODER),
+                Some(Ok(())) => {
+                    frames_written += 1;
+                    if frames_written == 1 {
+                        target.notice(REGION_FIRST_FRAME);
+                    }
                 }
             }
-        } else {
-            failure = Some(ERROR_CAPTURE);
         }
-        drop(guard);
         if failure.is_some() || interrupt.is_some() {
             stop.store(true, Ordering::Release);
             break;
@@ -1442,6 +1431,9 @@ fn run_recording(
 
     stop.store(true, Ordering::Release);
     drop(stdin);
+    // Do not hold two full desktop images through finalization and muxing.
+    drop(writer);
+    drop(slot);
     rec.stop_writer.lock().unwrap_or_else(|e| e.into_inner()).take();
     if let Ok(watchdog) = watchdog { let _ = watchdog.join(); }
     let encoded = wait_encoder(&mut child.lock().unwrap_or_else(|e| e.into_inner()), ENCODER_WAIT);

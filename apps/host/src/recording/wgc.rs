@@ -190,7 +190,7 @@ pub(super) struct Source {
     item_size: SizeInt32,
     width: usize,
     height: usize,
-    output: Vec<u8>,
+    frame_bytes: usize,
     last: Option<i64>,
     _runtime: Runtime,
 }
@@ -374,7 +374,7 @@ impl Source {
             item_size: size,
             width,
             height,
-            output: vec![0; frame_bytes],
+            frame_bytes,
             last: None,
             _runtime: runtime,
         };
@@ -418,10 +418,14 @@ impl Source {
     }
 
     /// Block until a new frame arrives and copy the configured source
-    /// rectangle into `output`. Static desktops may legitimately emit no new
+    /// rectangle into the checked-out spare. Static desktops may emit no new
     /// frame for a while (TimedOut); a closed item is a hard error so the
     /// capture loop stops instead of waiting forever.
-    pub(super) fn next_frame(&mut self, stop: &AtomicBool) -> io::Result<(&[u8], usize, usize, i64)> {
+    pub(super) fn next_frame(
+        &mut self,
+        stop: &AtomicBool,
+        mut checkout: impl FnMut() -> Option<Vec<u8>>,
+    ) -> io::Result<(Vec<u8>, usize, usize, i64)> {
         let until = Instant::now() + Duration::from_secs(2);
         loop {
             if stop.load(Ordering::Acquire) {
@@ -465,6 +469,7 @@ impl Source {
             {
                 continue;
             }
+            let mut output;
             unsafe {
                 let mut data = D3D11_MAPPED_SUBRESOURCE::default();
                 map_ready(
@@ -492,8 +497,12 @@ impl Source {
                 if pitch < row_bytes {
                     return Err(io::Error::other("invalid mapped capture texture"));
                 }
+                // No slot lock across Map, CPU pixel conversion or Unmap.
+                let Some(spare) = checkout() else { continue };
+                output = spare;
+                output.resize(self.frame_bytes, 0);
                 let bytes = std::slice::from_raw_parts(data.pData.cast::<u8>(), mapped);
-                for (row, out) in bytes.chunks_exact(pitch).zip(self.output.chunks_exact_mut(row_bytes)) {
+                for (row, out) in bytes.chunks_exact(pitch).zip(output.chunks_exact_mut(row_bytes)) {
                     for (pixel, dest) in row[..row_bytes].chunks_exact(4).zip(out.chunks_exact_mut(4)) {
                         dest[..3].copy_from_slice(&pixel[..3]);
                         dest[3] = 255;
@@ -504,7 +513,7 @@ impl Source {
             if self.closed.load(Ordering::Acquire) {
                 return Err(io::Error::other("capture item closed"));
             }
-            return Ok((&self.output, self.width, self.height, stamp));
+            return Ok((output, self.width, self.height, stamp));
         }
     }
 }
