@@ -366,10 +366,11 @@ impl Page {
                     .on_click(cx.listener(move |this, _, w, cx| this.open_dialog(dialog, w, cx))),
             );
         }
-        d.child(
-            choice("batch-list", tr("移动到清单"), false)
-                .on_click(cx.listener(|this, _, _, cx| this.menu(Menu::BatchList, cx))),
-        )
+        d.child(self.menu_trigger(
+            choice("batch-list", tr("移动到清单"), false),
+            Menu::BatchList,
+            cx,
+        ))
     }
 
     fn task_preview(&self, ids: Vec<u64>) -> Div {

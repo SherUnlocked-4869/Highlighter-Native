@@ -319,8 +319,12 @@ impl Page {
             .child(line());
         d = d
             .child(
-                choice("todo-saved", tr("常用筛选"), false)
-                    .on_click(cx.listener(|this, _, _, cx| this.menu(Menu::Saved, cx))),
+                choice("todo-saved", tr("常用筛选"), false).on_click(cx.listener(
+                    |this, _, w, cx| {
+                        w.focus(&this.focus, cx);
+                        this.menu(Menu::Saved, cx)
+                    },
+                )),
             )
             .child(self.menu_dialog("todo-save-filter", "保存当前筛选", Dialog::SaveFilter, cx));
         d.child(line())
@@ -345,18 +349,19 @@ impl Page {
             )
     }
 
+    pub(super) fn menu_trigger(&self, button: Button, menu: Menu, cx: &Context<Self>) -> Div {
+        dates::anchored_button(button, cx, move |this, anchor, w, cx| {
+            w.focus(&this.focus, cx);
+            this.menu_anchor = anchor;
+            this.menu(menu, cx);
+        })
+        .flex_none()
+    }
+
     pub(super) fn menu_view(&mut self, menu: Menu, w: &Window, cx: &Context<Self>) -> Div {
-        let (right, top) = match menu {
-            Menu::Convert => (116., 49.),
-            Menu::Tags | Menu::Range(_) | Menu::Saved => (102., 50.),
-            Menu::Sort | Menu::Options => (104., 50.),
-            Menu::Detail => (36., 141.),
-            Menu::Move => (36., 177.),
-            Menu::BatchList => (94., 104.),
-        };
-        let high = (w.viewport_size().height - px(top + 145.))
-            .max(px(110.))
-            .min(px(416.));
+        let anchor = self.menu_anchor;
+        let space = anchor.top().max(w.viewport_size().height - anchor.bottom());
+        let high = (space - px(26.)).clamp(px(110.), px(416.));
         let items = match menu {
             Menu::Convert => self.convert_menu(cx),
             Menu::Tags => {
@@ -409,40 +414,36 @@ impl Page {
                         cx.notify();
                     }),
                 ));
-        if matches!(menu, Menu::Tags | Menu::Range(_)) {
-            let width = if menu == Menu::Tags { 208. } else { 478. };
-            let panel = card()
-                .occlude()
-                .on_mouse_down_out(cx.listener(|this, e: &gpui::MouseDownEvent, w, cx| {
-                    if e.button == MouseButton::Left {
-                        this.menu = None;
-                        w.prevent_default();
-                        cx.stop_propagation();
-                        cx.notify();
-                    }
-                }))
-                .w(px(width))
-                .shadow_lg()
-                .p(px(4.))
-                .child(items);
-            return outside.child(dates::floating(self.query.anchor, panel));
-        }
-        outside.child(
-            card()
-                .absolute()
-                .occlude()
-                .top(px(top))
-                .right(px(right))
-                .w(px(219.))
-                .shadow_lg()
-                .p(px(5.))
-                .child(
+        let (width, items) = match menu {
+            Menu::Tags => (208., items),
+            Menu::Range(_) => (478., items),
+            _ => (
+                219.,
+                div().child(
                     div()
                         .id("todo-floating-menu")
                         .overflow_y_scroll()
                         .max_h(high)
                         .child(items),
                 ),
-        )
+            ),
+        };
+        let panel = card()
+            .debug_selector(|| "todo-menu-panel".into())
+            .occlude()
+            .on_mouse_down_out(cx.listener(|this, e: &gpui::MouseDownEvent, w, cx| {
+                if e.button == MouseButton::Left {
+                    this.menu = None;
+                    w.prevent_default();
+                    cx.stop_propagation();
+                    cx.notify();
+                }
+            }))
+            .w(px(width))
+            .shadow_lg()
+            .p(px(4.))
+            .child(items);
+        let right = matches!(menu, Menu::Detail | Menu::Move | Menu::Convert);
+        outside.child(dates::aligned(anchor, right, panel))
     }
 }

@@ -49,10 +49,13 @@ impl Page {
                 .on_click(cx.listener(|this, _, w, cx| this.open_widget(w, cx))),
             )
             .child(
-                button("todo-convert", "转为待办", "\u{e8d2}")
-                    .bg(rgb(c.surface))
-                    .border_color(rgb(c.divider))
-                    .on_click(cx.listener(|this, _, _, cx| this.menu(Menu::Convert, cx))),
+                self.menu_trigger(
+                    button("todo-convert", "转为待办", "\u{e8d2}")
+                        .bg(rgb(c.surface))
+                        .border_color(rgb(c.divider)),
+                    Menu::Convert,
+                    cx,
+                ),
             )
             .child(
                 primary("todo-create", "新建待办", "\u{e710}")
@@ -78,13 +81,21 @@ impl Page {
             .gap(px(3.))
             .flex_none()
             .child(
-                small("todo-sort", "排序", "\u{e8cb}")
-                    .when(self.sort != Sort::Due, |d| d.bg(rgb(c.selected)))
-                    .on_click(cx.listener(|this, _, _, cx| this.menu(Menu::Sort, cx))),
+                self.menu_trigger(
+                    small("todo-sort", "排序", "\u{e8cb}")
+                        .when(self.sort != Sort::Due, |d| d.bg(rgb(c.selected))),
+                    Menu::Sort,
+                    cx,
+                ),
             )
             .child(
-                small("todo-menu", "更多操作", "\u{e712}")
-                    .on_click(cx.listener(|this, _, _, cx| this.menu(Menu::Options, cx))),
+                self.menu_trigger(
+                    small("todo-menu", "更多操作", "\u{e712}").tooltip(|_, cx| {
+                        cx.new(|_| crate::panel_chrome::Hint(tr("更多操作"))).into()
+                    }),
+                    Menu::Options,
+                    cx,
+                ),
             )
     }
 

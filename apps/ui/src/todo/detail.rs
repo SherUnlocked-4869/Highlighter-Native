@@ -450,10 +450,11 @@ impl Page {
             .child(bold(tr("任务详情")))
             .child(fill())
             .when(editable, |d| {
-                d.child(
-                    small("task-more", "更多任务操作", "\u{e712}")
-                        .on_click(cx.listener(|this, _, _, cx| this.menu(Menu::Detail, cx))),
-                )
+                d.child(self.menu_trigger(
+                    small("task-more", "更多任务操作", "\u{e712}"),
+                    Menu::Detail,
+                    cx,
+                ))
             })
             .child(
                 small("close-inspector", "关闭详情", "\u{e711}").on_click(cx.listener(
@@ -539,14 +540,17 @@ impl Page {
                 );
             }
             let mut fields = column().flex_none().child(
-                setting(
-                    "todo-move",
-                    "所属清单",
-                    "\u{e8b7}",
-                    folder(&self.board, t.list),
-                )
-                .child(glyph("\u{e76c}", 10., rgb(c.outline)))
-                .on_click(cx.listener(|this, _, _, cx| this.menu(Menu::Move, cx))),
+                self.menu_trigger(
+                    setting(
+                        "todo-move",
+                        "所属清单",
+                        "\u{e8b7}",
+                        folder(&self.board, t.list),
+                    )
+                    .child(glyph("\u{e76c}", 10., rgb(c.outline))),
+                    Menu::Move,
+                    cx,
+                ),
             );
             if t.active() {
                 fields = fields

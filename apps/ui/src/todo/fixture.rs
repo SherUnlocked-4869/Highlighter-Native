@@ -744,6 +744,54 @@ impl Render for Frame {
 }
 
 #[test]
+fn toolbar_menus_follow_their_buttons_including_saved_filters() {
+    fixture();
+    let mut app = TestAppContext::single();
+    let (page, cx) = panel(&mut app, Surface::Main);
+    for (width, height) in [
+        (680., 450.),
+        (799., 480.),
+        (960., 620.),
+        (1392., 1024.),
+        (2000., 1100.),
+    ] {
+        cx.simulate_resize(size(px(width), px(height)));
+        cx.run_until_parked();
+        for label in ["排序", "更多操作", "转为待办"] {
+            let b = cx.debug_bounds(label).unwrap();
+            click(cx, label);
+            let panel = cx.debug_bounds("todo-menu-panel").unwrap();
+            let offset = if label == "转为待办" {
+                panel.right() - b.right()
+            } else {
+                panel.left() - b.left()
+            };
+            assert!(
+                f32::from(offset).abs() < 1.1,
+                "{width} {label} {b:?} {panel:?}"
+            );
+            assert!(
+                f32::from(panel.top() - b.bottom() - px(4.)).abs() < 1.1,
+                "{width} {label} {b:?} {panel:?}"
+            );
+            assert!(panel.right() <= px(width - 5.) && panel.bottom() <= px(height - 5.));
+            if label == "更多操作" && width >= 960. {
+                click(cx, "常用筛选");
+                let saved = cx.debug_bounds("todo-menu-panel").unwrap();
+                assert_eq!(saved.origin, panel.origin);
+            }
+            cx.simulate_keystrokes("escape");
+            cx.run_until_parked();
+            cx.update(|_, cx| assert_eq!(page.read(cx).menu, None, "{width} {label}"));
+            assert!(
+                cx.debug_bounds("todo-menu-panel").is_none(),
+                "{width} {label}"
+            );
+        }
+    }
+}
+
+#[test]
 fn content_box_and_lists() {
     fixture();
     let mut app = TestAppContext::single();

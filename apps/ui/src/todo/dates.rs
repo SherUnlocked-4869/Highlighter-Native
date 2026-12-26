@@ -15,27 +15,43 @@ pub(super) fn trigger<V: 'static>(
     cx: &Context<V>,
     handle: impl Fn(&mut V, Rect, &mut Window, &mut Context<V>) + 'static,
 ) -> Div {
+    anchored_button(button.w_full(), cx, handle)
+}
+
+pub(super) fn anchored_button<V: 'static>(
+    button: Button,
+    cx: &Context<V>,
+    handle: impl Fn(&mut V, Rect, &mut Window, &mut Context<V>) + 'static,
+) -> Div {
     let target = Rc::new(Cell::new(None));
     let painted = target.clone();
     div()
         .min_w_0()
         .on_children_prepainted(move |children, _, _| painted.set(children.first().copied()))
         .child(
-            button
-                .w_full()
-                .on_click(cx.listener(move |this, e: &gpui::ClickEvent, w, cx| {
-                    let rect = target
-                        .get()
-                        .unwrap_or_else(|| Bounds::new(e.position(), size(px(1.), px(1.))));
-                    handle(this, rect, w, cx);
-                })),
+            button.on_click(cx.listener(move |this, e: &gpui::ClickEvent, w, cx| {
+                let rect = target
+                    .get()
+                    .unwrap_or_else(|| Bounds::new(e.position(), size(px(1.), px(1.))));
+                handle(this, rect, w, cx);
+            })),
         )
 }
 
 pub(super) fn floating(anchor: Rect, body: impl IntoElement) -> impl IntoElement {
+    aligned(anchor, false, body)
+}
+
+pub(super) fn aligned(anchor: Rect, right: bool, body: impl IntoElement) -> impl IntoElement {
+    let (near, far) = if right {
+        (Anchor::TopRight, Anchor::BottomRight)
+    } else {
+        (Anchor::TopLeft, Anchor::BottomLeft)
+    };
     deferred(
         anchored()
-            .attach(anchor, Anchor::BottomLeft)
+            .anchor(near)
+            .attach(anchor, far)
             .offset(point(px(0.), px(4.)))
             .snap_to_window_with_margin(px(6.))
             .child(body),

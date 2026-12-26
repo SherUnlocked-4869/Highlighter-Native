@@ -1,7 +1,7 @@
 //! Four always-visible, live conditions. Range edits are tentative until
 //! the second click, so Escape never changes the existing result set.
 use super::*;
-use dates::{Pick, Rect};
+use dates::Pick;
 use model::DateRange;
 use platform_win::locale::tr;
 
@@ -28,7 +28,6 @@ impl RangeField {
 
 #[derive(Default)]
 pub(super) struct Query {
-    pub anchor: Rect,
     first: i64,
     start: Option<i64>,
 }
@@ -82,7 +81,7 @@ impl Page {
             })))
             .child(glyph("\u{e70d}", 10., rgb(c.secondary)));
         dates::trigger(button, cx, |this, anchor, w, cx| {
-            this.query.anchor = anchor;
+            this.menu_anchor = anchor;
             this.menu(Menu::Tags, cx);
             w.focus(&this.focus, cx);
         })
@@ -132,8 +131,8 @@ impl Page {
             })
             .child(glyph("\u{e787}", 13., rgb(c.secondary)));
         dates::trigger(button, cx, move |this, anchor, w, cx| {
+            this.menu_anchor = anchor;
             this.query = Query {
-                anchor,
                 first: dates::pair_start(value.map_or(day(this.at), |r| r.start)),
                 start: None,
             };
