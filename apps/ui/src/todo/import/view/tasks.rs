@@ -49,9 +49,9 @@ impl Import {
                 let model = &target.model;
                 let address = target.document_address();
                 let hint = platform_win::tr_format!(
-                    "仅将勾选文字发送至 {name} · {model}\n{address}",
-                    "Send checked text to {name} · {model}\n{address}",
-                    "只將勾選文字傳送至 {name} · {model}\n{address}"
+                    "发送勾选文字和本地日期、时间、星期\n{name} · {model}\n{address}",
+                    "Send checked text and the local date, time and weekday\n{name} · {model}\n{address}",
+                    "傳送勾選文字和本機日期、時間、星期\n{name} · {model}\n{address}"
                 );
                 return self.analysis_actions(
                     fit,

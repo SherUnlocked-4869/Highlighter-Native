@@ -11,8 +11,8 @@ pub(crate) use ocr::{CHARS as OCR_BATCH_UNITS, DESTINATION_CHANGED, ocr_destinat
 pub(crate) use ocr::sample_ocr_requests;
 mod store;
 mod stream;
-mod toolbar_buttons;
 pub mod todo;
+mod toolbar_buttons;
 pub mod transcript;
 pub mod vision;
 use platform_win::selection::Tool;

@@ -193,7 +193,9 @@ fn changing_service_requires_review_but_display_renaming_does_not() {
 fn inherited_routes_are_reviewed_and_cannot_follow_a_later_reassignment() {
     let mut original = ModelSettings::default();
     original.providers[0].models[0].capabilities.vision = Some(true);
-    original.assignments.retain(|a| a.feature != "chat" && a.feature != ai::todo::FEATURE);
+    original
+        .assignments
+        .retain(|a| a.feature != "chat" && a.feature != ai::todo::FEATURE);
     let mut labels = features::builtins();
     labels.push((
         "custom:abc".into(),
