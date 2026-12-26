@@ -20,6 +20,8 @@ Windows 11 x64 桌面应用，使用 Rust、GPUI 和 Win32 重写 Highlighter。
 
 ## 当前开发范围
 
+**12 月 26 日源码进度**　[GitHub 同类项目调研](docs/experience-20261226/README.md)中的 21 项改进已按[五批计划](docs/experience-20261226/development-plan.md#status)在本地实现。包括长截图遮挡暂停、录音中断保全、截图切屏、选段翻译、按筛选清理剪贴板、历史找不同、仅录目标应用声音和贴图编组。详见[逐项验收与未测边界](docs/experience-20261226/validation.md)。这些改动还未制包，现有 0.9.4.1 安装包不包含它们。
+
 开发按[交接清单](docs/handoff.md)推进，使用合成或脱敏样本做离线检查。以下列出交互目标，安装与实机体验以用户反馈为准。
 
 | 入口 | 用户应看到的结果 |

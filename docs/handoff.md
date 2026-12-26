@@ -1,8 +1,14 @@
 # Highlighter Native 新会话交接
 
-2026-12-20 · `Highlighter-Native` · `main` · Windows 11 x64 · Rust / GPUI 0.3.0 / Win32
+2026-12-26 · `Highlighter-Native` · `main` · Windows 11 x64 · Rust / GPUI 0.3.0 / Win32
 
 ## 新会话从这里接手
+
+**2026-12-26 · 五批 21 项已实现，未制包。** [计划与提交](experience-20261226/development-plan.md#status) · [联合检查与逐项验收](experience-20261226/validation.md) · [进度](progress.md#experience-20261226)。本次在 `main` 本地提交，沿用工作区版本 0.9.4。下方仍是上次交付的安装包。未启动产品或进行实机操作，用户尚未确认这些改动。
+
+**接手顺序**　先核对用户实际安装的完整构建号与新反馈。源码已补上长图来源核对、退出与编辑保护、音轨保全和托盘恢复，支持截图切屏、精简栏固定工具、贴图微移与临时编组、命令缩写、本地搜索刷新、选段校对、选区表格导出、剪贴板筛选清理与检索、按应用仅手动划词、录屏按轨预检与余量估算、应用声音及历史找不同。优先实机确认托盘、混合缩放、重标与识字的焦点、工具栏、穿透和编组。涉及设备和程序启动前按 [AGENTS.md](../AGENTS.md) 执行。
+
+**升级注意**　已交付的 0.9.4.1 仍会漏报普通截图标注、白板和长图。下一次明确要求制包时保留本轮安装脚本在第一次退出请求前的提示。应用声音可能包含同进程的其他窗口和子进程，故障不自动切换到系统录音。剪贴板来源表无法核对时停止按来源清理。
 
 <a id="latest-build"></a>
 **2026-12-25 18:07 · 0.9.4.1 已制包，用户自行安装。** [x64 安装包](../dist/history/0.9.4-20261225.1806.00001/Highlighter-Native-Setup-0.9.4-x64.exe) · [SHA-256](../dist/history/0.9.4-20261225.1806.00001/Highlighter-Native-Setup-0.9.4-x64.exe.sha256) · [构建清单](../dist/history/0.9.4-20261225.1806.00001/build.json)。构建号 **`20261225.1806.00001`**，源码 `6a78724613df`。本轮 13 项优化、8 项精简和 6 项新增均已纳入[开发计划](experience-20261225/development-plan.md)。652 项离线测试、21 个隔离退出场景和 17 项包内文件校验通过。详见[制包核验](progress.md#experience-setup-20261225)。[版本标签 v0.9.4.1](https://github.com/SherUnlocked-4869/Highlighter-Native/tree/v0.9.4.1) 包含该构建的源码和交付记录。包未签名，未安装或启动产品。
@@ -625,7 +631,7 @@
 
 ## 后续优先级
 
-**先看[本轮计划与进度](experience-20261224/development-plan.md#status)，最近安装包以[交接开头](#新会话从这里接手)的完整构建号为准。** 历史构建 `20261220.1313.00005` 含首屏高清缓存优先加载、高清缩略图持久化与同步清理、截图历史预览优化、首次复制前的划词修复和 A 至 D 四批改动。先读 [AGENTS.md](../AGENTS.md)，查看 `git status --short --branch` 和 `git log -5 --oneline`，保留已有改动。按用户最新指令和实际安装的构建优先处理新反馈。
+**先看[五批 21 项的源码进度](experience-20261226/development-plan.md#status)和[未确认项](experience-20261226/validation.md)，最近安装包以[交付记录](#latest-build)的完整构建号为准。** [12 月 25 日计划](experience-20261225/development-plan.md)与[12 月 24 日计划](experience-20261224/development-plan.md#status)保留作历史对照。 历史构建 `20261220.1313.00005` 含首屏高清缓存优先加载、高清缩略图持久化与同步清理、截图历史预览优化、首次复制前的划词修复和 A 至 D 四批改动。先读 [AGENTS.md](../AGENTS.md)，查看 `git status --short --branch` 和 `git log -5 --oneline`，保留已有改动。按用户最新指令和实际安装的构建优先处理新反馈。
 
 1. [A 数据可靠性](review-optimization-plan.md#batch-a)　已完成，保留[待实机确认项](progress.md#review-batch-a-20261219)。修复回归时注意分轨静音、旧库兼容和恢复重试去重。
 2. [B 界面响应与内存](review-optimization-plan.md#batch-b)　已完成。核对[合成数据与未测项](progress.md#review-batch-b-20261219)，实机仍需确认托盘唤起和快捷键录入、连续切图和关闭、录屏联动与草稿失败重试。
