@@ -81,8 +81,9 @@ pub(crate) fn copy_text_at(owner: HWND, prior: u32, text: &str) -> Result<String
     let bytes = (text.encode_utf16().count() + 1) * 2;
     clipboard(prior, owner, 13, bytes, |dst| {
         let units = text.encode_utf16().chain([0]);
-        for (pair, unit) in dst.chunks_exact_mut(2).zip(units) {
-            pair.copy_from_slice(&unit.to_le_bytes());
+        let (pairs, _) = dst.as_chunks_mut::<2>();
+        for (pair, unit) in pairs.iter_mut().zip(units) {
+            *pair = unit.to_le_bytes();
         }
     })
 }
