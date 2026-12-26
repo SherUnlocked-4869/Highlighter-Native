@@ -1,4 +1,4 @@
-use super::{Board, Filter, Sort, Task, View, day, time_label};
+use super::{Board, Filter, Sort, Task, View, day, minute_label};
 use std::collections::HashMap;
 
 /// A small, immutable row summary. Refresh with the board revision or clock.
@@ -34,7 +34,7 @@ impl TaskStatus {
                 "{} 起可做",
                 "Available from {}",
                 "{} 起可做",
-                time_label(s, at)
+                minute_label(s, at)
             ));
         }
         reasons
@@ -480,6 +480,15 @@ mod tests {
         assert_eq!(b.unlocks(1, 12), vec![2, 3]);
         assert_eq!(b.blocked_by(4), vec![1, 3]);
         assert!(b.waiting(4, 11).contains('2'));
+    }
+
+    #[test]
+    fn last_minute_availability_stays_visible_until_the_task_can_start() {
+        let mut b = rows();
+        b.get_mut(3).unwrap().start = Some(1439);
+        assert!(b.waiting(3, 1438).contains("23:59"));
+        assert!(!b.waiting(3, 1439).contains("23:59"));
+        assert_eq!(b.blocked_by(3), vec![1]);
     }
 
     #[test]

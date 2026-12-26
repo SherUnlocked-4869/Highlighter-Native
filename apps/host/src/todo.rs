@@ -20,7 +20,7 @@ mod store;
 mod tests;
 mod validate;
 pub use batch::Bulk;
-pub use clock::{day, format_day, format_time, now, parse_time, time_label};
+pub use clock::{day, format_day, format_time, minute_label, now, parse_time, time_label};
 pub use store::{BackupScope, CONFLICT, load, path, save, save_from, update, watch_root};
 pub(crate) use store::{FILE, FOLDER, MAX_BYTES, WRITER, backup_scope, verify_sealed};
 

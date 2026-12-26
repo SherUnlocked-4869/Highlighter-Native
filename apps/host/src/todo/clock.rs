@@ -28,7 +28,17 @@ pub fn format_time(minute: i64) -> String {
     format!("{} {}", format_day(day(minute)), hm(minute))
 }
 
+/// A date-only deadline is stored at the last minute of that day.
 pub fn time_label(minute: i64, at: i64) -> String {
+    relative_label(minute, at, minute.rem_euclid(DAY) != DAY - 1)
+}
+
+/// Reminders, availability and completion always have a precise minute.
+pub fn minute_label(minute: i64, at: i64) -> String {
+    relative_label(minute, at, true)
+}
+
+fn relative_label(minute: i64, at: i64, include_time: bool) -> String {
     let mut date = match day(minute) - day(at) {
         -1 => tr("昨天").to_owned(),
         0 => tr("今天").to_owned(),
@@ -43,7 +53,7 @@ pub fn time_label(minute: i64, at: i64) -> String {
             }
         }
     };
-    if minute.rem_euclid(DAY) != DAY - 1 {
+    if include_time {
         date.push(' ');
         date.push_str(&hm(minute));
     }
@@ -119,5 +129,18 @@ mod tests {
         }
         assert_eq!(time_label(-1, 0), "昨天");
         assert_eq!(time_label(1440 + 65, 0), "明天 01:05");
+    }
+
+    #[test]
+    fn only_deadlines_hide_the_last_minute() {
+        for minute in [-1, DAY - 1, DAY * 2 - 1, DAY * 400 - 1] {
+            assert_eq!(
+                minute_label(minute, 0),
+                format!("{} 23:59", time_label(minute, 0))
+            );
+        }
+        for minute in [-2, 0, 61, DAY - 2, DAY * 400] {
+            assert_eq!(minute_label(minute, 0), time_label(minute, 0));
+        }
     }
 }
