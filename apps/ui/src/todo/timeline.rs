@@ -288,7 +288,7 @@ impl Page {
                     d.child(
                         button("reset-empty", "清除筛选", "")
                             .text_color(rgb(colors().link))
-                            .on_click(cx.listener(|this, _, _, cx| this.reset_filters(cx))),
+                            .on_click(cx.listener(|this, _, w, cx| this.reset_filters(w, cx))),
                     )
                 })
                 .when(

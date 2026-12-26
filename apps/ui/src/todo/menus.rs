@@ -34,7 +34,7 @@ impl Tags {
     }
 }
 
-const FIRST_TAG: usize = 7;
+const FIRST_TAG: usize = 1;
 
 impl Page {
     fn menu_dialog(
@@ -48,7 +48,7 @@ impl Page {
             .on_click(cx.listener(move |this, _, w, cx| this.open_dialog(dialog, w, cx)))
     }
 
-    fn filter_menu(&mut self, high: gpui::Pixels, cx: &Context<Self>) -> Div {
+    fn tag_menu(&mut self, high: gpui::Pixels, cx: &Context<Self>) -> Div {
         if self
             .menu_tags
             .as_ref()
@@ -59,14 +59,10 @@ impl Page {
         let tags = self.menu_tags.get_or_insert_with(|| Tags::new(&self.board));
         let board = tags.board.clone();
         let slots = tags.slots.clone();
-        let count = if slots.is_empty() {
-            FIRST_TAG - 1
-        } else {
-            FIRST_TAG + slots.len()
-        };
+        let count = FIRST_TAG + slots.len();
         let owner = cx.weak_entity();
         let height = px(if compact() { 28. } else { 32. });
-        // Keep settings, clear action and tags in one scroll area, even at 680×450.
+        // Only build the currently visible tag rows.
         div().w_full().child(
             gpui::uniform_list("filter-choices", count, move |range, _, cx| {
                 owner
@@ -90,66 +86,31 @@ impl Page {
     }
 
     fn filter_row(&self, i: usize, tag: Option<&str>, cx: &Context<Self>) -> Div {
-        let b = match i {
-            0 => choice("todo-star-filter", tr("只看星标"), self.filter.star).on_click(
-                cx.listener(|this, _, _, cx| {
-                    this.filter.star = !this.filter.star;
-                    this.refresh(false, cx);
-                }),
-            ),
-            1 => choice(
-                "todo-week-filter",
-                tr("近 7 天（含逾期）"),
-                self.filter.week,
-            )
-            .on_click(cx.listener(|this, _, _, cx| {
-                this.filter.week = !this.filter.week;
-                this.refresh(false, cx);
-            })),
-            2 => choice(
-                "todo-choose-list",
-                tr("按清单筛选"),
-                self.filter.list.is_some(),
-            )
-            .on_click(cx.listener(|this, _, _, cx| this.menu(Menu::NewList, cx))),
-            3 => choice("todo-saved", tr("常用筛选"), false)
-                .on_click(cx.listener(|this, _, _, cx| this.menu(Menu::Saved, cx))),
-            4 => self.menu_dialog("todo-save-filter", "保存当前筛选", Dialog::SaveFilter, cx),
-            5 => choice("todo-filter-reset", tr("清除筛选"), false)
-                .text_color(rgb(colors().link))
-                .on_click(cx.listener(|this, _, _, cx| this.reset_filters(cx))),
-            _ => {
-                let Some(tag) = tag.map(str::to_owned) else {
-                    return row()
-                        .border_t_1()
-                        .border_color(rgb(colors().divider))
-                        .child(muted(tr("标签")).mx(px(8.)));
-                };
-                let yes = self.filter.tag == tag;
-                choice(("todo-filter-tag", i), format!("#{tag}"), yes).on_click(cx.listener(
-                    move |this, _, _, cx| {
-                        this.filter.tag = if yes { String::new() } else { tag.clone() };
-                        this.refresh(false, cx);
-                    },
-                ))
-            }
+        let current = tag.unwrap_or_default().to_owned();
+        let label = if tag.is_none() {
+            tr("所有标签").to_owned()
+        } else {
+            format!("#{current}")
         };
-        div().child(b)
+        let chosen = self.filter.tag == current;
+        div().child(
+            choice(("todo-filter-tag", i), label, chosen).on_click(cx.listener(
+                move |this, _, w, cx| {
+                    this.filter.tag = if chosen {
+                        String::new()
+                    } else {
+                        current.clone()
+                    };
+                    this.menu = None;
+                    this.refresh(false, cx);
+                    w.focus(&this.focus, cx);
+                },
+            )),
+        )
     }
 
     fn list_menu(&self, action: Menu, cx: &Context<Self>) -> Div {
         let mut d = column();
-        if action == Menu::NewList {
-            d = d.child(
-                choice("all-lists", tr("全部清单"), self.filter.list.is_none()).on_click(
-                    cx.listener(|this, _, _, cx| {
-                        this.filter.list = None;
-                        this.menu = None;
-                        this.refresh(false, cx);
-                    }),
-                ),
-            );
-        }
         for (i, id) in std::iter::once(0)
             .chain(self.board.lists.iter().map(|l| l.id))
             .enumerate()
@@ -182,10 +143,7 @@ impl Page {
                         Menu::BatchList => {
                             this.open_dialog(Dialog::ConfirmBatch(Bulk::Move(id)), w, cx)
                         }
-                        _ => {
-                            this.filter.list = Some(id);
-                            this.refresh(false, cx);
-                        }
+                        _ => {}
                     }
                 })),
             );
@@ -209,10 +167,11 @@ impl Page {
                             self.filter == filter,
                         )
                         .flex_1()
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.filter = filter.clone();
-                            this.search = None;
-                            this.menu = None;
+                        .on_click(cx.listener(move |this, _, w, cx| {
+                            this.smart = None;
+                            this.view = View::All;
+                            this.set_filter(filter.clone(), w, cx);
+                            w.focus(&this.focus, cx);
                             this.refresh(false, cx);
                         })),
                     )
@@ -355,15 +314,12 @@ impl Page {
             .child(self.menu_dialog("todo-templates", "任务模板", Dialog::Templates, cx))
             .child(self.menu_dialog("todo-review", "回顾与导出", Dialog::Review, cx))
             .child(line());
-        for (i, view) in [View::Wait, View::Done, View::Trash]
-            .into_iter()
-            .enumerate()
-        {
-            d = d.child(
-                choice(("todo-state", i), view_label(view).0, self.view == view)
-                    .on_click(cx.listener(move |this, _, w, cx| this.switch(view, w, cx))),
-            );
-        }
+        d = d
+            .child(
+                choice("todo-saved", tr("常用筛选"), false)
+                    .on_click(cx.listener(|this, _, _, cx| this.menu(Menu::Saved, cx))),
+            )
+            .child(self.menu_dialog("todo-save-filter", "保存当前筛选", Dialog::SaveFilter, cx));
         d.child(line())
             .child(
                 choice(
@@ -389,7 +345,7 @@ impl Page {
     pub(super) fn menu_view(&mut self, menu: Menu, w: &Window, cx: &Context<Self>) -> Div {
         let (right, top) = match menu {
             Menu::Convert => (116., 49.),
-            Menu::Filter | Menu::Saved | Menu::NewList => (102., 50.),
+            Menu::Tags | Menu::Range(_) | Menu::Saved => (102., 50.),
             Menu::Sort | Menu::Options => (104., 50.),
             Menu::Detail => (36., 141.),
             Menu::Move => (36., 177.),
@@ -400,8 +356,15 @@ impl Page {
             .min(px(416.));
         let items = match menu {
             Menu::Convert => self.convert_menu(cx),
-            Menu::Filter => self.filter_menu(high, cx),
-            Menu::NewList | Menu::Move | Menu::BatchList => self.list_menu(menu, cx),
+            Menu::Tags => {
+                let mut contents = self.tag_menu(high, cx);
+                if self.menu_tags.as_ref().is_some_and(|t| t.slots.is_empty()) {
+                    contents = contents.child(muted(tr("暂无标签")).px(px(8.)).py(px(6.)));
+                }
+                contents
+            }
+            Menu::Range(field) => self.range_menu(field, cx),
+            Menu::Move | Menu::BatchList => self.list_menu(menu, cx),
             Menu::Saved => self.saved_menu(cx),
             Menu::Options => self.option_menu(cx),
             Menu::Detail => self.detail_menu(cx),
@@ -430,34 +393,45 @@ impl Page {
                 d
             }
         };
-        div()
-            .absolute()
-            .inset_0()
-            .child(veil().bg(gpui::transparent_black()).on_mouse_down(
-                MouseButton::Left,
-                cx.listener(|this, _, w, cx| {
-                    this.menu = None;
-                    cx.stop_propagation();
-                    w.prevent_default();
-                    cx.notify();
-                }),
-            ))
-            .child(
-                card()
-                    .absolute()
-                    .occlude()
-                    .top(px(top))
-                    .right(px(right))
-                    .w(px(219.))
-                    .shadow_lg()
-                    .p(px(5.))
-                    .child(
-                        div()
-                            .id("todo-floating-menu")
-                            .overflow_y_scroll()
-                            .max_h(high)
-                            .child(items),
-                    ),
-            )
+        let outside =
+            div()
+                .absolute()
+                .inset_0()
+                .child(veil().bg(gpui::transparent_black()).on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(|this, _, w, cx| {
+                        this.menu = None;
+                        cx.stop_propagation();
+                        w.prevent_default();
+                        cx.notify();
+                    }),
+                ));
+        if matches!(menu, Menu::Tags | Menu::Range(_)) {
+            let width = if menu == Menu::Tags { 208. } else { 478. };
+            let panel = card()
+                .occlude()
+                .w(px(width))
+                .shadow_lg()
+                .p(px(4.))
+                .child(items);
+            return outside.child(dates::floating(self.query.anchor, panel));
+        }
+        outside.child(
+            card()
+                .absolute()
+                .occlude()
+                .top(px(top))
+                .right(px(right))
+                .w(px(219.))
+                .shadow_lg()
+                .p(px(5.))
+                .child(
+                    div()
+                        .id("todo-floating-menu")
+                        .overflow_y_scroll()
+                        .max_h(high)
+                        .child(items),
+                ),
+        )
     }
 }

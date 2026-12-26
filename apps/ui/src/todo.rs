@@ -18,6 +18,7 @@ mod action;
 mod agenda;
 mod alarms;
 mod controls;
+mod dates;
 mod desktop;
 mod detail;
 mod dialogs;
@@ -30,6 +31,7 @@ mod menus;
 mod navigation;
 mod page;
 mod planner;
+mod query;
 mod report;
 mod session;
 mod smart;
@@ -75,12 +77,12 @@ enum Surface {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Menu {
     Sort,
-    Filter,
+    Tags,
+    Range(query::RangeField),
     Options,
     Convert,
     Detail,
     Move,
-    NewList,
     BatchList,
     Saved,
 }
@@ -146,7 +148,8 @@ pub(crate) struct Page {
     selected: Option<u64>,
     multi: bool,
     checked: HashSet<u64>,
-    search: Option<Input>,
+    search: Input,
+    query: query::Query,
     inline: Input,
     inline_preview: editor::TitlePreview,
     menu: Option<Menu>,
@@ -190,6 +193,16 @@ impl Page {
             home::handle(w).map_or(0, |h| h as usize)
         };
         let focus = cx.focus_handle();
+        let search = field("待办关键字", "待办关键字", 1, w, cx);
+        cx.observe(&search, |this, changed, cx| {
+            let field = changed.read(cx);
+            if field.composing() || this.filter.query == field.query().trim() {
+                return;
+            }
+            this.filter.query = field.query().trim().to_owned();
+            this.refresh(false, cx);
+        })
+        .detach();
         let inline = field("快速添加任务", "快速添加任务", 1, w, cx);
         inline.update(cx, |f, _| f.preserve_pasted_lines(true));
         let form = Form::new(w, cx);
@@ -236,7 +249,8 @@ impl Page {
             selected: None,
             multi: false,
             checked: HashSet::new(),
-            search: None,
+            search,
+            query: Default::default(),
             inline,
             inline_preview: Default::default(),
             menu: None,
@@ -416,37 +430,17 @@ impl Page {
         w.focus(&self.focus, cx);
     }
 
-    fn reset_filters(&mut self, cx: &mut Context<Self>) {
-        self.smart = None;
-        self.filter = Filter::default();
-        self.search = None;
+    fn set_filter(&mut self, filter: Filter, w: &mut Window, cx: &mut Context<Self>) {
+        self.filter = filter;
+        input::sync_text(&self.search, &self.filter.query, w, cx);
         self.menu = None;
         self.rows.folded.clear();
-        self.refresh(false, cx);
     }
 
-    fn toggle_search(&mut self, w: &mut Window, cx: &mut Context<Self>) {
-        self.menu = None;
-        if let Some(search) = self.search.take() {
-            self.filter.query.clear();
-            drop(search);
-            self.refresh(false, cx);
-            w.focus(&self.focus, cx);
-        } else {
-            let search = field("搜索待办", "搜索标题或备注", 1, w, cx);
-            cx.observe(&search, |this, field, cx| {
-                if this.search.as_ref() != Some(&field) || field.read(cx).composing() {
-                    return;
-                }
-                this.filter.query = field.read(cx).query().trim().into();
-                this.refresh(false, cx);
-            })
-            .detach();
-            input::sync_text(&search, &self.filter.query, w, cx);
-            w.focus(&search.focus_handle(cx), cx);
-            self.search = Some(search);
-        }
-        cx.notify();
+    fn reset_filters(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        self.smart = None;
+        self.set_filter(Filter::default(), w, cx);
+        self.refresh(false, cx);
     }
 
     fn open_task(&mut self, id: u64, w: &mut Window, cx: &mut Context<Self>) {
@@ -472,7 +466,7 @@ impl Page {
             } else {
                 View::All
             };
-            self.reset_filters(cx);
+            self.reset_filters(w, cx);
         } else if !self.rows.folded.is_empty()
             && self
                 .rows
@@ -609,7 +603,7 @@ impl Page {
             .inputs()
             .into_iter()
             .chain([&self.inline])
-            .chain(self.search.iter())
+            .chain([&self.search])
             .any(|f| f.focus_handle(cx).is_focused(w) && f.read(cx).composing())
         {
             return false;
@@ -626,8 +620,9 @@ impl Page {
                 self.checked.clear();
                 self.multi = false;
                 cx.notify();
-            } else if self.search.is_some() {
-                self.toggle_search(w, cx);
+            } else if self.search.focus_handle(cx).is_focused(w) {
+                input::sync_text(&self.search, "", w, cx);
+                w.focus(&self.focus, cx);
             } else if self.selected.take().is_some() {
                 cx.notify();
             } else if self.agenda.open {
@@ -675,11 +670,10 @@ impl Page {
             return false;
         }
         if key == "f" && m.control && self.surface == Surface::Main {
-            if let Some(search) = &self.search {
-                search.update(cx, |f, cx| f.focus_and_select_all(w, cx));
-            } else {
-                self.toggle_search(w, cx);
-            }
+            self.menu = None;
+            self.search
+                .update(cx, |f, cx| f.focus_and_select_all(w, cx));
+            cx.notify();
             return true;
         }
         if self.inline.focus_handle(cx).is_focused(w) {
@@ -689,11 +683,7 @@ impl Page {
             }
             return false;
         }
-        if self
-            .search
-            .as_ref()
-            .is_some_and(|f| f.focus_handle(cx).is_focused(w))
-        {
+        if self.search.focus_handle(cx).is_focused(w) {
             if key == "enter"
                 && let Some(id) = self.rows.next(None, true)
             {

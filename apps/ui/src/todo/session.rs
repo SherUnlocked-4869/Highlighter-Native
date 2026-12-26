@@ -434,13 +434,12 @@ impl Page {
                             this.smart = Some(id);
                             this.selected = None;
                             this.view = View::All;
-                            this.filter = Filter::default();
-                            this.search = None;
+                            this.set_filter(Filter::default(), w, cx);
                             this.rows.folded.clear();
                         }
                         if let Some(list) = r.list {
                             this.view = View::All;
-                            this.reset_filters(cx);
+                            this.reset_filters(w, cx);
                             this.filter.list = Some(list);
                         }
                         this.refresh(true, cx);

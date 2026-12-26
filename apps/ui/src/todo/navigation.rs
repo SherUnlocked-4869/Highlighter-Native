@@ -148,11 +148,14 @@ impl Page {
         self.checked.clear();
         self.rows.folded.clear();
         self.smart = smart;
-        self.filter = Filter {
-            list,
-            ..Default::default()
-        };
-        self.search = None;
+        self.set_filter(
+            Filter {
+                list,
+                ..Default::default()
+            },
+            w,
+            cx,
+        );
         self.refresh(false, cx);
         w.focus(&self.focus, cx);
     }

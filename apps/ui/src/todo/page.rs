@@ -78,14 +78,6 @@ impl Page {
             .gap(px(3.))
             .flex_none()
             .child(
-                small("todo-search", "搜索待办", "\u{e721}")
-                    .on_click(cx.listener(|this, _, w, cx| this.toggle_search(w, cx))),
-            )
-            .child(
-                small("todo-filter", "筛选", "\u{e71c}")
-                    .on_click(cx.listener(|this, _, _, cx| this.menu(Menu::Filter, cx))),
-            )
-            .child(
                 small("todo-sort", "排序", "\u{e8cb}")
                     .when(self.sort != Sort::Due, |d| d.bg(rgb(c.selected)))
                     .on_click(cx.listener(|this, _, _, cx| this.menu(Menu::Sort, cx))),
@@ -94,67 +86,6 @@ impl Page {
                 small("todo-menu", "更多操作", "\u{e712}")
                     .on_click(cx.listener(|this, _, _, cx| this.menu(Menu::Options, cx))),
             )
-    }
-
-    fn filters(&self, cx: &Context<Self>) -> Div {
-        let mut bar = row().mt(px(6.)).gap(px(8.)).flex_none();
-        if let Some(search) = &self.search {
-            bar = bar.child(div().flex_1().min_w(px(130.)).child(search.clone()));
-        }
-        if let Some(list) = self
-            .board
-            .smart_lists
-            .iter()
-            .find(|l| Some(l.id) == self.smart)
-        {
-            let id = list.id;
-            bar = bar.child(
-                tap("smart-active", tr("编辑智能清单"))
-                    .bg(rgb(colors().selected))
-                    .max_w(px(172.))
-                    .child(text(list.name.clone()))
-                    .child(muted(self.rows.smart.count(id).to_string()))
-                    .child(glyph("\u{e70f}", 12., rgb(colors().link)))
-                    .on_click(cx.listener(move |this, _, w, cx| {
-                        this.open_dialog(Dialog::Smart(id), w, cx)
-                    })),
-            );
-        }
-        let mut terms = Vec::new();
-        let f = &self.filter;
-        if let Some(id) = f.list {
-            terms.push(list_label(&self.board, id).0.to_owned());
-        }
-        if f.star {
-            terms.push(tr("星标").to_owned());
-        }
-        if f.week {
-            terms.push(platform_win::locale::pick("近 7 天", "Next 7 days", "近 7 天").to_owned());
-        }
-        if !f.tag.is_empty() {
-            terms.push(format!("#{}", f.tag));
-        }
-        if self.search.is_none() && !f.query.is_empty() {
-            terms.push(platform_win::tr_format!(
-                "搜索「{}」",
-                "Search “{}”",
-                "搜尋「{}」",
-                f.query
-            ));
-        }
-        if !terms.is_empty() {
-            bar = bar.child(
-                muted(terms.join(" · "))
-                    .max_w(px(320.))
-                    .text_color(rgb(colors().link)),
-            );
-        }
-        bar.child(fill()).child(
-            button("todo-clear", "清除筛选", "\u{e711}").on_click(cx.listener(|this, _, w, cx| {
-                this.reset_filters(cx);
-                w.focus(&this.focus, cx);
-            })),
-        )
     }
 
     pub(super) fn inline(&self, cx: &Context<Self>) -> Div {
@@ -288,6 +219,28 @@ impl Page {
                     ),
             )
             .child(fill())
+            .when(self.filter.star, |d| d.child(muted(tr("星标"))))
+            .when(self.filter.week, |d| {
+                d.child(muted(tr("近 7 天（含逾期）")))
+            })
+            .when_some(
+                self.smart
+                    .and_then(|id| self.board.smart_lists.iter().find(|s| s.id == id)),
+                |d, list| {
+                    let id = list.id;
+                    d.child(
+                        tap("smart-active", tr("编辑智能清单"))
+                            .max_w(px(150.))
+                            .h(px(26.))
+                            .text_color(rgb(c.link))
+                            .child(text(list.name.clone()))
+                            .child(glyph("\u{e70f}", 11., rgb(c.link)))
+                            .on_click(cx.listener(move |this, _, w, cx| {
+                                this.open_dialog(Dialog::Smart(id), w, cx)
+                            })),
+                    )
+                },
+            )
             .when(self.undo.is_some(), |d| {
                 d.child(
                     small("todo-undo", "撤销上次操作", "\u{e7a7}")
@@ -343,11 +296,10 @@ impl Page {
         let content = column()
             .flex_1()
             .h_full()
-            .when(self.agenda.open, |d| d.child(self.agenda_bar(l, cx)))
-            .when(
-                self.search.is_some() || self.smart.is_some() || self.filter != Filter::default(),
-                |d| d.child(self.filters(cx)),
-            )
+            .child(self.queries(l.width - if rail > 0. { rail + 12. } else { 0. }, cx))
+            .when(self.agenda.open, |d| {
+                d.child(self.agenda_bar(l, cx).mt(px(6.)))
+            })
             .child(area)
             .child(self.status(l, cx));
         column().size_full().child(self.header(l, cx)).child(
@@ -521,7 +473,7 @@ impl Render for Page {
         {
             root = root.child(self.dialog_view(dialog, w, cx));
         }
-        if self.menu != Some(Menu::Filter) {
+        if self.menu != Some(Menu::Tags) {
             self.menu_tags = None;
         }
         if let Some(menu) = self.menu {

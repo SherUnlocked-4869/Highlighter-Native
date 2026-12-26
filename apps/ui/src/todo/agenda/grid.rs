@@ -23,12 +23,7 @@ impl Page {
         }
         // The full day list stays accessible even at the minimum window
         // height where only counts fit in each square.
-        let extra =
-            if self.search.is_some() || self.smart.is_some() || self.filter != Filter::default() {
-                44.
-            } else {
-                0.
-            };
+        let extra = 40.;
         let chips = if a.week {
             if l.width > 970. {
                 3

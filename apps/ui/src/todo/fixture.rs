@@ -10,6 +10,7 @@ mod agenda;
 mod alarms;
 mod desktop;
 mod graph;
+mod queries;
 mod smart;
 pub(super) fn save_from(base: &Board, b: &mut Board) -> Result<Board, String> {
     if FAIL.load(std::sync::atomic::Ordering::Relaxed) {
@@ -343,8 +344,9 @@ fn compact_filter_reaches_the_last_tag_and_drops_the_index_when_closed() {
     let (page, cx) = panel(&mut app, Surface::Main);
     cx.simulate_resize(size(px(680.), px(450.)));
     cx.run_until_parked();
-    click(cx, "筛选");
-    assert!(cx.debug_bounds("只看星标").is_some());
+    assert!(cx.debug_bounds("筛选").is_none());
+    click(cx, "标签");
+    assert!(cx.debug_bounds("所有标签").is_some());
     assert!(cx.debug_bounds("#分类999").is_none());
     cx.update(|_, cx| {
         page.update(cx, |p, cx| {
