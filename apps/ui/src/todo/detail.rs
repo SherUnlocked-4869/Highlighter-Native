@@ -50,7 +50,16 @@ impl Page {
         } else {
             c.link
         };
-        let title = value.map_or_else(|| tr(empty).into(), |t| time_label(t, self.at));
+        let title = value.map_or_else(
+            || tr(empty).into(),
+            |t| {
+                if matches!(slot, DateSlot::Due(_) | DateSlot::Batch) {
+                    time_label(t, self.at)
+                } else {
+                    model::minute_label(t, self.at)
+                }
+            },
+        );
         setting(key, label, g, text(title).text_color(rgb(ink)))
             .child(glyph("\u{e76c}", 10., rgb(c.outline)))
             .on_click(

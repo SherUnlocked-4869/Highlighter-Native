@@ -376,7 +376,7 @@ impl Page {
             .child(title)
             .when(!mini, |d| d.child(self.meta(t, waiting)));
         let due = if let Some(done) = t.done.filter(|_| t.trash.is_none()) {
-            time_label(done, self.at)
+            model::minute_label(done, self.at)
         } else if let Some(date) = t.due {
             let value = time_label(date, self.at);
             value

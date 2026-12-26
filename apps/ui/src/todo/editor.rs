@@ -205,7 +205,7 @@ pub(super) fn suggestion_label(task: &Task, at: i64) -> String {
             "提醒 {}",
             "Remind {}",
             "提醒 {}",
-            time_label(t, at)
+            model::minute_label(t, at)
         ));
     }
     parts.join("  ·  ")
