@@ -1,12 +1,18 @@
 //! The V1 .dat file remains the source of truth. Only the small, encrypted
 //! summaries in this exact generation of records.bin may be used for display.
 use super::*;
+mod filter;
+mod packing;
 pub(super) mod watch;
-pub(in crate::clipboard) use watch::Watch;
+pub(in crate::clipboard) use filter::SearchMask;
+use filter::{PAIR_BYTES, Pairs};
 use std::sync::{Mutex, OnceLock};
+pub(in crate::clipboard) use watch::Watch;
 
 pub(super) const FILE: &str = "summaries.bin";
-const MAGIC: &[u8; 8] = b"HLNSUM02";
+const PREVIOUS: &[u8; 8] = b"HLNSUM02";
+const MAGIC: &[u8; 8] = b"HLNSUM03";
+const HAS_PAIRS: u8 = 0x80;
 const HEADER: usize = 8 + 4 + 4 + 4 + 1 + 32 + 2 + 16;
 const PREVIEW_BYTES: usize = 110 * 4;
 const UNAVAILABLE: &str = "无法读取原记录，历史已保留";
@@ -21,6 +27,10 @@ pub(in crate::clipboard::history) fn fingerprint(content: &Content) -> Option<[u
         }
         _ => return None,
     };
+    digest(bytes)
+}
+
+fn digest(bytes: &[u8]) -> Option<[u8; 32]> {
     let mut digest = [0; 32];
     let ok = unsafe {
         BCryptHash(
@@ -49,8 +59,14 @@ struct Inner {
     preview: Arc<str>,
     digest: [u8; 32],
     letters: OnceLock<u128>,
+    pairs: OnceLock<Pairs>,
     backing: Mutex<Backing>,
     fault: Fault,
+}
+
+#[cfg(test)]
+thread_local! {
+    static STORED_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 #[derive(Clone)]
@@ -63,35 +79,16 @@ impl PartialEq for Record {
 impl Eq for Record {}
 
 impl Record {
-    // A missing bit rules out a record without touching its file. Collisions
-    // only result in another normal substring check. Fold both lowercase
-    // sigma forms together because the final form depends on surrounding text.
-    pub(in crate::clipboard) fn letters(text: &str) -> u128 {
-        let mut bits = 0;
-        for c in text.chars().flat_map(char::to_lowercase) {
-            let c = if c == 'ς' { 'σ' } else { c };
-            let bit = (c as u32).wrapping_mul(0x9e37_79b9) >> 25;
-            bits |= 1u128 << bit;
-            if bits == u128::MAX {
-                break;
-            }
-        }
-        bits
+    #[cfg(test)]
+    pub(in crate::clipboard) fn take_original_reads() -> usize {
+        STORED_READS.replace(0)
     }
-    fn mask(value: &Content) -> u128 {
-        match value {
-            Content::Text(text) => Self::letters(text),
-            Content::Files(paths) => paths
-                .iter()
-                .fold(0, |bits, path| bits | Self::letters(path)),
-            _ => u128::MAX,
-        }
+    #[cfg(test)]
+    pub(super) fn inner_bytes() -> usize {
+        std::mem::size_of::<Inner>()
     }
-    pub(in crate::clipboard) fn possible(&self, query: u128) -> bool {
-        self.0
-            .letters
-            .get()
-            .is_none_or(|letters| query & *letters == query)
+    pub(in crate::clipboard) fn possible(&self, query: &SearchMask) -> bool {
+        query.possible(self.0.letters.get(), self.0.pairs.get())
     }
     pub(in crate::clipboard::history) fn offload(
         item: &mut Item,
@@ -106,9 +103,12 @@ impl Record {
             _ => return None,
         };
         let letters = OnceLock::new();
+        let pairs = OnceLock::new();
         let backing = match path {
             Some(path) => {
-                let _ = letters.set(Self::mask(&item.content));
+                let mask = SearchMask::of(&item.content);
+                let _ = letters.set(mask.letters);
+                let _ = pairs.set(mask.pairs);
                 Backing::Stored(path)
             }
             None => Backing::Pending(std::mem::replace(
@@ -124,6 +124,7 @@ impl Record {
             preview: item.preview.clone(),
             digest,
             letters,
+            pairs,
             backing: Mutex::new(backing),
             fault: Fault::new(notify),
         })));
@@ -138,6 +139,15 @@ impl Record {
     pub(in crate::clipboard) fn preview(&self) -> Arc<str> {
         self.0.preview.clone()
     }
+    // A title replaces control characters with spaces. For short text,
+    // reuse the original fingerprint to distinguish literal spaces from
+    // substitutions. Never infer full paths from a first-file basename.
+    pub(in crate::clipboard) fn complete_preview(&self) -> bool {
+        matches!(self.0.kind, Category::Text | Category::Link)
+            && self.0.count <= 110
+            && self.0.preview.len() == self.0.cost
+            && digest(self.0.preview.as_bytes()) == Some(self.0.digest)
+    }
     pub(in crate::clipboard) fn cost(&self) -> usize {
         self.0.cost
     }
@@ -151,7 +161,9 @@ impl Record {
             .map_or(true, |backing| matches!(*backing, Backing::Pending(_)))
     }
     pub(super) fn committed(&self, path: PathBuf, original: &Content) {
-        let _ = self.0.letters.set(Self::mask(original));
+        let mask = SearchMask::of(original);
+        let _ = self.0.letters.set(mask.letters);
+        let _ = self.0.pairs.set(mask.pairs);
         if let Ok(mut backing) = self.0.backing.lock() {
             *backing = Backing::Stored(path);
         }
@@ -169,6 +181,8 @@ impl Record {
             Backing::Pending(value) => return Ok(value.clone()),
             Backing::Stored(path) => path.clone(),
         };
+        #[cfg(test)]
+        STORED_READS.set(STORED_READS.get() + 1);
         let (plain, _) = read(&path, formats::MAX_DROP_BYTES + 9, &[]).map_err(|_| UNAVAILABLE)?;
         let data = plain.data();
         if data.len() < 10 || data[..8] != self.0.id.to_le_bytes() {
@@ -189,6 +203,10 @@ impl Record {
         if fingerprint(&value) != Some(self.0.digest) {
             return Err(UNAVAILABLE);
         }
+        // V2 rows keep the original letter filter until a normal operation
+        // verifies the full original. An ordinary later save can persist the
+        // upgrade. Never decrypt an entire old archive just to populate pairs.
+        self.0.pairs.get_or_init(|| SearchMask::of(&value).pairs);
         Ok(value)
     }
 }
@@ -206,13 +224,19 @@ impl Table {
         };
         if self.0.is_empty() {
             self.0.extend_from_slice(MAGIC);
+            self.0.push(PAIR_BYTES as u8);
         }
         self.0.extend_from_slice(&entry.id.to_le_bytes());
         self.0.extend_from_slice(&(bytes as u32).to_le_bytes());
         self.0.extend_from_slice(&(entry.cost as u32).to_le_bytes());
         self.0
             .extend_from_slice(&(entry.count as u32).to_le_bytes());
-        self.0.push(kind);
+        let pairs = entry.pairs.get();
+        self.0.push(if pairs.is_some() {
+            kind | HAS_PAIRS
+        } else {
+            kind
+        });
         self.0.extend_from_slice(&entry.digest);
         self.0
             .extend_from_slice(&(entry.preview.len() as u16).to_le_bytes());
@@ -224,12 +248,19 @@ impl Table {
                 .unwrap_or(u128::MAX)
                 .to_le_bytes(),
         );
+        if let Some(words) = pairs {
+            for word in words {
+                self.0.extend_from_slice(&word.to_le_bytes());
+            }
+        }
         self.0.extend_from_slice(entry.preview.as_bytes());
     }
     pub(super) fn save(self, root: &Path, index: &[u8]) -> usize {
         let path = root.join(FILE);
+        let packed = packing::compress(&self.0);
+        let data = packed.as_ref().map_or(self.0.as_slice(), |z| z.as_slice());
         if !self.0.is_empty()
-            && let Ok(sealed) = write(&path, &self.0, index)
+            && let Ok(sealed) = write(&path, data, index)
         {
             return sealed.data().len();
         }
@@ -239,23 +270,40 @@ impl Table {
 }
 
 type Records = HashMap<usize, (Record, usize)>;
-pub(super) fn load(root: &Path, index: &[u8], notify: &Notify) -> io::Result<(Records, usize)> {
-    let (plain, sealed) = read(
-        &root.join(FILE),
-        MAGIC.len() + (HEADER + PREVIEW_BYTES) * MAX_INDEX,
-        index,
-    )?;
-    let mut data = plain.data().strip_prefix(MAGIC).ok_or_else(bad)?;
-    let mut records = HashMap::new();
+pub(super) fn load(
+    root: &Path,
+    index: &[u8],
+    notify: &Notify,
+    rows: usize,
+) -> io::Result<(Records, usize)> {
+    let limit = MAGIC.len() + 1 + (HEADER + PAIR_BYTES + PREVIEW_BYTES) * rows.min(MAX_INDEX);
+    let (plain, sealed) = read(&root.join(FILE), limit, index)?;
+    let unpacked = packing::expand(plain.data(), limit)?;
+    let data = unpacked.as_ref().map_or(plain.data(), |z| z.as_slice());
+    let (mut data, previous) = if let Some(data) = data.strip_prefix(PREVIOUS) {
+        (data, true)
+    } else {
+        let data = data
+            .strip_prefix(MAGIC)
+            .and_then(|tail| tail.strip_prefix(&[PAIR_BYTES as u8]))
+            .ok_or_else(bad)?;
+        (data, false)
+    };
+    let mut records = HashMap::with_capacity(rows.min(data.len() / HEADER));
     while !data.is_empty() {
         let (header, rest) = data.split_at_checked(HEADER).ok_or_else(bad)?;
         let id = usize::from_le_bytes(header[..8].try_into().unwrap());
         let bytes = u32::from_le_bytes(header[8..12].try_into().unwrap()) as usize;
         let cost = u32::from_le_bytes(header[12..16].try_into().unwrap()) as usize;
         let count = u32::from_le_bytes(header[16..20].try_into().unwrap()) as usize;
-        let kind = match header[20] {
+        let tag = if previous {
+            header[20]
+        } else {
+            header[20] & !HAS_PAIRS
+        };
+        let kind = match tag {
             1 | 2 if cost <= 32768 * 3 && count <= cost => {
-                if header[20] == 1 {
+                if tag == 1 {
                     Category::Text
                 } else {
                     Category::Link
@@ -269,6 +317,18 @@ pub(super) fn load(root: &Path, index: &[u8], notify: &Notify) -> io::Result<(Re
         let digest = header[21..53].try_into().unwrap();
         let len = u16::from_le_bytes(header[53..55].try_into().unwrap()) as usize;
         let letters = u128::from_le_bytes(header[55..71].try_into().unwrap());
+        let pairs = OnceLock::new();
+        let rest = if !previous && header[20] & HAS_PAIRS != 0 {
+            let (raw, rest) = rest.split_at_checked(PAIR_BYTES).ok_or_else(bad)?;
+            let mut bits = Pairs::default();
+            for (word, chunk) in bits.iter_mut().zip(raw.chunks_exact(8)) {
+                *word = u64::from_le_bytes(chunk.try_into().unwrap());
+            }
+            let _ = pairs.set(bits);
+            rest
+        } else {
+            rest
+        };
         let (raw, rest) = rest.split_at_checked(len).ok_or_else(bad)?;
         let preview = std::str::from_utf8(raw).map_err(|_| bad())?;
         if id == 0
@@ -279,7 +339,7 @@ pub(super) fn load(root: &Path, index: &[u8], notify: &Notify) -> io::Result<(Re
             || len > PREVIEW_BYTES
             || preview.chars().count() > 110
             || preview.contains(char::is_control)
-            || records.len() >= MAX_INDEX
+            || records.len() >= rows.min(MAX_INDEX)
             || records.contains_key(&id)
         {
             return Err(bad());
@@ -292,6 +352,7 @@ pub(super) fn load(root: &Path, index: &[u8], notify: &Notify) -> io::Result<(Re
             preview: preview.into(),
             digest,
             letters: OnceLock::from(letters),
+            pairs,
             backing: Mutex::new(Backing::Stored(root.join(format!("{id:016x}.dat")))),
             fault: Fault::new(notify),
         }));

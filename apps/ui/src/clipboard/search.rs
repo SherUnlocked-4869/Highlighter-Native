@@ -4,7 +4,7 @@ use super::*;
 use grid::Hit;
 #[cfg(test)]
 mod tests;
-use history::archive::{Record, Watch};
+use history::archive::{Record, SearchMask, Watch};
 use std::{
     collections::{HashMap, HashSet},
     sync::atomic::{AtomicBool, Ordering},
@@ -46,21 +46,10 @@ pub(super) struct Scan {
 type Candidates = (Watch, HashSet<usize>);
 
 fn narrower(previous: &str, query: &str) -> bool {
-    !previous.is_empty() && query.len() > previous.len() && query.starts_with(previous)
+    !previous.is_empty()
+        && query.len() > previous.len()
+        && query.starts_with(previous)
         && history::verbatim_query(previous) == history::verbatim_query(query)
-}
-
-fn candidates(
-    records: &mut Vec<(usize, Record)>,
-    previous: Option<Candidates>,
-) -> Option<Watch> {
-    if let Some((watch, ids)) = previous
-        && watch.accepts(records)
-    {
-        records.retain(|(id, _)| ids.contains(id));
-        return Some(watch);
-    }
-    Watch::start(records)
 }
 
 impl Scan {
@@ -68,7 +57,7 @@ impl Scan {
         self.busy() || self.page.is_some()
     }
     pub(super) fn settled(&self, history: &History, query: &str, scope: &filters::Scope) -> bool {
-        if self.incomplete() || self.failed() {
+        if self.incomplete() || self.failed() || self.watch.as_ref().is_some_and(|w| !w.quiet()) {
             return false;
         }
         let query = query.trim().to_lowercase();
@@ -77,12 +66,25 @@ impl Scan {
         }
         self.query == query && self.metadata == *scope && self.revision == history.saved_revision
     }
-    fn take_candidates(&mut self, query: &str, revision: u64, scope: (Category,bool)) -> Option<Candidates> {
-        if self.busy() || self.page.is_some() || self.failed() || revision != self.revision
-            || self.scope != Some(scope) || !narrower(&self.query,query) {
+    fn take_candidates(
+        &mut self,
+        query: &str,
+        revision: u64,
+        scope: (Category, bool),
+    ) -> Option<Candidates> {
+        if self.incomplete()
+            || self.failed()
+            || revision != self.revision
+            || self.scope != Some(scope)
+        {
             return None;
         }
-        Some((self.watch.take()?,std::mem::take(&mut self.results.ids)))
+        // A signalled watch crosses to the worker too, even on a plain
+        // refresh. It forces verification instead of narrowing the result.
+        if self.watch.as_ref()?.quiet() && !narrower(&self.query, query) {
+            return None;
+        }
+        Some((self.watch.take()?, std::mem::take(&mut self.results.ids)))
     }
 
     pub(super) fn busy(&self) -> bool {
@@ -99,11 +101,14 @@ impl Scan {
     }
 }
 
-fn find(record: &Record, query: &str) -> Result<Option<Hit>, &'static str> {
+fn find(record: &Record, query: &str, verify: bool) -> Result<Option<Hit>, &'static str> {
     // Preview generation replaces control characters with spaces. Only use
     // it as a complete search key if that substitution cannot affect the hit.
     let preview = record.preview();
-    if !query.contains(' ') && !query.contains(char::is_control) && !preview.contains('Σ') {
+    if !verify
+        && ((!query.contains(' ') && !query.contains(char::is_control) && !preview.contains('Σ'))
+            || record.complete_preview())
+    {
         let hit = Hit::find(&preview, query);
         if hit.is_some() || (record.kind() != Category::Files && record.count() <= 110) {
             return Ok(hit);
@@ -138,18 +143,42 @@ struct Batch {
 struct Reader<'a> {
     records: std::vec::IntoIter<(usize, Record)>,
     query: &'a str,
-    letters: u128,
+    mask: SearchMask,
+    verify: bool,
     stop: &'a AtomicBool,
     first: bool,
     found: usize,
 }
 
 impl<'a> Reader<'a> {
+    // Only reuse candidates under the exact same directory, generation and
+    // set of immutable originals. A changed witness invalidates previews and
+    // both filters for this pass, even for an apparently non-matching row.
+    fn start(
+        mut records: Vec<(usize, Record)>,
+        query: &'a str,
+        stop: &'a AtomicBool,
+        previous: Option<Candidates>,
+    ) -> (Self, Option<Watch>) {
+        let verify = previous.is_some();
+        if let Some((watch, ids)) = previous
+            && watch.accepts(&records)
+        {
+            records.retain(|(id, _)| ids.contains(id));
+            return (Self::new(records, query, stop), Some(watch));
+        }
+        let watch = Watch::start(&records);
+        let mut reader = Self::new(records, query, stop);
+        reader.verify = verify;
+        (reader, watch)
+    }
+
     fn new(records: Vec<(usize, Record)>, query: &'a str, stop: &'a AtomicBool) -> Self {
         Self {
             records: records.into_iter(),
             query,
-            letters: Record::letters(query),
+            mask: SearchMask::query(query),
+            verify: false,
             stop,
             first: true,
             found: 0,
@@ -172,8 +201,8 @@ impl<'a> Reader<'a> {
             if self.stop.load(Ordering::Acquire) {
                 return None;
             }
-            if record.possible(self.letters) {
-                match find(&record, self.query) {
+            if self.verify || record.possible(&self.mask) {
+                match find(&record, self.query, self.verify) {
                     Ok(Some(hit)) => {
                         results.ids.insert(id);
                         if self.found < grid::VIEW {
@@ -198,15 +227,17 @@ impl<'a> Reader<'a> {
             finished: self.records.len() == 0,
         })
     }
+    fn complete(mut self) -> Results {
+        let mut out = Results::default();
+        while let Some(batch) = self.next_batch() {
+            out.merge(batch.results);
+        }
+        out
+    }
 }
 
 fn scan(records: Vec<(usize, Record)>, query: &str, stop: &AtomicBool) -> Results {
-    let mut reader = Reader::new(records, query, stop);
-    let mut out = Results::default();
-    while let Some(batch) = reader.next_batch() {
-        out.merge(batch.results);
-    }
-    out
+    Reader::new(records, query, stop).complete()
 }
 
 impl Panel {
@@ -226,6 +257,7 @@ impl Panel {
             && self.scan.revision == self.history.saved_revision
             && !self.scan.busy()
             && !self.scan.results.failed
+            && self.scan.watch.as_ref().is_none_or(Watch::quiet)
         {
             return false;
         }
@@ -247,7 +279,11 @@ impl Panel {
         };
         self.scan = Scan::default();
         if self.status == "部分历史暂时无法搜索，记录已保留" {
-            self.status = if self.recording.is_some() { "正在记录" } else { "记录已暂停" };
+            self.status = if self.recording.is_some() {
+                "正在记录"
+            } else {
+                "记录已暂停"
+            };
         }
         if detail.is_some() {
             self.preview = true;
@@ -255,7 +291,7 @@ impl Panel {
         if query.is_empty() {
             return false;
         }
-        let mut records = self
+        let records = self
             .history
             .records_in(self.category, self.pinned_only, &self.scope);
         if records.is_empty() {
@@ -291,24 +327,44 @@ impl Panel {
             }
             let (tx, rx) = async_channel::bounded(1);
             let _worker = cx.background_spawn(async move {
-                let mut watch = candidates(&mut records, previous);
-                if cancelled.load(Ordering::Acquire) { return; }
-                // An empty previous result also needs a final notification.
-                // Resident text, metadata and image OCR still use filter_view.
-                if records.is_empty() {
-                    let _ = tx.send((Batch { results:Results::default(), finished:true },watch)).await;
+                let (mut reader, mut watch) = Reader::start(records, &query, &cancelled, previous);
+                if cancelled.load(Ordering::Acquire) {
                     return;
                 }
-                let mut reader = Reader::new(records, &query, &cancelled);
-                while let Some(batch) = reader.next_batch() {
-                    let verified = if batch.finished {watch.take().filter(Watch::unchanged)} else {None};
-                    if tx.send((batch,verified)).await.is_err() {
+                // An empty previous result also needs a final notification.
+                // Resident text, metadata and image OCR still use filter_view.
+                if reader.records.len() == 0 {
+                    let failed = watch.as_ref().is_some_and(|w| !w.unchanged());
+                    let results = Results {
+                        failed,
+                        ..Results::default()
+                    };
+                    let _ = tx
+                        .send((
+                            Batch {
+                                results,
+                                finished: true,
+                            },
+                            watch,
+                        ))
+                        .await;
+                    return;
+                }
+                while let Some(mut batch) = reader.next_batch() {
+                    let verified = if batch.finished {
+                        let witness = watch.take();
+                        batch.results.failed |= witness.as_ref().is_some_and(|w| !w.unchanged());
+                        witness
+                    } else {
+                        None
+                    };
+                    if tx.send((batch, verified)).await.is_err() {
                         return;
                     }
                 }
             });
             let mut published = false;
-            while let Ok((batch,verified)) = rx.recv().await {
+            while let Ok((batch, verified)) = rx.recv().await {
                 if current.load(Ordering::Acquire) {
                     return;
                 }
@@ -329,7 +385,9 @@ impl Panel {
                         }
                         if finished {
                             this.scan.job.take();
-                            if !this.scan.failed() { this.scan.watch = verified; }
+                            if !this.scan.failed() {
+                                this.scan.watch = verified;
+                            }
                         }
                         if this.intent != intent {
                             // A pointer/keyboard selection, copy or newer preview
@@ -367,7 +425,8 @@ impl Panel {
                         if recent.is_some() {
                             this.recent = recent;
                         }
-                        if !this.parked && !this.rows.is_empty()
+                        if !this.parked
+                            && !this.rows.is_empty()
                             && this.search_ready(cx)
                             && let Some(step) = this.scan.move_after.take()
                         {

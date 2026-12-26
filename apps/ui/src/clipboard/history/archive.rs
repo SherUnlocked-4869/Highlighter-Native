@@ -26,6 +26,7 @@ pub(in crate::clipboard) mod samples;
 mod tests;
 pub(crate) use photos::Photo;
 pub(crate) use records::Record;
+pub(in crate::clipboard) use records::SearchMask;
 pub(in crate::clipboard) use records::Watch;
 pub(super) use records::fingerprint;
 use recovery::Fault;
@@ -487,6 +488,9 @@ fn open(root: PathBuf, limits: ClipboardLimits, storage: ClipboardStorage) -> io
     if path.try_exists()? {
         let (blob, encrypted) = read(&path, clipboard_index::MAX_BYTES, &[])?;
         let (next, rows) = clipboard_index::decode(blob.data())?;
+        archive.files.reserve(rows.len());
+        last.reserve(rows.len());
+        h.items.reserve(rows.len().min(limits.ordinary));
         // Interrupted writes may have created originals beyond the last
         // committed ID. Reserve their IDs without opening those files.
         h.next = next;
@@ -506,7 +510,7 @@ fn open(root: PathBuf, limits: ClipboardLimits, storage: ClipboardStorage) -> io
         let (mut names, source_bytes) = sources::load(&root, &encrypted).unwrap_or_default();
         let (cache, mut table) = photos::Cache::load(&root, &encrypted).unwrap_or_default();
         let (mut summaries, mut summary_bytes) =
-            records::load(&root, &encrypted, &notify).unwrap_or_default();
+            records::load(&root, &encrypted, &notify, rows.len()).unwrap_or_default();
         let mut rebuild_summaries = false;
         archive.cache = cache;
         let mut migrated = false;

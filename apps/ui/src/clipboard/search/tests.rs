@@ -2,6 +2,7 @@ use super::*;
 use crate::clipboard::formats::Bitmap;
 use history::archive::samples::Samples;
 use std::time::Instant;
+mod perf;
 
 fn mixed(n: usize, disk: bool) -> Samples {
     Samples::new(
@@ -21,8 +22,8 @@ fn mixed(n: usize, disk: bool) -> Samples {
 
 #[test]
 fn staged_results_match_full_text_with_real_controls_and_unicode() {
-    for n in [500, 5000] {
-        let sample = mixed(n, false);
+    for (n, disk) in [(500, false), (5000, false), (55, true)] {
+        let sample = mixed(n, disk);
         for term in [
             "find",
             "find me",
@@ -62,6 +63,35 @@ fn staged_results_match_full_text_with_real_controls_and_unicode() {
                 }
             }
         }
+    }
+}
+
+#[test]
+fn spaces_in_a_summary_are_exact_only_with_a_matching_full_text_fingerprint() {
+    let sample = Samples::new(
+        [
+            Content::Text("find me".into()),
+            Content::Text("find\tme fi in nd d / me".into()),
+            Content::Text(format!("find me{}", "x".repeat(110))),
+            Content::Files(vec![r"Z:\demo\find me".into()]),
+            Content::Text("ΟΣ".into()),
+        ],
+        true,
+    );
+    let rows = sample.saved.records(Category::All, false);
+    for ((_, record), (term, expected, reads)) in rows.iter().zip([
+        ("find me", true, 0),
+        ("find me", false, 1),
+        ("find me", true, 1),
+        ("find me", true, 1),
+        ("ος", true, 0),
+    ]) {
+        assert!(record.possible(&SearchMask::query(term)));
+        Record::take_original_reads();
+        assert_eq!(find(record, term, false).unwrap().is_some(), expected);
+        assert_eq!(Record::take_original_reads(), reads);
+        assert_eq!(find(record, term, true).unwrap().is_some(), expected);
+        assert_eq!(Record::take_original_reads(), 1);
     }
 }
 
@@ -187,7 +217,10 @@ fn cleanup_requires_current_completed_successful_results_including_final_page() 
     state.revision = h.saved_revision;
     assert!(state.settled(h, " FIND ", &scope));
     assert!(!state.settled(h, "find me", &scope));
-    state.job = Some(Job { stop: Arc::default(), _task: Task::ready(()) });
+    state.job = Some(Job {
+        stop: Arc::default(),
+        _task: Task::ready(()),
+    });
     assert!(!state.settled(h, "find", &scope));
     state.page = state.job.take();
     assert!(!state.settled(h, "find", &scope));
@@ -229,14 +262,23 @@ fn extensions_reuse_complete_results_but_never_stale_or_failed_rows() {
     prior.results.failed = true;
     assert!(prior.take_candidates("稀有目", 5, scope).is_none());
     prior.results.failed = false;
-    let mut next = rows.clone();
-    let watch = candidates(&mut next, prior.take_candidates("稀有目", 5, scope)).unwrap();
-    assert_eq!(next.len(), 1);
-    let found = scan(next, "稀有目", &stop);
+    let (reader, watch) = Reader::start(
+        rows.clone(),
+        "稀有目",
+        &stop,
+        prior.take_candidates("稀有目", 5, scope),
+    );
+    assert_eq!(reader.records.len(), 1);
+    let found = reader.complete();
     assert_eq!(found.ids, scan(rows.clone(), "稀有目", &stop).ids);
-    let mut none = rows.clone();
-    assert!(candidates(&mut none, Some((watch, HashSet::new()))).is_some());
-    assert!(none.is_empty());
+    let (none, witness) = Reader::start(
+        rows.clone(),
+        "稀有目",
+        &stop,
+        Some((watch.unwrap(), HashSet::new())),
+    );
+    assert!(witness.is_some());
+    assert_eq!(none.records.len(), 0);
     let watch = Watch::start(&rows).unwrap();
     let mut fresh = rows.clone();
     fresh.swap(1, 2);
@@ -248,11 +290,20 @@ fn extensions_reuse_complete_results_but_never_stale_or_failed_rows() {
     let mut added = rows.clone();
     added.push((92, rows[0].1.clone()));
     assert!(!watch.accepts(&added));
+    prior.results = found;
+    prior.query = "稀有目".into();
+    prior.watch = Some(watch);
+    prior.revision = sample.saved.saved_revision;
+    assert!(prior.settled(&sample.saved, "稀有目", &filters::Scope::default()));
     sample.corrupt(40);
-    let mut all = rows;
-    candidates(&mut all, Some((watch, found.ids)));
-    assert_eq!(all.len(), 91);
-    assert!(scan(all, "稀有目标", &stop).failed);
+    assert!(!prior.settled(&sample.saved, "稀有目", &filters::Scope::default()));
+    let changed = prior.take_candidates("稀有目", sample.saved.saved_revision, scope);
+    let (all, _) = Reader::start(rows, "稀有目", &stop, changed);
+    assert_eq!(all.records.len(), 91);
+    assert!(all.verify);
+    Record::take_original_reads();
+    assert!(all.complete().failed);
+    assert_eq!(Record::take_original_reads(), 91);
 }
 
 #[test]
@@ -285,10 +336,9 @@ fn sparse_and_empty_measure_first_actionable_and_complete() {
                     let prior =
                         reuse.then(|| (Watch::start(&records()).unwrap(), before.ids.clone()));
                     let now = Instant::now();
-                    let mut rows = records();
-                    let witness = candidates(&mut rows, prior).unwrap();
-                    let checked = rows.len();
-                    let mut reader = Reader::new(rows, query, &stop);
+                    let (mut reader, witness) = Reader::start(records(), query, &stop, prior);
+                    let witness = witness.unwrap();
+                    let checked = reader.records.len();
                     let mut out = Results::default();
                     let mut first = None;
                     loop {

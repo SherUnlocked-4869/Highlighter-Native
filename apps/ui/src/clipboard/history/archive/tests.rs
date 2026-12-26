@@ -1,4 +1,5 @@
 use super::*;
+mod measure;
 
 struct Sample(PathBuf);
 impl Sample {
@@ -48,6 +49,118 @@ fn text(n: usize) -> Content {
 }
 
 #[test]
+fn old_and_missing_pair_fields_upgrade_only_after_an_authenticated_original_read() {
+    let sample = Sample::new("summary-legacy");
+    let Loaded(mut h, mut writer, _) = sample.open(500);
+    let id = add(
+        &mut h,
+        Content::Text(format!("{}标有目稀", "存档文本".repeat(36))),
+    );
+    save(&mut writer, &h);
+    drop((h, writer));
+    let file = sample.0.join(records::FILE);
+    let index = fs::read(sample.0.join(INDEX)).unwrap();
+    let (current, _) = read(&file, 8192, &index).unwrap();
+    let bytes = current.data();
+    assert_eq!(&bytes[..8], b"HLNSUM03");
+    // Recreate V2's single encrypted entry. Its 71-byte header contains
+    // the old letter filter and no optional fields before the preview.
+    let mut old = b"HLNSUM02".to_vec();
+    old.extend_from_slice(&bytes[9..9 + 71]);
+    old[8 + 20] &= 0x7f;
+    old.extend_from_slice(&bytes[9 + 71 + bytes[8] as usize..]);
+    write(&file, &old, &index).unwrap();
+    let query = SearchMask::query("稀有目标");
+    for cycle in 0..3 {
+        let Loaded(h, mut writer, _) = sample.open(500);
+        let Content::Saved(record) = &h.get(id).unwrap().content else {
+            panic!()
+        };
+        assert_eq!(record.possible(&query), cycle != 2);
+        assert!(record.possible(&SearchMask::query("标有目稀")));
+        if cycle == 1 {
+            assert!(record.original().is_ok());
+            assert!(!record.possible(&query));
+        }
+        save(&mut writer, &h);
+    }
+    // Incomplete or unsupported summaries rebuild from the original.
+    let index = fs::read(sample.0.join(INDEX)).unwrap();
+    let mut unsupported = bytes.to_vec();
+    unsupported[8] = 255;
+    for broken in [&bytes[..9 + 71 + 1], &unsupported] {
+        write(&file, broken, &index).unwrap();
+        let Loaded(h, _writer, _) = sample.open(500);
+        let Content::Saved(record) = &h.get(id).unwrap().content else {
+            panic!()
+        };
+        assert!(!record.possible(&query));
+        assert!(record.original().is_ok());
+        assert_eq!(fs::read(sample.0.join(INDEX)).unwrap(), index);
+    }
+}
+
+#[test]
+fn packed_summaries_bind_to_the_index_and_never_skip_cleanup_verification() {
+    use crate::clipboard::filters::Scope;
+    use std::sync::atomic::AtomicBool;
+    let sample = Sample::new("summary-cleanup");
+    let Loaded(mut h, mut writer, _) = sample.open(500);
+    let pin = add(&mut h, text(0));
+    h.pin(pin);
+    for i in 1..=100 {
+        add(
+            &mut h,
+            Content::Text(format!("{} {i} 标有目稀", "存档文本".repeat(36))),
+        );
+    }
+    let hit = add(&mut h, Content::Text("稀有目标".into()));
+    save(&mut writer, &h);
+    drop((h, writer));
+    let file = sample.0.join(records::FILE);
+    let index = fs::read(sample.0.join(INDEX)).unwrap();
+    let (packed, sealed) = read(&file, 100_000, &index).unwrap();
+    assert!(packed.data().starts_with(b"HLNZSM01"));
+    let Loaded(mut h, mut writer, _) = sample.open(500);
+    let query = "稀有目标";
+    let mask = SearchMask::query(query);
+    let possible: Vec<_> = h
+        .records(Category::All, false)
+        .into_iter()
+        .filter_map(|(id, record)| record.possible(&mask).then_some(id))
+        .collect();
+    assert_eq!(possible, [hit]);
+    let scope = Scope::default();
+    let matched = |id| id == hit;
+    let plan = h.removal_plan(&scope, query, Category::Text, false, matched);
+    assert_eq!(plan.counts(), (1, 1, 0));
+    let watch = writer.verification().check(&sample.0).unwrap();
+    Record::take_original_reads();
+    assert!(plan.readable(&AtomicBool::new(false)));
+    assert_eq!(Record::take_original_reads(), 1);
+    assert!(watch.unchanged());
+    assert!(h.remove_reviewed(&plan, &scope, query, Category::Text, false, matched));
+    save(&mut writer, &h);
+    drop((h, writer));
+    assert!(!watch.unchanged());
+    assert!(!sample.data(hit).exists());
+    let current = fs::read(sample.0.join(INDEX)).unwrap();
+    assert_ne!(current, index);
+    // A stale compressed cache cannot resurrect deleted rows.
+    fs::write(&file, sealed).unwrap();
+    assert!(read(&file, 100_000, &current).is_err());
+    let Loaded(h, _writer, _) = sample.open(500);
+    assert_eq!((h.len(), h.anomalies()), (101, 0));
+    assert!(h.get(pin).unwrap().pinned);
+    assert!(h.get(hit).is_none());
+    assert!(
+        h.records(Category::All, false)
+            .iter()
+            .all(|(_, record)| !record.possible(&mask))
+    );
+}
+
+#[test]
 fn cleanup_checks_backings_directory_and_the_committed_generation_before_mutation() {
     use crate::clipboard::filters::Scope;
     use std::sync::atomic::AtomicBool;
@@ -67,7 +180,12 @@ fn cleanup_checks_backings_directory_and_the_committed_generation_before_mutatio
     assert!(review.readable(&stop));
     assert!(!review.readable(&AtomicBool::new(true)));
     assert_eq!(review.counts(), (2, 1, 1));
-    assert!(writer.verification().check(&sample.0.join("another")).is_none());
+    assert!(
+        writer
+            .verification()
+            .check(&sample.0.join("another"))
+            .is_none()
+    );
     let watch = writer.verification().check(&sample.0).unwrap();
     assert!(watch.quiet());
     assert!(h.remove_reviewed(&review, &scope, "sample", Category::Text, false, |_| true));
