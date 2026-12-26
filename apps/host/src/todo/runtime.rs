@@ -6,8 +6,10 @@ use platform_win::session;
 use serde::{Deserialize, Serialize};
 use std::{
     cell::RefCell,
+    fs::File,
     io::{self, Read, Write},
     ptr::null_mut,
+    sync::Mutex,
 };
 use windows_sys::Win32::{Foundation::*, UI::WindowsAndMessaging::*};
 use zeroize::Zeroizing;
@@ -102,12 +104,41 @@ fn decode(input: &mut impl Read) -> io::Result<Launch> {
     launch.valid().then_some(launch).ok_or_else(invalid)
 }
 
+static RECEIPT: Mutex<Option<File>> = Mutex::new(None);
+
+fn prepare<W>(
+    mut input: impl Read,
+    output: W,
+    receipt: &Mutex<Option<W>>,
+) -> Result<Launch, &'static str> {
+    let launch = decode(&mut input).map_err(|_| UNAVAILABLE)?;
+    let mut slot = receipt.lock().map_err(|_| UNAVAILABLE)?;
+    if slot.is_some() {
+        return Err(UNAVAILABLE);
+    }
+    *slot = Some(output);
+    Ok(launch)
+}
+
 /// A command-line flag alone cannot launch an editor with arbitrary stdin.
 pub fn read_launch() -> Result<Launch, &'static str> {
-    let (mut input, mut output) = session::todo_channel().map_err(|_| UNAVAILABLE)?;
-    let launch = decode(&mut input).map_err(|_| UNAVAILABLE)?;
-    output.write_all(MAGIC).map_err(|_| UNAVAILABLE)?;
-    Ok(launch)
+    let (input, output) = session::todo_channel().map_err(|_| UNAVAILABLE)?;
+    prepare(input, output, &RECEIPT)
+}
+
+fn acknowledge<W: Write>(receipt: &Mutex<Option<W>>) -> io::Result<()> {
+    let mut output = receipt
+        .lock()
+        .map_err(|_| io::ErrorKind::BrokenPipe)?
+        .take()
+        .ok_or(io::ErrorKind::NotConnected)?;
+    output.write_all(MAGIC)?;
+    output.flush()
+}
+
+/// Call from the GPUI ready callback, once the editor window actually exists.
+pub fn ready() -> io::Result<()> {
+    acknowledge(&RECEIPT)
 }
 
 thread_local! {
@@ -178,6 +209,7 @@ fn launch(action: Launch) -> Result<(), &'static str> {
         .name("todo-handoff".into())
         .spawn(move || {
             let sent = input.write_all(MAGIC).and_then(|_| input.write_all(&data));
+            drop(data);
             drop(input);
             let mut ack = [0; 4];
             if sent.is_err() || output.read_exact(&mut ack).is_err() || &ack != MAGIC {
@@ -241,6 +273,25 @@ pub fn changed() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_an_open_window_acknowledges_a_valid_handoff_once() {
+        let slot = Mutex::new(None);
+        let mut bytes = MAGIC.to_vec();
+        bytes.extend(serde_json::to_vec(&Launch::Widget).unwrap());
+        assert!(prepare(&bytes[..4], Vec::new(), &slot).is_err());
+        assert!(acknowledge(&slot).is_err());
+        assert!(prepare(&bytes[..], Vec::new(), &slot).unwrap() == Launch::Widget);
+        assert!(slot.lock().unwrap().as_ref().unwrap().is_empty());
+        assert!(prepare(&bytes[..], Vec::new(), &slot).is_err());
+        acknowledge(&slot).unwrap();
+        assert!(acknowledge(&slot).is_err());
+        let mut output = Vec::new();
+        let slot = Mutex::new(Some(&mut output));
+        acknowledge(&slot).unwrap();
+        drop(slot);
+        assert_eq!(&output, MAGIC);
+    }
 
     #[test]
     fn editor_handoff_needs_its_own_complete_bounded_frame() {
