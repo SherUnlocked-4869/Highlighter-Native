@@ -20,6 +20,9 @@ fn caption(dialog: Dialog) -> (&'static str, &'static str) {
         Dialog::Repeat(_) => ("设置重复", "保存"),
         Dialog::Steps(_) => ("添加子步骤", "添加"),
         Dialog::Tags(_) => ("编辑标签", "保存"),
+        Dialog::Smart(0) => ("新建智能清单", "创建智能清单"),
+        Dialog::Smart(_) => ("编辑智能清单", "保存"),
+        Dialog::DeleteSmart(_) => ("删除智能清单", "确认删除"),
         Dialog::SaveFilter => ("保存当前筛选", "保存"),
         Dialog::Batch => ("批量整理", ""),
         Dialog::ConfirmBatch(_) => ("确认批量改动", "确认改动"),
@@ -528,6 +531,11 @@ impl Page {
     fn dialog_body(&mut self, dialog: Dialog, cx: &Context<Self>) -> Div {
         match dialog {
             Dialog::Compose | Dialog::Edit(_) => self.composer(dialog != Dialog::Compose, cx),
+            Dialog::Smart(_) => self.smart_editor(cx),
+            Dialog::DeleteSmart(_) => column()
+                .gap(px(8.))
+                .child(bold(self.form.smart.name.clone()))
+                .child(muted(tr("仅移除这组规则，保留所有任务。"))),
             Dialog::List(_) => self.edit_list(cx),
             Dialog::DeleteList(id) => column()
                 .gap(px(9.))
@@ -615,7 +623,7 @@ impl Page {
         let quick = matches!(self.surface, Surface::Quick(_));
         let destructive = matches!(
             dialog,
-            Dialog::DeleteList(_) | Dialog::Trash(_) | Dialog::Erase(_)
+            Dialog::DeleteList(_) | Dialog::DeleteSmart(_) | Dialog::Trash(_) | Dialog::Erase(_)
         );
         let width = if matches!(dialog, Dialog::Review | Dialog::Alerts | Dialog::Templates) {
             534.
@@ -642,6 +650,20 @@ impl Page {
                 )
         };
         let mut buttons = row().gap(px(7.)).w_full();
+        if let Dialog::Smart(id) = dialog
+            && id != 0
+        {
+            buttons = buttons.child(
+                button("smart-delete", "删除智能清单", "\u{e74d}")
+                    .text_color(rgb(c.danger))
+                    .on_click(cx.listener(move |this, _, w, cx| {
+                        this.dialog = Some(Dialog::DeleteSmart(id));
+                        this.error = None;
+                        w.focus(&this.dialog_first, cx);
+                        cx.notify();
+                    })),
+            );
+        }
         if let Dialog::List(id) = dialog
             && id != 0
         {

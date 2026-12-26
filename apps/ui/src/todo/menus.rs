@@ -331,8 +331,9 @@ impl Page {
     }
 
     fn option_menu(&self, cx: &Context<Self>) -> Div {
-        let mut d =
-            column().child(self.menu_dialog("todo-add-list", "新建清单", Dialog::List(0), cx));
+        let mut d = column()
+            .child(self.menu_dialog("todo-add-list", "新建清单", Dialog::List(0), cx))
+            .child(self.menu_dialog("todo-add-smart", "新建智能清单", Dialog::Smart(0), cx));
         if !matches!(self.view, View::Done | View::Trash) {
             d = d.child(
                 choice("todo-multi", tr("多选任务"), self.multi).on_click(cx.listener(

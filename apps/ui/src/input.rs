@@ -1,7 +1,7 @@
 // Adapted from gpui 0.3.0 examples/input.rs, Zed Industries (Apache-2.0).
 // Local changes: Win32 keymap, focus, styling, search, scrolling and IME. See LICENSE-GPUI.
-use std::ops::Range;
 use platform_win::locale::tr;
+use std::ops::Range;
 
 use gpui::{
     App, Bounds, ClipboardItem, Context, CursorStyle, ElementId, ElementInputHandler, Entity,
@@ -624,7 +624,11 @@ impl Element for TextElement {
         let style = window.text_style();
 
         let (display_text, text_color) = if content.is_empty() {
-            let hint = style.color.alpha(if crate::tones::high_contrast() { 1. } else { 0.72 });
+            let hint = style.color.alpha(if crate::tones::high_contrast() {
+                1.
+            } else {
+                0.72
+            });
             (SharedString::from(tr(input.placeholder)), hint)
         } else {
             (content, style.color)
@@ -785,7 +789,10 @@ impl Element for TextElement {
 impl Render for TextInput {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let embedded = self.embedded_right_padding.filter(|_| self.lines.is_none());
-        let is_composer = self.lines.as_ref().is_some_and(|lines| lines.flow.is_some());
+        let is_composer = self
+            .lines
+            .as_ref()
+            .is_some_and(|lines| lines.flow.is_some());
         div()
             .id("edit")
             .role(gpui::Role::TextInput)
@@ -944,6 +951,15 @@ impl TextInput {
     pub(crate) fn replace_all(&mut self, text: &str, w: &mut Window, cx: &mut Context<Self>) {
         let end = self.query().encode_utf16().count();
         self.replace_text_in_range(Some(0..end), text, w, cx);
+    }
+
+    /// A shared form field can have a different purpose in each dialog.
+    pub(crate) fn describe(&mut self, label: &'static str, placeholder: &'static str) {
+        if (self.label, self.placeholder) != (label, placeholder) {
+            self.label = label;
+            self.placeholder = placeholder;
+            self.frame = None;
+        }
     }
 
     pub(crate) fn set_rows(&mut self, n: usize) {

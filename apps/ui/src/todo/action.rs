@@ -20,6 +20,8 @@ pub(super) enum Change {
     Relate(u64, u64, bool),
     List(u64, String, u8),
     RemoveList(u64),
+    Smart(model::SmartList),
+    RemoveSmart(u64),
     Filter(Filter),
     RemoveFilter(usize),
     HideTitle(bool),
@@ -36,6 +38,7 @@ pub(super) struct Receipt {
     pub message: String,
     pub created: Vec<u64>,
     pub list: Option<u64>,
+    pub smart: Option<u64>,
 }
 
 pub(super) fn item(board: &Board, id: u64) -> Result<&Task, String> {
@@ -144,6 +147,14 @@ impl Change {
             Self::RemoveList(id) => {
                 board.remove_list(*id)?;
                 "清单已删除，任务已移入收件箱".into()
+            }
+            Self::Smart(s) => {
+                r.smart = Some(board.save_smart(s.clone())?);
+                "已保存智能清单".into()
+            }
+            Self::RemoveSmart(id) => {
+                board.remove_smart(*id)?;
+                "已删除智能清单，任务保留".into()
             }
             Self::Filter(filter) => {
                 if filter.name.trim().is_empty() {

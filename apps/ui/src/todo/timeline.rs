@@ -17,6 +17,7 @@ pub(super) struct Timeline {
     pub counts: HashMap<View, usize>,
     pub lists: HashMap<u64, usize>,
     pub today_done: usize,
+    pub smart: model::SmartIndex,
     lines: Vec<Line>,
     index: HashMap<u64, usize>,
     status: HashMap<u64, model::TaskStatus>,
@@ -50,6 +51,7 @@ impl Timeline {
         self.following = None;
         self.minute = at;
         self.status = board.statuses(at);
+        self.smart = board.smart_index(at, &self.status);
         self.counts = board.counts(at);
         self.lists.clear();
         self.index.clear();
@@ -99,6 +101,7 @@ impl Timeline {
             counts: HashMap::new(),
             lists: HashMap::new(),
             today_done: 0,
+            smart: Default::default(),
             lines: vec![],
             index: HashMap::new(),
             status: HashMap::new(),
@@ -195,7 +198,20 @@ impl Page {
         } else {
             self.view
         };
-        for (name, ids) in board.groups(view, self.sort, &self.filter, self.at) {
+        self.smart = self
+            .smart
+            .filter(|&id| board.smart_lists.iter().any(|l| l.id == id));
+        for (name, mut ids) in board.groups(view, self.sort, &self.filter, self.at) {
+            if let Some(list) = self.smart {
+                ids.retain(|id| {
+                    rows.index
+                        .get(id)
+                        .is_some_and(|&i| rows.smart.contains(list, i))
+                });
+                if ids.is_empty() {
+                    continue;
+                }
+            }
             let mini = self.surface == Surface::Widget;
             if !mini {
                 rows.lines.push(Line::Heading(name.clone(), ids.len()));
@@ -236,7 +252,7 @@ impl Page {
 
     pub(super) fn list_view(&self, cx: &mut Context<Self>) -> Div {
         if self.rows.lines.is_empty() {
-            let filtering = self.filter != Filter::default();
+            let filtering = self.filter != Filter::default() || self.smart.is_some();
             let message = if !self.loaded {
                 "正在读取待办…"
             } else if filtering {

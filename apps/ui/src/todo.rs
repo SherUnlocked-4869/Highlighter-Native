@@ -29,6 +29,7 @@ mod page;
 mod planner;
 mod report;
 mod session;
+mod smart;
 mod source;
 mod timeline;
 use action::Change;
@@ -97,6 +98,8 @@ enum Dialog {
     Edit(u64),
     List(u64),
     DeleteList(u64),
+    Smart(u64),
+    DeleteSmart(u64),
     Trash(u64),
     Erase(u64),
     Relation(u64),
@@ -131,6 +134,7 @@ pub(crate) struct Page {
     view: View,
     sort: Sort,
     filter: Filter,
+    smart: Option<u64>,
     rows: Timeline,
     agenda: agenda::Agenda,
     selected: Option<u64>,
@@ -215,6 +219,7 @@ impl Page {
             view: View::Next,
             sort: Sort::Due,
             filter: Default::default(),
+            smart: None,
             rows: Timeline::new(),
             agenda: Default::default(),
             selected: None,
@@ -384,6 +389,7 @@ impl Page {
             return;
         }
         self.agenda.close();
+        self.smart = None;
         self.view = view;
         self.selected = None;
         self.menu = None;
@@ -397,6 +403,7 @@ impl Page {
     }
 
     fn reset_filters(&mut self, cx: &mut Context<Self>) {
+        self.smart = None;
         self.filter = Filter::default();
         self.search = None;
         self.menu = None;

@@ -429,6 +429,14 @@ impl Page {
                         }) {
                             this.filter.list = None;
                         }
+                        if let Some(id) = r.smart {
+                            this.smart = Some(id);
+                            this.selected = None;
+                            this.view = View::All;
+                            this.filter = Filter::default();
+                            this.search = None;
+                            this.rows.folded.clear();
+                        }
                         if let Some(list) = r.list {
                             this.view = View::All;
                             this.reset_filters(cx);

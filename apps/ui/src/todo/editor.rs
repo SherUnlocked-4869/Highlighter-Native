@@ -6,6 +6,8 @@ use session::Then;
 #[derive(Default, PartialEq)]
 struct Values {
     text: [String; 5],
+    smart: model::SmartList,
+    all_lists: bool,
     list: u64,
     star: bool,
     plan: bool,
@@ -36,6 +38,7 @@ pub(super) struct Form {
     pub review: Option<report::Preview>,
     pub all_lists: bool,
     pub original: Option<Task>,
+    pub smart: model::SmartList,
     initial: Values,
 }
 
@@ -61,6 +64,7 @@ impl Form {
             review: None,
             all_lists: true,
             original: None,
+            smart: Default::default(),
             initial: Values::default(),
         }
     }
@@ -76,6 +80,8 @@ impl Form {
     fn values(&self, cx: &App) -> Values {
         Values {
             text: self.inputs().map(|input| input.read(cx).query().into()),
+            smart: self.smart.clone(),
+            all_lists: self.all_lists,
             list: self.list,
             star: self.star,
             plan: self.plan,
@@ -96,10 +102,15 @@ impl Form {
                     | Dialog::Relation(_)
                     | Dialog::Repeat(_)
                     | Dialog::Steps(_)
+                    | Dialog::Smart(_)
+                    | Dialog::DeleteSmart(_)
                     | Dialog::SaveFilter
                     | Dialog::Template
             )
         ) && (self.list != self.initial.list
+            || self.smart != self.initial.smart
+            || (matches!(dialog, Some(Dialog::Smart(_) | Dialog::DeleteSmart(_)))
+                && self.all_lists != self.initial.all_lists)
             || self.star != self.initial.star
             || self.plan != self.initial.plan
             || self.color != self.initial.color
@@ -237,6 +248,22 @@ impl Page {
         f.related.clear();
         f.repeat = None;
         f.original = None;
+        f.smart = Default::default();
+        let smart = matches!(dialog, Dialog::Smart(_));
+        f.date.update(cx, |field, _| {
+            if smart {
+                field.describe("关键词", "标题、备注或标签")
+            } else {
+                field.describe("日期", "YYYY-MM-DD")
+            }
+        });
+        f.extra.update(cx, |field, _| {
+            if smart {
+                field.describe("标签", "完整标签名")
+            } else {
+                field.describe("标签或间隔", "")
+            }
+        });
         let mut values = std::array::from_fn::<_, 5, _>(|_| String::new());
         let mut focus = Some(0);
         match dialog {
@@ -251,6 +278,23 @@ impl Page {
                     values[0] = list.name.clone();
                     f.color = list.color;
                 }
+            }
+            Dialog::Smart(id) => {
+                f.smart = self
+                    .board
+                    .smart_lists
+                    .iter()
+                    .find(|l| l.id == id)
+                    .cloned()
+                    .unwrap_or_default();
+                if id == 0 {
+                    f.smart = smart::from_filter(&self.filter);
+                }
+                f.list = f.smart.list.unwrap_or_default();
+                f.all_lists = f.smart.list.is_none();
+                values[0] = f.smart.name.clone();
+                values[2] = f.smart.query.clone();
+                values[4] = f.smart.tag.clone();
             }
             Dialog::SaveFilter | Dialog::Template => {}
             Dialog::Edit(id)
@@ -338,6 +382,15 @@ impl Page {
     }
 
     pub(super) fn cancel_dialog(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        if let Some(Dialog::DeleteSmart(id)) = self.dialog
+            && !self.saving
+        {
+            self.dialog = Some(Dialog::Smart(id));
+            self.error = None;
+            w.focus(&self.dialog_first, cx);
+            cx.notify();
+            return;
+        }
         if self.saving {
             return;
         }
@@ -509,6 +562,25 @@ impl Page {
                 Change::Edit(task)
             }
             Dialog::ConfirmBatch(op) => Change::Batch(self.chosen(), op),
+            Dialog::Smart(id) | Dialog::DeleteSmart(id) => {
+                if id != 0
+                    && self.board.smart_lists.iter().find(|l| l.id == id) != Some(&f.initial.smart)
+                {
+                    return Err("智能清单已更改，请重新打开。".into());
+                }
+                if matches!(dialog, Dialog::DeleteSmart(_)) {
+                    Change::RemoveSmart(id)
+                } else {
+                    Change::Smart(model::SmartList {
+                        id,
+                        name: title,
+                        list: (!f.all_lists).then_some(f.list),
+                        tag: f.extra.read(cx).query().into(),
+                        query: f.date.read(cx).query().into(),
+                        ..f.smart.clone()
+                    })
+                }
+            }
             Dialog::SaveFilter => Change::Filter(Filter {
                 name: title,
                 ..self.filter.clone()

@@ -80,7 +80,7 @@ impl Page {
                     ),
             );
         }
-        rail
+        rail.child(self.smart_rail(owner))
     }
 
     fn header(&self, l: Layout, cx: &Context<Self>) -> Div {
@@ -242,6 +242,25 @@ impl Page {
         let mut bar = row().mt(px(6.)).gap(px(8.)).flex_none();
         if let Some(search) = &self.search {
             bar = bar.child(div().flex_1().min_w(px(130.)).child(search.clone()));
+        }
+        if let Some(list) = self
+            .board
+            .smart_lists
+            .iter()
+            .find(|l| Some(l.id) == self.smart)
+        {
+            let id = list.id;
+            bar = bar.child(
+                tap("smart-active", tr("编辑智能清单"))
+                    .bg(rgb(colors().selected))
+                    .max_w(px(172.))
+                    .child(text(list.name.clone()))
+                    .child(muted(self.rows.smart.count(id).to_string()))
+                    .child(glyph("\u{e70f}", 12., rgb(colors().link)))
+                    .on_click(cx.listener(move |this, _, w, cx| {
+                        this.open_dialog(Dialog::Smart(id), w, cx)
+                    })),
+            );
         }
         let mut terms = Vec::new();
         let f = &self.filter;
@@ -485,7 +504,7 @@ impl Page {
                 self.tabs(l, cx)
             })
             .when(
-                self.search.is_some() || self.filter != Filter::default(),
+                self.search.is_some() || self.smart.is_some() || self.filter != Filter::default(),
                 |d| d.child(self.filters(cx)),
             )
             .child(area)
