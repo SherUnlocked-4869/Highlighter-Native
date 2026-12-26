@@ -31,6 +31,14 @@ pub struct Selection {
     pub items: Vec<Passage>,
 }
 
+/// The purpose is explicit on the wire. Older or untagged requests cannot
+/// fall through to translation when a user only asks for a local draft.
+#[derive(Serialize, Deserialize)]
+pub enum Submission {
+    Translate(Selection),
+    Todo(Selection),
+}
+
 #[derive(Serialize, Deserialize)]
 pub struct Recheck {
     pub revision: u64,
@@ -39,7 +47,7 @@ pub struct Recheck {
 }
 
 frame!(Open, 2 * 1024 * 1024);
-frame!(Selection, 256 * 1024);
+frame!(Submission, 256 * 1024);
 frame!(Recheck, 32 * 1024);
 
 impl Selection {
@@ -72,10 +80,24 @@ fn only_explicit_bounded_nonempty_passages_cross_the_selection_pipe() {
     });
     assert!(selection.valid());
     let mut wire = Vec::new();
-    selection.send(&mut wire).unwrap();
-    let parsed = Selection::receive(&mut wire.as_slice()).unwrap();
-    assert!(parsed.items == selection.items);
-    assert_eq!(parsed.revision, 18);
+    let expected = selection.items.clone();
+    Submission::Todo(selection).send(&mut wire).unwrap();
+    let Submission::Todo(mut selection) = Submission::receive(&mut wire.as_slice()).unwrap() else {
+        panic!("local review entered the translation route");
+    };
+    assert!(selection.items == expected);
+    assert_eq!(selection.revision, 18);
+    wire.clear();
+    Submission::Translate(Selection {
+        revision: 18,
+        items: expected,
+    })
+    .send(&mut wire)
+    .unwrap();
+    let Submission::Translate(approved) = Submission::receive(&mut wire.as_slice()).unwrap() else {
+        panic!("approved translation entered the local route");
+    };
+    assert!(approved.items == selection.items);
     selection.items.push(selection.items[0].clone());
     assert!(!selection.valid());
     selection.items.pop();
@@ -87,5 +109,8 @@ fn only_explicit_bounded_nonempty_passages_cross_the_selection_pipe() {
         selection.items[0].text = text;
         assert!(!selection.valid());
     }
-    assert!(Selection::receive(&mut u32::MAX.to_le_bytes().as_slice()).is_err());
+    assert!(Submission::receive(&mut u32::MAX.to_le_bytes().as_slice()).is_err());
+    assert!(
+        serde_json::from_slice::<Submission>(&serde_json::to_vec(&selection).unwrap()).is_err()
+    );
 }

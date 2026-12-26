@@ -19,7 +19,7 @@ impl Proof {
                     // The next step can put a different action under the same
                     // pointer. A double-click must never send or discard edits.
                     if ticket != view.draft.revision
-                        || (matches!(action, Button::Send | Button::Discard)
+                        || (matches!(action, Button::Send | Button::Discard | Button::Todo)
                             && event.click_count() > 1)
                     {
                         return;
@@ -273,11 +273,7 @@ impl Proof {
             "已勾選 {count} 段"
         )));
         if self.draft.submitting {
-            row.child(pick(
-                "正在核对接收方…",
-                "Checking recipient…",
-                "正在核對接收方…",
-            ))
+            row.child(pick("正在核对选段…", "Checking passages…", "正在核對選段…"))
         } else if self.draft.preview.is_some() {
             row.child(self.button(
                 pick("返回校对", "Back", "返回校對"),
@@ -299,6 +295,13 @@ impl Proof {
                 Button::Close,
                 false,
                 true,
+                cx,
+            ))
+            .child(self.button(
+                pick("转为待办", "To-do", "轉為待辦"),
+                Button::Todo,
+                false,
+                count > 0,
                 cx,
             ))
             .child(self.button(

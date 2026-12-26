@@ -342,7 +342,7 @@ pub fn selection_answer() -> io::Result<SelectionAnswer> {
 /// Version three adds the child-local image mapping and first-frame handoff.
 /// Reject mismatched installs before accepting handles or hiding the pin.
 pub const PARAGRAPH_PROTOCOL: &[u8; 4] = b"HLP4";
-pub const PROOFREAD_PROTOCOL: &[u8; 4] = b"HLP5";
+pub const PROOFREAD_PROTOCOL: &[u8; 4] = b"HLP6";
 
 /// Reuse the authenticated, inherited host pipes for a transient
 /// paragraph editor. No path, named endpoint or text appears in argv.

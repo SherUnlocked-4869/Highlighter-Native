@@ -1,9 +1,9 @@
-//! Transient text-only review. A second, read-only step displays the exact
-//! selected passages. Only the Send button in that step writes to the host.
+//! Transient text-only review. Only Send after the read-only second step
+//! authorizes translation. A local task offer has a separate wire tag.
 mod draft;
 use super::*;
 use draft::Draft;
-use highlighter_host::comparison::proofread::{Open, Recheck, Selection};
+use highlighter_host::comparison::proofread::{Open, Recheck, Submission};
 use platform_win::locale::pick;
 
 fn title() -> &'static str {
@@ -26,7 +26,7 @@ pub(crate) fn launch() {
         return;
     }
     let topmost = unsafe { GetWindowLongW(owner as HWND, GWL_EXSTYLE) as u32 & WS_EX_TOPMOST != 0 };
-    let (submit, requests) = async_channel::bounded::<Selection>(1);
+    let (submit, requests) = async_channel::bounded::<Submission>(1);
     let (answer, replies) = async_channel::bounded::<Recheck>(1);
     if std::thread::Builder::new()
         .name("proof-pipe".into())
@@ -146,7 +146,8 @@ pub(crate) fn launch() {
                     while let Ok(reply) = replies.recv().await {
                         if this
                             .update_in(cx, |view, w, cx| {
-                                view.error = Some(view.draft.recheck(reply));
+                                let reason = view.draft.recheck(reply);
+                                view.error = (!reason.is_empty()).then_some(reason);
                                 platform_win::draft::mark(
                                     home::handle(w),
                                     view.draft.dirty(),
@@ -210,7 +211,7 @@ pub(crate) fn launch() {
 struct Proof {
     focus: FocusHandle,
     editor: Entity<input::TextInput>,
-    submit: async_channel::Sender<Selection>,
+    submit: async_channel::Sender<Submission>,
     list: ListState,
     draft: Draft,
     active: usize,
@@ -225,6 +226,7 @@ enum Button {
     None,
     Toggle,
     Reset,
+    Todo,
     Review,
     Back,
     Send,
@@ -284,6 +286,19 @@ impl Proof {
         cx.notify();
     }
 
+    fn offer(&mut self, request: Submission, w: &Window) {
+        if let Err(error) = self.submit.try_send(request) {
+            if let Submission::Translate(approved) = error.into_inner() {
+                self.draft.preview = Some(approved);
+            }
+            self.error =
+                Some(pick("无法提交选段", "Could not submit passages.", "無法提交選段").into());
+        } else {
+            self.draft.submitting = true;
+            platform_win::draft::mark(home::handle(w), self.draft.dirty(), true);
+        }
+    }
+
     fn act(&mut self, action: Button, w: &mut Window, cx: &mut Context<Self>) {
         if self.draft.submitting || self.editor.read(cx).composing() {
             return;
@@ -300,19 +315,16 @@ impl Proof {
             Button::Back => self.draft.preview = None,
             Button::Send if w.is_window_active() && !self.discard => {
                 if let Some(approved) = self.draft.preview.take() {
-                    if let Err(e) = self.submit.try_send(approved) {
-                        self.draft.preview = Some(e.into_inner());
-                        self.error = Some(
-                            pick("无法提交选段", "Could not submit passages.", "無法提交選段")
-                                .into(),
-                        );
-                    } else {
-                        self.draft.submitting = true;
-                        platform_win::draft::mark(home::handle(w), self.draft.dirty(), true);
-                    }
+                    self.offer(Submission::Translate(approved), w);
                 }
             }
             _ if self.discard || self.draft.preview.is_some() => return,
+            Button::Todo if w.is_window_active() && self.capture(cx) => {
+                match self.draft.selection() {
+                    Ok(selection) => self.offer(Submission::Todo(selection), w),
+                    Err(message) => self.error = Some(message.into()),
+                }
+            }
             Button::All => self.draft.checked.fill(true),
             Button::None => self.draft.checked.fill(false),
             Button::Toggle => self.draft.checked[self.active] = !self.draft.checked[self.active],

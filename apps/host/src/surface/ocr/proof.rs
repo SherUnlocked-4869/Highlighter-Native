@@ -3,7 +3,7 @@
 use super::*;
 use crate::{
     ai::{self, vision::Destination},
-    comparison::proofread::{Open, Passage, Recheck, Selection},
+    comparison::proofread::{Open, Passage, Recheck, Selection, Submission},
     ui_process::UiChild,
 };
 use platform_win::locale::{pick, tr};
@@ -12,7 +12,7 @@ use std::io::{self, Write};
 pub(super) struct Session {
     child: UiChild,
     reply: mpsc::SyncSender<Recheck>,
-    inbox: Receiver<Selection>,
+    inbox: Receiver<Submission>,
     source: Vec<(Area, Vec<u16>)>,
     supplements: usize,
     pin: u64,
@@ -102,7 +102,7 @@ impl Session {
                     .is_ok()
                     && start.send(&mut output).is_ok()
                 {
-                    while let Ok(proposal) = Selection::receive(&mut input) {
+                    while let Ok(proposal) = Submission::receive(&mut input) {
                         if send.send(proposal).is_err() || wake() == 0 {
                             break;
                         }
@@ -238,11 +238,42 @@ fn stale() -> &'static str {
     )
 }
 
-fn check(hwnd: HWND, proposal: Selection) -> Result<(), &'static str> {
-    allowed(true)?;
+fn todo_text(
+    proposal: Selection,
+    mut ids: impl Iterator<Item = usize>,
+) -> Result<String, &'static str> {
+    if !proposal.valid() {
+        return Err(stale());
+    }
+    let mut text = String::new();
+    for passage in proposal.items {
+        // Validate ordering as well as membership; the local task preview
+        // supports explicit reordering after handoff.
+        if !ids.any(|id| id == passage.id) {
+            return Err(stale());
+        }
+        if !text.is_empty() {
+            text.push('\n');
+        }
+        text.push_str(passage.text.trim());
+    }
+    Ok(text)
+}
+
+fn check(hwnd: HWND, request: Submission) -> Result<(), &'static str> {
+    let (proposal, target) = match request {
+        Submission::Todo(proposal) => {
+            allowed(false)?;
+            (proposal, None)
+        }
+        Submission::Translate(proposal) => {
+            allowed(true)?;
+            let target = ai::ocr_destination().map_err(|_| "请先配置翻译模型，已保留原文")?;
+            (proposal, Some(target))
+        }
+    };
     let mut pid = 0;
     unsafe { GetWindowThreadProcessId(GetForegroundWindow(), &mut pid) };
-    let target = ai::ocr_destination().map_err(|_| "请先配置翻译模型，已保留原文")?;
     if unsafe { IsWindowVisible(hwnd) } == 0 {
         return Err(stale());
     }
@@ -259,7 +290,7 @@ fn check(hwnd: HWND, proposal: Selection) -> Result<(), &'static str> {
                 "請回到校對視窗確認",
             ));
         }
-        if target != session.destination {
+        if target.as_ref().is_some_and(|d| *d != session.destination) {
             return Err(ai::DESTINATION_CHANGED);
         }
         Ok((
@@ -269,6 +300,14 @@ fn check(hwnd: HWND, proposal: Selection) -> Result<(), &'static str> {
             }),
         ))
     })?;
+    let Some(target) = target else {
+        let text = todo_text(proposal, t.reviewable().map(|p| p.lines[0]))?;
+        return crate::todo::runtime::request_import(crate::todo::runtime::Transfer {
+            text,
+            source: "识字校对".into(),
+            ..Default::default()
+        });
+    };
     if !t.limit_to(proposal, target) {
         return Err(stale());
     }
@@ -286,11 +325,19 @@ pub(super) fn poll() {
             }
         })
     }) {
+        let local = matches!(&proposal, Some(Submission::Todo(_)));
         let result = proposal.map(|p| check(hwnd, p));
-        if let Some(Err(reason)) = result {
-            let target = ai::ocr_destination()
-                .ok()
-                .and_then(|d| Some((label(&d)?, d)));
+        // Offering a local draft must not discard unchecked corrections,
+        // consume translation consent, or refresh provider configuration.
+        if local || matches!(result, Some(Err(_))) {
+            let reason = result.and_then(Result::err).unwrap_or_default();
+            let target = if local {
+                None
+            } else {
+                ai::ocr_destination()
+                    .ok()
+                    .and_then(|d| Some((label(&d)?, d)))
+            };
             let mut sent = false;
             update(hwnd, |c| {
                 let Some(session) = &mut c.editor.recognition.proof else {
@@ -323,6 +370,35 @@ pub(super) fn poll() {
             CANVASES.with_borrow_mut(|all| all.get_mut(&hwnd)?.editor.recognition.proof.take());
         drop(closed);
         unsafe { InvalidateRect(hwnd, null_mut(), 0) };
+    }
+}
+
+#[test]
+fn local_proof_uses_only_known_checked_passages_in_source_order() {
+    let make = |items: &[(usize, &str)]| Selection {
+        revision: 8,
+        items: items
+            .iter()
+            .map(|(id, text)| Passage {
+                id: *id,
+                text: (*text).into(),
+            })
+            .collect(),
+    };
+    let ids = [4, 9, 3];
+    let selected = make(&[(4, " 编辑后 "), (3, "末行\n补充")]);
+    assert_eq!(
+        todo_text(selected, ids.into_iter()).unwrap(),
+        "编辑后\n末行\n补充"
+    );
+    for invalid in [
+        make(&[]),
+        make(&[(9, " ")]),
+        make(&[(88, "未知")]),
+        make(&[(4, "重复"), (4, "重复")]),
+        make(&[(3, "末行"), (4, "首行")]),
+    ] {
+        assert!(todo_text(invalid, ids.into_iter()).is_err());
     }
 }
 

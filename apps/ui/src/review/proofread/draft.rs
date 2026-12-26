@@ -109,19 +109,12 @@ impl Draft {
         Ok(())
     }
 
-    pub fn review(&mut self) -> Result<(), &'static str> {
-        if self.recipient.trim().is_empty() || self.submitting {
-            return Err(pick(
-                "接收方暂不可用，请先检查翻译设置",
-                "Recipient unavailable. Check translation settings.",
-                "接收方暫時無法使用，請先檢查翻譯設定",
-            ));
-        }
+    pub fn selection(&self) -> Result<Selection, &'static str> {
         if self.count() == 0 {
             return Err(pick(
-                "请先勾选要翻译的段落",
+                "请先勾选要使用的段落",
                 "Select a passage first.",
-                "請先勾選要翻譯的段落",
+                "請先勾選要使用的段落",
             ));
         }
         let selection = Selection {
@@ -144,6 +137,18 @@ impl Draft {
                 "勾選的段落不能為空，合計最多 32,768 個 UTF-16 單元",
             ));
         }
+        Ok(selection)
+    }
+
+    pub fn review(&mut self) -> Result<(), &'static str> {
+        if self.recipient.trim().is_empty() || self.submitting {
+            return Err(pick(
+                "接收方暂不可用，请先检查翻译设置",
+                "Recipient unavailable. Check translation settings.",
+                "接收方暫時無法使用，請先檢查翻譯設定",
+            ));
+        }
+        let selection = self.selection()?;
         let total = self
             .original
             .iter()
@@ -204,6 +209,22 @@ mod tests {
 
     fn draft() -> Draft {
         Draft::new(opening()).unwrap()
+    }
+
+    #[test]
+    fn task_offer_uses_corrections_without_translating_or_discarding_unchecked_edits() {
+        let mut d = draft();
+        d.recipient.clear();
+        d.change(0, "私有草稿").unwrap();
+        d.change(1, "确认过的文字").unwrap();
+        d.checked[1] = true;
+        let local = d.selection().unwrap();
+        assert_eq!(local.items.len(), 1);
+        assert_eq!(local.items[0].text, "确认过的文字");
+        assert_eq!(local.items[0].id, 9);
+        assert!(d.review().is_err());
+        assert!(d.preview.is_none());
+        assert!(d.unchecked_edits());
     }
 
     #[test]
