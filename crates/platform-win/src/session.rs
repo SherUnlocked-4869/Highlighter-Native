@@ -304,14 +304,28 @@ pub fn selection_answer() -> io::Result<SelectionAnswer> {
 /// Version three adds the child-local image mapping and first-frame handoff.
 /// Reject mismatched installs before accepting handles or hiding the pin.
 pub const PARAGRAPH_PROTOCOL: &[u8; 4] = b"HLP4";
+pub const PROOFREAD_PROTOCOL: &[u8; 4] = b"HLP5";
 
 /// Reuse the authenticated, inherited host pipes for a transient
 /// paragraph editor. No path, named endpoint or text appears in argv.
 pub fn paragraph_editor() -> io::Result<(File, File)> {
-    let (mut input, output, _) = inherited()?;
+    review_channel(PARAGRAPH_PROTOCOL)
+}
+
+/// The proofreader can authorize sending text. Reject a normal editor
+/// stream and require both inherited pipes to belong to the same host.
+pub fn proofread_editor() -> io::Result<(File, File)> {
+    review_channel(PROOFREAD_PROTOCOL)
+}
+
+fn review_channel(protocol: &[u8; 4]) -> io::Result<(File, File)> {
+    let (mut input, output, pid) = inherited()?;
+    if protocol == PROOFREAD_PROTOCOL && pipe_creator(&input)? != pid {
+        return Err(io::ErrorKind::PermissionDenied.into());
+    }
     let mut header = [0; 4];
     input.read_exact(&mut header)?;
-    if &header != PARAGRAPH_PROTOCOL {
+    if &header != protocol {
         return Err(invalid());
     }
     Ok((input, output))

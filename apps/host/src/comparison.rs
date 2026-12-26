@@ -115,6 +115,7 @@ macro_rules! frame {
 
 frame!(Request, 160 * 1024);
 frame!(Update, 2 * 1024 * 1024);
+pub mod proofread;
 
 #[cfg(test)]
 mod tests {

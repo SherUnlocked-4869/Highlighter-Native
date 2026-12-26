@@ -706,6 +706,13 @@ fn main() {
         return;
     }
     if std::env::args_os()
+        .skip(1)
+        .eq(["--paragraph-review", "--proofread"])
+    {
+        review::proofread::launch();
+        return;
+    }
+    if std::env::args_os()
         .nth(1)
         .is_some_and(|arg| arg == "--paragraph-review")
     {

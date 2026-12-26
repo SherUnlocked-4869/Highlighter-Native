@@ -16,6 +16,7 @@ mod batch;
 pub(crate) mod image_translation;
 mod layout;
 mod picture;
+pub(crate) mod proofread;
 mod reader;
 mod text;
 
