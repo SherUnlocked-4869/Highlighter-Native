@@ -1262,28 +1262,7 @@ fn run_recording(
         discard_session(&session_dir);
         return Err(ERROR_ENCODER);
     };
-    let stderr_thread = child.stderr.take().and_then(|mut stderr| {
-        thread::Builder::new()
-            .name("highlighter-ffmpeg-stderr".into())
-            .spawn(move || {
-                let mut tail = Vec::new();
-                let mut chunk = [0u8; 1024];
-                loop {
-                    match stderr.read(&mut chunk) {
-                        Ok(0) | Err(_) => break,
-                        Ok(count) => {
-                            tail.extend_from_slice(&chunk[..count]);
-                            if tail.len() > 8192 {
-                                let drop = tail.len() - 8192;
-                                tail.drain(..drop);
-                            }
-                        }
-                    }
-                }
-                String::from_utf8_lossy(&tail).into_owned()
-            })
-            .ok()
-    });
+    let stderr_thread = encoder::stderr_reader(&mut child);
     // A full stdin pipe can block write_all before wait_encoder is reached.
     // Sleep until an explicit stop, then bound that write. Dropping the sender
     // disarms the guard immediately during a normal shutdown.
@@ -1467,7 +1446,7 @@ fn run_recording(
     let encoder_error = stderr_thread
         .and_then(|handle| handle.join().ok())
         .unwrap_or_default();
-    let disk_failure = ffmpeg_disk_failure(&encoder_error);
+    let disk_failure = ffmpeg_disk_failure(&String::from_utf8_lossy(&encoder_error));
     let _ = capture.join();
     let (ready_tracks, failed_capture) = audio_inputs.join();
     let track = rec.markers.lock().unwrap_or_else(|e| e.into_inner()).take();

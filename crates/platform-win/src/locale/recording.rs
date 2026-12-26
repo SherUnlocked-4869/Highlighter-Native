@@ -1,6 +1,22 @@
 //! Video recording workbench and first-slice status captions (zh-CN / en / zh-TW).
 pub(super) fn lookup(key: &str) -> Option<(&'static str, &'static str)> {
     Some(match key {
+        "无法读取 FFmpeg 导出组件，请检查 FFmpeg" => ("Could not query export components. Check FFmpeg.", "無法讀取 FFmpeg 匯出元件，請檢查 FFmpeg"),
+        "无法写入导出目录，请检查权限和磁盘" => ("Could not write to the export folder. Check permissions and storage.", "無法寫入匯出目錄，請檢查權限和磁碟"),
+        "导出磁盘空间不足" => ("Insufficient disk space for export", "匯出磁碟空間不足"),
+        "导出文件已存在，未覆盖，请重新导出" => ("The export file already exists. It was kept. Export again.", "匯出檔案已存在，未覆蓋，請重新匯出"),
+        "FFmpeg 缺少导出所需滤镜" => ("FFmpeg lacks a filter required for export", "FFmpeg 缺少匯出所需濾鏡"),
+        "FFmpeg 不支持此导出容器" => ("FFmpeg does not support the selected container", "FFmpeg 不支援此匯出容器"),
+        "无法读取导出素材，请检查原片和分轨" => ("Could not read export inputs. Check the video and audio tracks.", "無法讀取匯出素材，請檢查原片和分軌"),
+        "FFmpeg 缺少 MP4 视频编码器（libx264）" => ("FFmpeg lacks the MP4 video encoder (libx264)", "FFmpeg 缺少 MP4 視訊編碼器（libx264）"),
+        "FFmpeg 缺少 MP4 音频编码器（aac）" => ("FFmpeg lacks the MP4 audio encoder (aac)", "FFmpeg 缺少 MP4 音訊編碼器（aac）"),
+        "FFmpeg 缺少 WebM 视频编码器（libvpx）" => ("FFmpeg lacks the WebM video encoder (libvpx)", "FFmpeg 缺少 WebM 視訊編碼器（libvpx）"),
+        "FFmpeg 缺少 WebM 音频编码器（libvorbis）" => ("FFmpeg lacks the WebM audio encoder (libvorbis)", "FFmpeg 缺少 WebM 音訊編碼器（libvorbis）"),
+        "FFmpeg 缺少局部放大滤镜（zoompan）" => ("FFmpeg lacks the zoom filter (zoompan)", "FFmpeg 缺少局部放大濾鏡（zoompan）"),
+        "FFmpeg 缺少 GIF 调色板滤镜" => ("FFmpeg lacks the GIF palette filters", "FFmpeg 缺少 GIF 調色盤濾鏡"),
+        "FFmpeg 缺少画面处理滤镜" => ("FFmpeg lacks a video processing filter", "FFmpeg 缺少畫面處理濾鏡"),
+        "FFmpeg 缺少音频处理滤镜" => ("FFmpeg lacks an audio processing filter", "FFmpeg 缺少音訊處理濾鏡"),
+        "FFmpeg 缺少导出所需编码器" => ("FFmpeg lacks an encoder required for export", "FFmpeg 缺少匯出所需編碼器"),
         "麦克风采集中断" => ("Microphone interrupted", "麥克風擷取中斷"),
         "系统声音采集中断" => ("System audio interrupted", "系統聲音擷取中斷"),
         "系统声与麦克风采集中断" => ("Audio inputs interrupted", "系統聲與麥克風擷取中斷"),

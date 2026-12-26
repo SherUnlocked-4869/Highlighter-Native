@@ -42,6 +42,46 @@ pub(super) fn ffmpeg_disk_failure(stderr: &str) -> bool {
     .iter()
     .any(|needle| text.contains(needle))
 }
+
+/// Drain concurrently with both the encoder and the progress reader. Keep
+/// only a bounded byte suffix for classification, never display or log it.
+pub(super) fn stderr_reader(
+    child: &mut std::process::Child,
+) -> Option<thread::JoinHandle<Vec<u8>>> {
+    let stream = child.stderr.take()?;
+    thread::Builder::new()
+        .name("highlighter-ffmpeg-errors".into())
+        .spawn(move || error_tail(stream))
+        .ok()
+}
+
+fn error_tail(mut stream: impl Read) -> Vec<u8> {
+    const LIMIT: usize = 8192;
+    let mut bytes = Vec::with_capacity(LIMIT);
+    let mut chunk = [0u8; 4096];
+    loop {
+        match stream.read(&mut chunk) {
+            Ok(0) => break,
+            Ok(n) => {
+                let discard = (bytes.len() + n).saturating_sub(LIMIT);
+                bytes.drain(..discard);
+                bytes.extend_from_slice(&chunk[..n]);
+            }
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+            Err(_) => break,
+        }
+    }
+    bytes
+}
+
+#[test]
+fn diagnostics_drain_unbounded_input_but_only_retain_the_last_eight_kib() {
+    let mut noisy = vec![b'X'; 8192 * 128 + 5];
+    noisy.extend_from_slice(b"disk full");
+    let tail = error_tail(noisy.as_slice());
+    assert_eq!(tail, noisy[noisy.len() - 8192..]);
+    assert!(ffmpeg_disk_failure(&String::from_utf8_lossy(&tail)));
+}
 pub(super) fn wait_encoder(child: &mut std::process::Child, timeout: Duration) -> bool {
     wait_cancellable(child, timeout, None)
 }
@@ -105,7 +145,7 @@ pub(super) fn media_output(
     output_cancellable(command, stderr, seconds, limit, None)
 }
 
-fn output_cancellable(
+pub(super) fn output_cancellable(
     command: &mut Command,
     stderr: bool,
     seconds: u64,
@@ -162,11 +202,20 @@ fn output_cancellable(
 }
 
 pub(super) fn ffmpeg_capabilities(path: &Path, option: &str) -> Option<Vec<u8>> {
-    media_output(
+    capabilities_cancellable(path, option, None)
+}
+
+pub(super) fn capabilities_cancellable(
+    path: &Path,
+    option: &str,
+    cancel: Option<&AtomicBool>,
+) -> Option<Vec<u8>> {
+    output_cancellable(
         Command::new(path).args(["-hide_banner", option]),
         false,
         4,
         512 * 1024,
+        cancel,
     )
 }
 

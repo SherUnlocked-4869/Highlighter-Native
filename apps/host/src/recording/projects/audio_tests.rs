@@ -214,5 +214,8 @@ fn ffmpeg_audio_selection() {
     mix.system_track.clear();
     mix.microphone_track.clear();
     check(&video, &mix, [0., 0.]);
+    let webm = export(&video, &mix, "webm").unwrap();
+    let (duration, streams) = probe_media(Some(&ffmpeg), &webm);
+    assert!(duration > 0 && streams.is_empty());
     assert_eq!(fs::read(&original).unwrap(), before);
 }

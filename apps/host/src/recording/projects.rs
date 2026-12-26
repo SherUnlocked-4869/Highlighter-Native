@@ -9,6 +9,7 @@ mod storage_tests;
 mod store;
 mod frames;
 mod steps;
+mod export_checks;
 pub use steps::{StepExport, StepProof, StepSpec};
 pub use frames::{FramePoint, FrameSource};
 mod archive;
@@ -817,10 +818,6 @@ fn parse_encoder_names(output: &str) -> Vec<String> {
     }
     names
 }
-fn export_encoders(ffmpeg: &Path) -> Vec<String> {
-    let bytes = ffmpeg_capabilities(ffmpeg, "-encoders").unwrap_or_default();
-    parse_encoder_names(&String::from_utf8_lossy(&bytes))
-}
 fn unique_export_path(source: &Path, extension: &str) -> Result<PathBuf, &'static str> {
     let parent = source.parent().ok_or("无效的文件路径")?;
     let stem = source
@@ -1025,14 +1022,15 @@ fn audio_mix_filter(tracks: &[(usize, u32)]) -> String {
 
 // Native recordings use integer frame rates. Only a zoompan export with
 // source FPS needs this metadata. Do not guess a frame rate and retime audio.
-fn source_fps(ffmpeg: &Path, source: &Path) -> Option<u32> {
-    let bytes = media_output(
+fn source_fps(ffmpeg: &Path, source: &Path, cancel: &AtomicBool) -> Option<u32> {
+    let bytes = encoder::output_cancellable(
         Command::new(ffmpeg)
             .args(["-hide_banner", "-i"])
             .arg(source),
         true,
         5,
         512 * 1024,
+        Some(cancel),
     )?;
     let log = String::from_utf8_lossy(&bytes);
     let video = log
@@ -1075,7 +1073,25 @@ pub fn export_project(
     if !valid_annotations(annotations) {
         return Err("标注无效");
     }
+    if cancel.load(Ordering::Acquire) {
+        return Err("已取消导出");
+    }
     let ffmpeg = media_ffmpeg()?;
+    let mut command = Command::new(&ffmpeg);
+    command
+        .args(["-n", "-hide_banner", "-loglevel", "error", "-nostdin", "-ss"])
+        .arg(format!("{:.3}", start_ms as f64 / 1000.0))
+        .arg("-t")
+        .arg(format!("{:.3}", (end_ms - start_ms) as f64 / 1000.))
+        .arg("-i")
+        .arg(&source);
+    // Resolve the same routes as preview before querying FFmpeg. Gain zero
+    // still creates a stream. Never silently authorize an original mix.
+    let tracks = if format == "gif" {
+        Vec::new()
+    } else {
+        audio.inputs(&mut command, start_ms)?
+    };
     let mut fps = 0;
     if !options.zooms.is_empty() {
         if !(2..=16384).contains(&dimensions.0)
@@ -1086,63 +1102,33 @@ pub fn export_project(
             return Err("局部放大参数无效");
         }
         if format != "gif" && options.fps == 0 {
-            fps = source_fps(&ffmpeg, &source).ok_or("无法获取源帧率，请选择 30 或 60 FPS")?;
+            fps = source_fps(&ffmpeg, &source, &cancel).ok_or_else(|| {
+                if cancel.load(Ordering::Acquire) {
+                    "已取消导出"
+                } else {
+                    "无法获取源帧率，请选择 30 或 60 FPS"
+                }
+            })?;
         }
-    }
-    let encoders = export_encoders(&ffmpeg);
-    let has = |name: &str| encoders.iter().any(|encoder| encoder == name);
-    match format.as_str() {
-        "mp4" if !(has("libx264") && has("aac")) => {
-            return Err("FFmpeg 缺少 MP4 导出编码器（libx264/aac）");
-        }
-        "webm" if !(has("libvpx") && has("libvorbis")) => {
-            return Err("FFmpeg 缺少 WebM 导出编码器（libvpx/libvorbis）");
-        }
-        "gif" if !has("gif") => {
-            return Err("FFmpeg 缺少 GIF 导出编码器（gif）");
-        }
-        _ => {}
     }
     let video_annotations = annotation_filter(annotations, start_ms, end_ms)?;
-    if !video_annotations.is_empty() {
-        let filters = ffmpeg_filter_names(&ffmpeg);
-        if !filters.iter().any(|name| name == "drawtext") {
-            return Err("FFmpeg 缺少文字标注滤镜（drawtext）");
-        }
-    }
-    let final_path = unique_export_path(&source, format)?;
-    let output = final_path.with_file_name(format!(".{}.part.{format}", unique_id(&[])));
-    let mut command = Command::new(&ffmpeg);
-    command
-        .args([
-            "-n",
-            "-hide_banner",
-            "-loglevel",
-            "error",
-            "-nostdin",
-            "-ss",
-        ])
-        .arg(format!("{:.3}", start_ms as f64 / 1000.0))
-        .arg("-t")
-        .arg(format!("{:.3}", (end_ms - start_ms) as f64 / 1000.))
-        .arg("-i")
-        .arg(&source);
-    let tracks = if format == "gif" {
-        Vec::new()
-    } else {
-        audio.inputs(&mut command, start_ms)?
-    };
     let (cuts, audio_cuts) = media::cut_filters(clips);
+    let video = options.video_filter(clips, dimensions, fps);
+    export_checks::Needs {
+        format,
+        tracks: tracks.len(),
+        text: !video_annotations.is_empty(),
+        cuts: !cuts.is_empty(),
+        video: &video,
+    }
+    .check(&ffmpeg, &cancel)?;
     let annotation = if video_annotations.is_empty() {
         String::new()
     } else {
         format!("{video_annotations},")
     };
     // Text uses source timestamps before the cut. Audio uses the very same intervals.
-    let mut graph = format!(
-        "[0:v:0]{annotation}{cuts}{}[video]",
-        options.video_filter(clips, dimensions, fps)
-    );
+    let mut graph = format!("[0:v:0]{annotation}{cuts}{video}[video]");
     if !tracks.is_empty() {
         graph.push(';');
         graph.push_str(&audio_mix_filter(&tracks));
@@ -1208,14 +1194,17 @@ pub fn export_project(
     if cancel.load(Ordering::Acquire) {
         return Err("已取消导出");
     }
+    let final_path = unique_export_path(&source, format)?;
+    let staged = export_checks::Staging::create(&final_path, format)?;
     command
         .args(["-progress", "pipe:1", "-nostats"])
-        .arg(&output)
+        .arg(&staged.file)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
-        .stderr(Stdio::null())
+        .stderr(Stdio::piped())
         .creation_flags(CREATE_NO_WINDOW);
     let mut child = command.spawn().map_err(|_| "无法启动导出")?;
+    let diagnostics = encoder::stderr_reader(&mut child);
     progress.store(0, Ordering::Release);
     // Cancellation must not depend on FFmpeg sending another progress line.
     let updates = progress.clone();
@@ -1240,7 +1229,7 @@ pub fn export_project(
             .ok()
     });
     let success = loop {
-        if cancel.load(Ordering::Acquire) || reader.is_none() {
+        if cancel.load(Ordering::Acquire) || reader.is_none() || diagnostics.is_none() {
             let _ = child.kill();
             let _ = child.wait();
             break false;
@@ -1258,24 +1247,8 @@ pub fn export_project(
     if let Some(reader) = reader {
         let _ = reader.join();
     }
-    if cancel.load(Ordering::Acquire) {
-        let _ = fs::remove_file(&output);
-        return Err("已取消导出");
-    }
-    if !success
-        || !output.is_file()
-        || fs::metadata(&output)
-            .map(|meta| meta.len() == 0)
-            .unwrap_or(true)
-    {
-        let _ = fs::remove_file(&output);
-        return Err("导出失败");
-    }
-    // Publish without replacing a file created by another export in the meantime.
-    if !publish_media(&output, &final_path) {
-        let _ = fs::remove_file(&output);
-        return Err("导出失败");
-    }
+    let tail = diagnostics.and_then(|t| t.join().ok()).unwrap_or_default();
+    staged.finish(&final_path, success, cancel.load(Ordering::Acquire), &tail)?;
     progress.store(1000, Ordering::Release);
     Ok(final_path)
 }
