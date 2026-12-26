@@ -98,6 +98,7 @@ fn description(tool: Tool) -> (&'static str, &'static str) {
         Tool::SingleLine => ("\u{e8e4}", "将选中的多行文字合并为一行复制"),
         Tool::Lookup => ("\u{e81c}", "使用选中的文字查询剪贴板历史"),
         Tool::Collect => ("\u{e896}", "将选中的原文收录到剪贴板面板"),
+        Tool::Todo => ("\u{e73a}", "编辑选中的文字并转为本地待办"),
         _ => ("\u{e734}", "自定义 AI 功能"),
     }
 }
@@ -157,7 +158,7 @@ impl Home {
         }
         let fixed = buttons
             .into_iter()
-            .filter(|t| t.slot().is_none() && *t != Tool::ImageTranslate);
+            .filter(|t| t.slot().is_none() && !matches!(t, Tool::ImageTranslate | Tool::Todo));
         for (slot, tool) in next.order.iter_mut().zip(fixed) {
             *slot = tool;
         }
@@ -198,9 +199,13 @@ impl Home {
         }
     }
     fn toggle_tool(&mut self, tool: Tool, w: &mut Window, cx: &mut Context<Self>) {
-        if tool == Tool::ImageTranslate {
+        if matches!(tool, Tool::ImageTranslate | Tool::Todo) {
             if let Some(mut s) = self.custom_settings().cloned() {
-                s.image_button = Some(!s.image_enabled(self.toolbar));
+                if tool == Tool::Todo {
+                    s.todo_button = Some(!s.todo_enabled(self.toolbar));
+                } else {
+                    s.image_button = Some(!s.image_enabled(self.toolbar));
+                }
                 self.save_actions(s, w, cx);
             }
             return;
@@ -280,7 +285,9 @@ impl Home {
         let count = buttons.len() - usize::from(!self.toolbar.enabled(Tool::Open));
         for (i, tool) in buttons.into_iter().enumerate() {
             let custom = self.custom_settings().and_then(|s| s.action(tool));
-            let enabled = if tool == Tool::ImageTranslate {
+            let enabled = if tool == Tool::Todo {
+                self.custom_settings().is_some_and(|s| s.todo_enabled(self.toolbar))
+            } else if tool == Tool::ImageTranslate {
                 self.custom_settings().is_some_and(|s| s.image_enabled(self.toolbar))
             } else {
                 custom.map_or_else(|| self.toolbar.enabled(tool), |v| v.enabled)

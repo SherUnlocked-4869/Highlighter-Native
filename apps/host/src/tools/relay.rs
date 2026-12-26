@@ -73,7 +73,8 @@ impl Link {
                     match item.action {
                         SelectionAction::Collect => pipe.offer_text(text),
                         SelectionAction::Lookup => pipe.lookup(text),
-                        SelectionAction::Browse(_)
+                        SelectionAction::Todo
+                        | SelectionAction::Browse(_)
                         | SelectionAction::Answer(..)
                         | SelectionAction::ImageTranslation(_) => Ok(Ack::Rejected),
                     }
@@ -116,6 +117,7 @@ struct Pending {
 enum SelectionAction {
     Collect,
     Lookup,
+    Todo,
     Browse(bool),
     Answer(Tool, [i32; 4]),
     ImageTranslation(Option<[i32; 4]>),
@@ -312,6 +314,7 @@ impl Relay {
                 let (action, text) = match link.receive() {
                     Ok(Offer::Text(text)) => (SelectionAction::Collect, text),
                     Ok(Offer::Lookup(text)) => (SelectionAction::Lookup, text),
+                    Ok(Offer::Todo(text)) => (SelectionAction::Todo, text),
                     Ok(Offer::Search(text)) => (SelectionAction::Browse(false), text),
                     Ok(Offer::OpenLink(text)) => (SelectionAction::Browse(true), text),
                     Ok(Offer::Answer(tool, text, bounds)) => {
@@ -506,6 +509,7 @@ fn browse(item: Selection, open: bool, engine: u8) {
 
 pub(crate) fn incoming(host: HWND) {
     let mut crop = None;
+    let mut todo = None;
     STATE.with_borrow_mut(|s| {
         let Some(tools) = s.tools.as_mut() else {
             return;
@@ -522,6 +526,7 @@ pub(crate) fn incoming(host: HWND) {
         let requested = match &item.action {
             SelectionAction::Collect => Tool::Collect,
             SelectionAction::Lookup => Tool::Lookup,
+            SelectionAction::Todo => Tool::Todo,
             SelectionAction::Browse(true) => Tool::Open,
             SelectionAction::Browse(false) => Tool::Search,
             SelectionAction::Answer(tool, _) => *tool,
@@ -545,6 +550,14 @@ pub(crate) fn incoming(host: HWND) {
         };
         let lookup = match item.action {
             SelectionAction::Collect => None,
+            SelectionAction::Todo => {
+                if s.game_mode || !bar.owns(bar.window as HWND) {
+                    let _ = reply.try_send(Ack::Rejected);
+                } else {
+                    todo = Some(item);
+                }
+                return;
+            }
             SelectionAction::ImageTranslation(bounds) => {
                 let window = bar.window as HWND;
                 if s.game_mode || !bar.owns(window) || unsafe { IsWindowVisible(window) != 0 } {
@@ -582,6 +595,23 @@ pub(crate) fn incoming(host: HWND) {
             });
         }
     });
+    // Launch an editor only after the current toolbar and the selected
+    // source have been checked. Never reuse the clipboard relay for To-do.
+    if let Some(item) = todo {
+        use crate::todo::runtime::{Transfer, request_import};
+        let ack = if !item.valid(Target::current(), Instant::now()) {
+            Ack::Rejected
+        } else if request_import(Transfer {
+            text: item.text,
+            source: "划词".into(),
+            ..Default::default()
+        }).is_ok() {
+            Ack::Stored
+        } else {
+            Ack::Rejected
+        };
+        let _ = item.reply.try_send(ack);
+    }
     // Capturing a display creates windows and may synchronously reenter the
     // host. Release the state borrow first and recheck the original target.
     if let Some((item, bounds)) = crop {
