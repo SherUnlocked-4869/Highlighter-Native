@@ -636,13 +636,25 @@ pub(super) fn protect_proof(hwnd: HWND) -> bool {
         && let Some(window) = pid.and_then(platform_win::draft::editor_window)
     {
         unsafe {
-            if IsIconic(window) != 0 {
+            if IsIconic(window) != 0 || IsWindowVisible(window) == 0 {
                 ShowWindowAsync(window, SW_RESTORE);
             }
             SetForegroundWindow(window);
         }
     }
     true
+}
+
+/// Hiding a batch of pins must also hide the pending text preview. The
+/// proofreader checks its owner on its first frame to close the startup race.
+pub(super) fn show_proof(hwnd: HWND, show: bool) {
+    let pid = CANVASES.with_borrow(|all| all.get(&hwnd)?.editor.recognition.proof.as_ref()?.pid());
+    if let Some(window) = pid.and_then(platform_win::draft::editor_window) {
+        let command = if show { SW_SHOWNA } else { SW_HIDE };
+        if unsafe { ShowWindowAsync(window, command) } == 0 {
+            crate::tools::surface_notice("部分贴图未能切换显示状态");
+        }
+    }
 }
 
 fn refresh_text(hwnd: HWND) {

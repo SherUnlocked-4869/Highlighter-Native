@@ -125,6 +125,7 @@ pub(crate) fn toggle_pins(host: HWND) {
             c.editor.pin.batch_hidden = !shown;
             through = c.pass == Mode::Through;
         });
+        ocr::show_proof(hwnd, shown);
         if shown && through {
             badge::show(hwnd);
         }

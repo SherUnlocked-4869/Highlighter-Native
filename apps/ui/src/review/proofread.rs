@@ -71,6 +71,8 @@ pub(crate) fn launch() {
         );
         let options = WindowOptions {
             display_id: Some(display.id()),
+            show: false,
+            focus: false,
             window_bounds: Some(WindowBounds::Windowed(bounds)),
             window_min_size: Some(size(px(510.).min(width), px(380.).min(height))),
             titlebar: Some(TitlebarOptions {
@@ -186,10 +188,19 @@ pub(crate) fn launch() {
             })
         });
         cx.spawn(async move |cx| {
-            if open.await.is_ok() {
-                cx.update(|cx| cx.activate(true));
-            } else {
-                cx.update(|cx| cx.quit());
+            let Ok(window) = open.await else {
+                return cx.update(|cx| cx.quit());
+            };
+            // A "hide all pins" request can arrive while the new process is
+            // opening. Do not expose its text after the source has been hidden.
+            let Ok(Some(hwnd)) = window.update(cx, |_, w, _| home::handle(w)) else {
+                return cx.update(|cx| cx.quit());
+            };
+            if unsafe { IsWindowVisible(owner as HWND) } != 0 {
+                unsafe {
+                    ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+                    SetForegroundWindow(hwnd);
+                }
             }
         })
         .detach();
