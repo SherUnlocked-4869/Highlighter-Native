@@ -46,6 +46,7 @@ thread_local! {
     static RECEIPT_WRITE: Cell<bool> = const { Cell::new(false) };
 }
 
+#[cfg(not(test))]
 pub(super) fn acknowledging() -> bool {
     RECEIPT_WRITE.get()
 }

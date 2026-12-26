@@ -194,12 +194,14 @@ fn id_packet(ids: &[u64]) -> Option<Zeroizing<Vec<u8>>> {
 
 fn ids(bytes: &[u8]) -> Option<Vec<u64>> {
     let body = payload(ANSWER, bytes)?;
-    if body.is_empty() || !body.len().is_multiple_of(8) || body.len() > ID_LIMIT * 8 {
+    let (words, rest) = body.as_chunks::<8>();
+    if words.is_empty() || !rest.is_empty() || words.len() > ID_LIMIT {
         return None;
     }
-    body.chunks_exact(8)
-        .map(|n| {
-            let id = u64::from_le_bytes(n.try_into().ok()?);
+    words
+        .iter()
+        .map(|&n| {
+            let id = u64::from_le_bytes(n);
             (id != 0).then_some(id)
         })
         .collect()

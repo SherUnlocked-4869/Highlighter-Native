@@ -159,15 +159,17 @@ mod tests {
 
     #[test]
     fn catch_up_sends_one_summary_and_keeps_only_the_nearest_future_wake() {
-        let mut b = Board::default();
-        b.tasks = vec![
-            item(1, 100),
-            item(2, 110),
-            item(3, 80),
-            item(4, 90),
-            item(5, 106),
-            item(6, 95),
-        ];
+        let mut b = Board {
+            tasks: vec![
+                item(1, 100),
+                item(2, 110),
+                item(3, 80),
+                item(4, 90),
+                item(5, 106),
+                item(6, 95),
+            ],
+            ..Default::default()
+        };
         b.tasks[3].done = Some(99);
         b.tasks[5].trash = Some(99);
         let plan = Plan::inspect(&b, 100);
@@ -200,8 +202,10 @@ mod tests {
 
     #[test]
     fn a_delayed_receipt_does_not_silence_a_snooze_or_change_a_closed_task() {
-        let mut b = Board::default();
-        b.tasks = vec![item(1, 100), item(2, 100), item(3, 100)];
+        let mut b = Board {
+            tasks: vec![item(1, 100), item(2, 100), item(3, 100)],
+            ..Default::default()
+        };
         let delivered = Plan::inspect(&b, 100).due;
         b.tasks[0].remind = Some(110);
         b.tasks[1].done = Some(101);

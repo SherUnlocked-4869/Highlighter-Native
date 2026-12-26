@@ -257,12 +257,12 @@ pub(crate) fn shutdown() {
 
 /// A wake is a hint only. The host always reads its own store and clock.
 pub fn changed() {
-    if reminders::acknowledging() {
-        // The receipt transaction already returns the next deadline.
-        return;
-    }
     #[cfg(not(test))]
     unsafe {
+        // The receipt transaction already returns the next deadline.
+        if reminders::acknowledging() {
+            return;
+        }
         let host = FindWindowW(platform_win::HOST, null_mut());
         if !host.is_null() {
             PostMessageW(host, CHANGED, 0, 0);
@@ -286,11 +286,12 @@ mod tests {
         assert!(prepare(&bytes[..], Vec::new(), &slot).is_err());
         acknowledge(&slot).unwrap();
         assert!(acknowledge(&slot).is_err());
-        let mut output = Vec::new();
-        let slot = Mutex::new(Some(&mut output));
+        let (mut reader, writer) = io::pipe().unwrap();
+        let slot = Mutex::new(Some(writer));
         acknowledge(&slot).unwrap();
-        drop(slot);
-        assert_eq!(&output, MAGIC);
+        let mut output = Vec::new();
+        reader.read_to_end(&mut output).unwrap();
+        assert_eq!(output, MAGIC);
     }
 
     #[test]
