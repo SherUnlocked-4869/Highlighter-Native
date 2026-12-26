@@ -18,7 +18,7 @@ mod exchange;
 pub(crate) mod reminders;
 mod watch;
 pub(crate) use exchange::{REQUEST, TAKE, claim, receive};
-pub use exchange::{locate, panel_import, quick, take_reminders, widget};
+pub use exchange::{locate, panel_import, quick, restore_previous, take_reminders, widget};
 pub use watch::{Watch, watch};
 
 /// Already chosen text only. Opening a preview never creates a task.
@@ -190,6 +190,7 @@ fn launch(action: Launch) -> Result<(), &'static str> {
         })
         .ok_or(UNAVAILABLE)?;
     if let Some(pid) = current(kind)? {
+        exchange::remember(pid, &action);
         present(pid);
         return Ok(());
     }
@@ -217,6 +218,7 @@ fn launch(action: Launch) -> Result<(), &'static str> {
             }
         })
         .map_err(|_| UNAVAILABLE)?;
+    exchange::remember(child.id(), &action);
     EDITORS.with_borrow_mut(|editors| editors.push((kind, child)));
     Ok(())
 }

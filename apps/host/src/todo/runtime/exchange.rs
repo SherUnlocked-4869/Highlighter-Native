@@ -30,6 +30,42 @@ enum Request {
     Widget,
     Import(Transfer),
     Locate(u64),
+    Restore,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct Origin {
+    hwnd: usize,
+    pid: u32,
+    thread: u32,
+}
+
+impl Origin {
+    fn read(hwnd: usize) -> Option<Self> {
+        let mut pid = 0;
+        let thread = unsafe { GetWindowThreadProcessId(hwnd as HWND, &mut pid) };
+        (thread != 0 && pid != 0).then_some(Self { hwnd, pid, thread })
+    }
+}
+
+thread_local! {
+    static PREVIOUS: std::cell::Cell<Option<(u32, Origin)>> = const { std::cell::Cell::new(None) };
+}
+
+pub(super) fn remember(editor: u32, launch: &Launch) {
+    let Launch::Quick { previous } = *launch else {
+        return;
+    };
+    let origin = Origin::read(previous);
+    // A shortcut pressed inside the draft keeps the original return target.
+    if origin.is_none_or(|v| v.pid != editor) {
+        PREVIOUS.set(origin.map(|o| (editor, o)));
+    }
+}
+
+fn previous(editor: u32) -> Option<usize> {
+    let (pid, origin) = PREVIOUS.get()?;
+    (pid == editor && Origin::read(origin.hwnd) == Some(origin)).then_some(origin.hwnd)
 }
 
 /// Each command is encoded by its actual sender. The message carries the
@@ -108,7 +144,7 @@ fn mapping(len: usize) -> Option<OwnedHandle> {
     }
 }
 
-fn send(panel: HWND, msg: u32, bytes: &[u8]) -> Option<(View, usize)> {
+fn send(panel: HWND, msg: u32, bytes: &[u8], timeout_ms: u32) -> Option<(View, usize)> {
     let len = if msg == TAKE { REPLY_LEN } else { bytes.len() };
     let mapping = mapping(len)?;
     let view = View::new(&mapping, len, FILE_MAP_WRITE)?;
@@ -141,7 +177,7 @@ fn send(panel: HWND, msg: u32, bytes: &[u8]) -> Option<(View, usize)> {
             panel as usize,
             len as isize,
             SMTO_ABORTIFHUNG | SMTO_BLOCK,
-            2000,
+            timeout_ms,
             &mut reply,
         );
         RemovePropW(panel, PROPERTY);
@@ -149,16 +185,42 @@ fn send(panel: HWND, msg: u32, bytes: &[u8]) -> Option<(View, usize)> {
     }
 }
 
-fn action(panel: HWND, request: Request) -> Result<(), &'static str> {
+fn invoke(panel: HWND, request: Request) -> Result<usize, &'static str> {
+    let timeout = if matches!(request, Request::Restore) {
+        150
+    } else {
+        2_000
+    };
     let data = Zeroizing::new(serde_json::to_vec(&request).map_err(|_| BAD_TEXT)?);
     if data.len() > FRAME {
         return Err(BAD_TEXT);
     }
-    let (_, response) = send(panel, REQUEST, &packet(COMMAND, &data)).ok_or(NO_TRAY)?;
+    let (_, response) = send(panel, REQUEST, &packet(COMMAND, &data), timeout).ok_or(NO_TRAY)?;
+    Ok(response)
+}
+
+fn action(panel: HWND, request: Request) -> Result<(), &'static str> {
+    let response = invoke(panel, request)?;
     if response == 1 {
         Ok(())
     } else {
         Err(UNAVAILABLE)
+    }
+}
+
+/// Only the focused quick editor may return to its latest invoking window.
+/// Move focus after the host replies so neither UI waits for the other.
+pub fn restore_previous(panel: HWND) {
+    if let Ok(target) = invoke(panel, Request::Restore) {
+        let target = target as HWND;
+        unsafe {
+            if GetForegroundWindow() == panel
+                && IsWindowVisible(target) != 0
+                && IsIconic(target) == 0
+            {
+                SetForegroundWindow(target);
+            }
+        }
     }
 }
 
@@ -208,7 +270,7 @@ fn ids(bytes: &[u8]) -> Option<Vec<u64>> {
 }
 
 pub fn take_reminders(home: HWND) -> Vec<u64> {
-    let Some((view, len)) = send(home, TAKE, &packet(EMPTY, &[])) else {
+    let Some((view, len)) = send(home, TAKE, &packet(EMPTY, &[]), 2_000) else {
         return Vec::new();
     };
     view.read(len)
@@ -326,6 +388,9 @@ fn receive_checked(host: HWND, panel: HWND, msg: u32, len: usize) -> Option<isiz
             previous: panel as usize,
         }),
         Request::Widget if editor => launch(Launch::Widget),
+        Request::Restore if editor && current(Kind::Quick).ok()? == Some(pid) => {
+            return Some(previous(pid)? as isize);
+        }
         Request::Locate(id) if editor && id != 0 => {
             open(host, home::OPEN_TODO_ITEM, vec![id]);
             Ok(())
@@ -372,8 +437,7 @@ mod tests {
         assert_eq!(ids(&input.read(REPLY_LEN).unwrap()), Some(all));
     }
 
-    #[test]
-    fn a_published_section_is_consumed_once_with_only_the_requested_rights() {
+    fn hidden_panel() -> HWND {
         // Message-only test window. No desktop, product or clipboard access.
         let panel = unsafe {
             CreateWindowExW(
@@ -392,6 +456,40 @@ mod tests {
             )
         };
         assert!(!panel.is_null());
+        panel
+    }
+
+    #[test]
+    fn reopening_quick_updates_the_return_target_without_trusting_a_reused_handle() {
+        let first = hidden_panel();
+        let next = hidden_panel();
+        let owner = std::process::id() + 1;
+        let quick = |hwnd| Launch::Quick {
+            previous: hwnd as usize,
+        };
+        remember(owner, &quick(first));
+        assert_eq!(previous(owner), Some(first as usize));
+        assert_eq!(previous(owner + 1), None);
+        remember(owner, &Launch::Widget);
+        assert_eq!(previous(owner), Some(first as usize));
+        remember(owner, &quick(next));
+        assert_eq!(previous(owner), Some(next as usize));
+        let mut origin = Origin::read(next as usize).unwrap();
+        origin.thread += 1;
+        PREVIOUS.set(Some((owner, origin)));
+        assert_eq!(previous(owner), None);
+        remember(owner, &quick(first));
+        unsafe {
+            DestroyWindow(first);
+            DestroyWindow(next);
+        }
+        assert_eq!(previous(owner), None);
+        PREVIOUS.set(None);
+    }
+
+    #[test]
+    fn a_published_section_is_consumed_once_with_only_the_requested_rights() {
+        let panel = hidden_panel();
         let map = mapping(REPLY_LEN).unwrap();
         let sender = View::new(&map, REPLY_LEN, FILE_MAP_WRITE).unwrap();
         let pid = std::process::id();
