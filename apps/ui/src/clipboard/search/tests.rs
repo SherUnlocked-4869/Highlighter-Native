@@ -176,6 +176,30 @@ fn sparse(n: usize) -> Samples {
 }
 
 #[test]
+fn cleanup_requires_current_completed_successful_results_including_final_page() {
+    let samples = mixed(12, false);
+    let h = &samples.saved;
+    let scope = filters::Scope::default();
+    let mut state = Scan::default();
+    assert!(state.settled(h, "", &scope));
+    assert!(!state.settled(h, "find", &scope));
+    state.query = "find".to_owned();
+    state.revision = h.saved_revision;
+    assert!(state.settled(h, " FIND ", &scope));
+    assert!(!state.settled(h, "find me", &scope));
+    state.job = Some(Job { stop: Arc::default(), _task: Task::ready(()) });
+    assert!(!state.settled(h, "find", &scope));
+    state.page = state.job.take();
+    assert!(!state.settled(h, "find", &scope));
+    state.page = None;
+    state.results.failed = true;
+    assert!(!state.settled(h, "find", &scope));
+    state.results.failed = false;
+    state.revision += 1;
+    assert!(!state.settled(h, "find", &scope));
+}
+
+#[test]
 fn extensions_reuse_complete_results_but_never_stale_or_failed_rows() {
     let mut sample = sparse(91);
     let stop = AtomicBool::new(false);

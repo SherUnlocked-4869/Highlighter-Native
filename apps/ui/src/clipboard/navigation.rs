@@ -36,6 +36,7 @@ pub(super) enum Stop {
     MergeBack,
     MergeReset,
     MergeStart,
+    ClearBack,
 }
 
 pub(super) struct Navigation {
@@ -51,7 +52,7 @@ impl Navigation {
             Listen, Close, PinnedJump, Repair, Refresh, Search, Category, Pinned, Recent, History,
             Recognize, Table, DesktopPin, KeepText, CopyText, More, Copy, Paste, Preview, Pin,
             Remove, Clear, Merge, MergeLine, MergeBlank, MergeSpace, MergeComma, MergeBack,
-            MergeReset, MergeStart,
+            MergeReset, MergeStart, ClearBack,
         ]
         .into_iter()
         .enumerate()

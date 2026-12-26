@@ -1,6 +1,7 @@
 //! An independent opt-in session. No listener exists at startup.
 mod capacity;
 mod chrome;
+mod cleanup;
 #[cfg(feature = "input-probe")]
 mod controlled;
 mod formats;
@@ -207,6 +208,7 @@ struct Panel {
     intent: u64,
     pending_copy: Option<CopyIntent>,
     confirming: bool,
+    cleanup: cleanup::State,
     managing: bool,
     preview: bool,
     sheet: sheet::Sheet,
@@ -388,7 +390,6 @@ impl Panel {
                 return;
             }
             this.invalidate_intent();
-            this.confirming = false;
             let fallback = if this.selected.is_some() {
                 Stop::History
             } else {
@@ -402,7 +403,7 @@ impl Panel {
         cx.on_blur(&search.focus_handle(cx), w, |this, _, cx| {
             // Opening a tile's menu already cancels the old press and moves
             // focus to History. Its deferred search blur must not close it.
-            if this.menu.is_none() {
+            if this.menu.is_none() && !this.cleanup.reviewing() {
                 this.invalidate_intent();
             }
             cx.notify();
@@ -420,7 +421,6 @@ impl Panel {
                         this.refresh(this.selected, cx);
                     }
                     this.invalidate_intent();
-                    this.confirming = false;
                 }
                 cx.notify();
             } else if this.session {
@@ -476,7 +476,6 @@ impl Panel {
                 // A drag or cancelled composition may end with the exact
                 // previous query. Do not revive a pending button press.
                 this.invalidate_intent();
-                this.confirming = false;
                 cx.notify();
             }
         })
@@ -523,6 +522,7 @@ impl Panel {
             publishing: false,
             pending_copy: None,
             confirming: false,
+            cleanup: cleanup::State::default(),
             managing: false,
             preview: false,
             sheet: sheet::Sheet::default(),
@@ -544,7 +544,12 @@ impl Panel {
             read_access: native::ReadAccess::default(),
         }
     }
+    fn cancel_clear(&mut self) {
+        self.cleanup.invalidate();
+        self.confirming = false;
+    }
     fn invalidate_intent(&mut self) {
+        self.cancel_clear();
         // Both table entry points require the original selection and focus
         // to remain current until the save dialog takes over.
         self.table_ocr.take();
@@ -642,7 +647,6 @@ impl Panel {
     }
     fn focus_search(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         if self.search_ready(cx) {
-            self.confirming = false;
             self.invalidate_intent();
             self.search
                 .update(cx, |field, cx| field.focus_and_select_all(w, cx));
@@ -656,7 +660,7 @@ impl Panel {
         result: Result<Item, &'static str>,
         cx: &mut Context<Self>,
     ) {
-        self.confirming = false;
+        self.cancel_clear();
         if native::sequence() != seq {
             self.status = "内容已更新，跳过旧请求";
         } else {
@@ -765,7 +769,6 @@ impl Panel {
         }
         self.invalidate_intent();
         self.reading = true;
-        self.confirming = false;
         let formats = self.options & prefs::FORMATS;
         let seq = native::sequence();
         let requests = self.read_access.requests();
@@ -813,7 +816,6 @@ impl Panel {
         } else {
             prefs::TEXT
         };
-        self.confirming = false;
         self.status = if self.media {
             "已启用图片和文件列表，记录已关闭"
         } else {
@@ -886,7 +888,6 @@ impl Panel {
             self.refresh(self.selected, cx);
         }
         self.invalidate_intent();
-        self.confirming = false;
         self.stop_reads();
         if self.session {
             let policy = match prefs::ClipboardPolicy::load() {
@@ -986,6 +987,9 @@ impl Panel {
             self.merge_key(event, w, cx);
             return;
         }
+        if self.cleanup_key(event, w, cx) {
+            return;
+        }
         if self.menu_key(event, w, cx)
             || self.sheet_key(event, w, cx)
             || self.navigate(event, w, cx)
@@ -1068,7 +1072,7 @@ impl Panel {
             }
         }
         self.center_selection(index);
-        self.confirming = false;
+        self.cancel_clear();
         cx.notify();
     }
     fn copy_action(&self, text: bool) -> Option<CopyAction> {
@@ -1255,7 +1259,7 @@ impl Panel {
         if let Some(content) = content {
             self.publishing = true;
             self.copy_notice(action, "正在准备复制…");
-            self.confirming = false;
+            self.cancel_clear();
             cx.notify();
             cx.spawn_in(w, async move |this, cx| {
                 let prepared = cx
@@ -1312,7 +1316,6 @@ impl Panel {
                 self.preview = true;
                 self.sync_preview(cx);
             }
-            self.confirming = false;
             cx.notify();
         }
     }
@@ -1332,6 +1335,7 @@ impl Panel {
     }
     fn confirm_clear(&mut self, request: native::ClearRequest, cx: &mut Context<Self>) {
         if self.managing
+            || self.confirming
             || self.publishing
             || self.pending_copy.is_some()
             || self.reading
@@ -1388,7 +1392,16 @@ impl Panel {
         .detach();
     }
     fn clear(&mut self, cx: &mut Context<Self>) {
-        if self.search.read(cx).composing() || self.history.len() == 0 {
+        if self.managing || !self.search_ready(cx) || self.history.len() == 0 {
+            return;
+        }
+        if self.filtered() {
+            self.clear_filtered(cx);
+            return;
+        }
+        if self.cleanup.reviewing() {
+            self.invalidate_intent();
+            cx.notify();
             return;
         }
         if !self.confirming {
@@ -1421,6 +1434,7 @@ impl Render for Panel {
             // Never recreate image tiles or the list until activation.
             return div().id("clipboard").size_full().bg(p.background);
         }
+        self.cleanup.track_review(window, &self.history);
         let recording = self.recording.is_some();
         let selected = self.selected;
         let revision = self.intent;

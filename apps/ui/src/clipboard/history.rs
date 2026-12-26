@@ -1,5 +1,6 @@
 //! Only entries collected by the opted-in listener are eligible for storage.
 pub(super) mod archive;
+pub(super) mod cleanup;
 use super::formats::{Bitmap, Content};
 use platform_win::{locale::tr, tr_format};
 use gpui::{AppContext, RenderImage};

@@ -171,7 +171,7 @@ impl Panel {
         {
             return;
         }
-        self.confirming = false;
+        self.cancel_clear();
         self.ocr_note = None;
         if !settings::enabled(settings::OCR) {
             let reason = "请在「设置 → 文字识别」启用文字识别";

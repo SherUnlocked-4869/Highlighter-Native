@@ -37,6 +37,11 @@ pub(super) struct Notify {
     pending: Arc<AtomicBool>,
     wake: Sender<()>,
 }
+impl Notify {
+    pub(super) fn fault_pending(&self) -> bool {
+        self.pending.load(Ordering::Acquire)
+    }
+}
 
 pub(super) fn now() -> u64 {
     SystemTime::now()
@@ -236,6 +241,7 @@ struct Batch {
 }
 struct Archive {
     root: PathBuf,
+    root_id: Option<records::watch::Root>,
     generation: Option<Vec<u8>>,
     held: HashSet<usize>,
     files: HashMap<usize, usize>,
@@ -245,6 +251,9 @@ impl Archive {
     // If the root went away, was replaced or the index became unreadable,
     // never publish this session's view over another generation.
     fn check_generation(&self) -> io::Result<()> {
+        if self.root_id.is_some() && records::watch::identity(&self.root) != self.root_id {
+            return Err(bad());
+        }
         let index = self.root.join(INDEX);
         match &self.generation {
             Some(expected) => {
@@ -360,9 +369,32 @@ impl Archive {
     }
 }
 
+enum Operation {
+    Write(Batch),
+    Verify(Sender<bool>),
+}
+
+// A filtered deletion must never evict a queued save or run against the
+// replacement of an archive that happens to have the same rows and IDs.
+pub(in crate::clipboard) struct Verification {
+    root: PathBuf,
+    tx: Sender<Operation>,
+}
+impl Verification {
+    pub(in crate::clipboard) fn check(self, configured: &Path) -> Option<Watch> {
+        if configured != self.root {
+            return None;
+        }
+        let watch = Watch::directory(self.root)?;
+        let (tx, rx) = bounded(1);
+        self.tx.try_send(Operation::Verify(tx)).ok()?;
+        (rx.recv_blocking().ok()? && watch.unchanged()).then_some(watch)
+    }
+}
+
 pub(in crate::clipboard) struct Writer {
     root: PathBuf,
-    tx: Sender<Batch>,
+    tx: Sender<Operation>,
     last: Vec<Meta>,
     isolated: Vec<Meta>,
     tile_budget: usize,
@@ -377,6 +409,9 @@ impl Drop for Writer {
     }
 }
 impl Writer {
+    pub(in crate::clipboard) fn verification(&self) -> Verification {
+        Verification { root: self.root.clone(), tx: self.tx.clone() }
+    }
     pub(in crate::clipboard) fn isolation_changed(&self, h: &History) -> bool {
         self.isolated != h.isolated
     }
@@ -405,13 +440,13 @@ impl Writer {
         let items = entries()
             .map(|item| (Meta::of(item), item.content.clone()))
             .collect();
-        let _ = self.tx.force_send(Batch {
+        let _ = self.tx.force_send(Operation::Write(Batch {
             receipt,
             next: h.next,
             tile_budget,
             items,
             isolated: h.isolated.clone(),
-        });
+        }));
     }
 }
 pub(in crate::clipboard) struct Loaded(pub History, pub Writer, pub Receiver<()>);
@@ -440,6 +475,7 @@ fn open(root: PathBuf, limits: ClipboardLimits, storage: ClipboardStorage) -> io
     };
     let mut archive = Archive {
         root: root.clone(),
+        root_id: records::watch::identity(&root),
         generation: None,
         held: HashSet::new(),
         files: HashMap::new(),
@@ -591,11 +627,18 @@ fn open(root: PathBuf, limits: ClipboardLimits, storage: ClipboardStorage) -> io
     }
     h.apply_limits(limits);
     let disk = h.disk.clone();
-    let (tx, rx) = bounded::<Batch>(1);
+    let (tx, rx) = bounded::<Operation>(1);
     let worker = thread::Builder::new()
         .name("clipboard-store".into())
         .spawn(move || {
-            while let Ok(mut batch) = rx.recv_blocking() {
+            while let Ok(op) = rx.recv_blocking() {
+                let mut batch = match op {
+                    Operation::Write(batch) => batch,
+                    Operation::Verify(reply) => {
+                        let _ = reply.try_send(archive.root_id.is_some() && archive.check_generation().is_ok());
+                        continue;
+                    }
+                };
                 let receipt = batch.receipt.take();
                 let result = archive.save(batch);
                 let saved = result.is_ok();

@@ -17,8 +17,8 @@ use windows_sys::Win32::{
     System::Threading::WaitForSingleObject,
 };
 
-type Root = (u32, u32, u32);
-fn identity(root: &Path) -> Option<Root> {
+pub(in crate::clipboard::history::archive) type Root = (u32, u32, u32);
+pub(in crate::clipboard::history::archive) fn identity(root: &Path) -> Option<Root> {
     let file = fs::File::options()
         .access_mode(FILE_READ_ATTRIBUTES)
         .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS)
@@ -53,11 +53,7 @@ impl Drop for Watch {
 }
 
 impl Watch {
-    pub(in crate::clipboard) fn start(rows: &[(usize, Record)]) -> Option<Self> {
-        let root = match &*rows.first()?.1.0.backing.lock().ok()? {
-            Backing::Stored(path) => path.parent()?.to_owned(),
-            Backing::Pending(_) => return None,
-        };
+    pub(in crate::clipboard::history::archive) fn directory(root: PathBuf) -> Option<Self> {
         let key = identity(&root)?;
         let wide = root
             .as_os_str()
@@ -72,12 +68,20 @@ impl Watch {
         if event == INVALID_HANDLE_VALUE || event.is_null() {
             return None;
         }
-        let mut watch = Self {
+        Some(Self {
             root,
             key,
             event: event as usize,
-            rows: Vec::with_capacity(rows.len()),
+            rows: Vec::new(),
+        })
+    }
+    pub(in crate::clipboard) fn start(rows: &[(usize, Record)]) -> Option<Self> {
+        let root = match &*rows.first()?.1.0.backing.lock().ok()? {
+            Backing::Stored(path) => path.parent()?.to_owned(),
+            Backing::Pending(_) => return None,
         };
+        let mut watch = Self::directory(root)?;
+        watch.rows.reserve_exact(rows.len());
         for (id, record) in rows {
             if record.failed()
                 || !matches!(&*record.0.backing.lock().ok()?,Backing::Stored(p) if p.parent() == Some(&watch.root))
@@ -89,8 +93,11 @@ impl Watch {
         Some(watch)
     }
     pub(in crate::clipboard) fn unchanged(&self) -> bool {
-        identity(&self.root) == Some(self.key)
-            && unsafe { WaitForSingleObject(self.event as _, 0) } == WAIT_TIMEOUT
+        identity(&self.root) == Some(self.key) && self.quiet()
+    }
+    // Safe in the final UI callback, with no file access.
+    pub(in crate::clipboard) fn quiet(&self) -> bool {
+        unsafe { WaitForSingleObject(self.event as _, 0) == WAIT_TIMEOUT }
     }
     pub(in crate::clipboard) fn accepts(&self, rows: &[(usize, Record)]) -> bool {
         self.rows.len() == rows.len()

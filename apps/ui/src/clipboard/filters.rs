@@ -298,6 +298,45 @@ mod tests {
     }
 
     #[test]
+    fn cleanup_reviews_all_pages_but_never_other_tabs_sources_dates_or_pins() {
+        let mut history = History::default();
+        let mut keep = Vec::new();
+        let day = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_secs() - 300;
+        let application = Some("sample.exe");
+        for i in 0..163 {
+            let id = history.insert(item(&format!("needle {i}"), application, day)).unwrap();
+            if i % 50 == 0 {
+                history.pin(id);
+                keep.push(id);
+            }
+        }
+        for extra in [
+            item("https://example.invalid/needle", application, day),
+            item("needle early", application, day - 1),
+            item("needle late", application, day + 200),
+            item("needle unknown", None, 0),
+            item("needle other", Some("other.exe"), day),
+            item("other", application, day),
+        ] {
+            keep.push(history.insert(extra).unwrap());
+        }
+        let scope = Scope {
+            source: Source::Application("sample.exe".into()),
+            period: Period::Today,
+            days: Some([day, day + 200]),
+        };
+        let pins = history.removal_plan(&scope, "needle", Category::Text, true, |_| true);
+        assert_eq!(pins.counts(), (4, 0, 4));
+        assert!(!history.remove_reviewed(&pins, &scope, "needle", Category::Text, true, |_| true));
+        let plan = history.removal_plan(&scope, "needle", Category::Text, false, |_| true);
+        assert_eq!(plan.counts(), (163, 159, 4));
+        assert!(!history.remove_reviewed(&plan, &scope, "needle", Category::All, false, |_| true));
+        assert!(history.remove_reviewed(&plan, &scope, "needle", Category::Text, false, |_| true));
+        assert_eq!(history.len(), keep.len());
+        assert!(keep.iter().all(|&id| history.get(id).is_some()));
+    }
+
+    #[test]
     fn source_is_applied_before_reading_archive_and_after_duplicate_changes() {
         let mut sample = history::archive::samples::Samples::new(
             (0..501).map(|i| Content::Text(format!("entry {i} {}", "z".repeat(100)))),

@@ -48,6 +48,90 @@ fn text(n: usize) -> Content {
 }
 
 #[test]
+fn cleanup_checks_backings_directory_and_the_committed_generation_before_mutation() {
+    use crate::clipboard::filters::Scope;
+    use std::sync::atomic::AtomicBool;
+    let sample = Sample::new("review");
+    let Loaded(mut h, mut writer, _) = sample.open(500);
+    let pin = add(&mut h, text(0));
+    h.pin(pin);
+    let text = add(&mut h, text(1));
+    let files = add(&mut h, Content::Files(vec!["Z:\\sample.txt".into()]));
+    let photo = add(&mut h, image());
+    let scope = Scope::default();
+    let stop = AtomicBool::new(false);
+    let review = h.removal_plan(&scope, "sample", Category::Text, false, |_| true);
+    assert!(review.persistent());
+    assert!(!review.readable(&stop));
+    save(&mut writer, &h);
+    assert!(review.readable(&stop));
+    assert!(!review.readable(&AtomicBool::new(true)));
+    assert_eq!(review.counts(), (2, 1, 1));
+    assert!(writer.verification().check(&sample.0.join("another")).is_none());
+    let watch = writer.verification().check(&sample.0).unwrap();
+    assert!(watch.quiet());
+    assert!(h.remove_reviewed(&review, &scope, "sample", Category::Text, false, |_| true));
+    save(&mut writer, &h);
+    assert!(!watch.unchanged());
+    assert!(!sample.data(text).exists());
+    for id in [pin, files, photo] {
+        assert!(sample.data(id).exists());
+    }
+    drop(writer);
+    let Loaded(h, writer, _) = sample.open(500);
+    let plan = h.removal_plan(&scope, "", Category::All, false, |_| false);
+    assert_eq!(plan.counts(), (3, 2, 1));
+    assert!(plan.readable(&stop));
+    let watch = writer.verification().check(&sample.0).unwrap();
+    fs::write(sample.data(photo), b"broken").unwrap();
+    assert!(!watch.unchanged());
+    assert!(!plan.readable(&stop));
+    fs::write(sample.0.join(INDEX), b"replaced").unwrap();
+    assert!(writer.verification().check(&sample.0).is_none());
+}
+
+#[test]
+fn cleanup_refuses_a_new_directory_even_if_its_index_bytes_match() {
+    let first = Sample::new("review-first");
+    let replacement = Sample::new("review-replacement");
+    let original = records::watch::identity(&first.0).unwrap();
+    let Loaded(mut h, mut writer, _) = first.open(500);
+    add(&mut h, text(1));
+    save(&mut writer, &h);
+    let index = fs::read(first.0.join(INDEX)).unwrap();
+    fs::write(replacement.0.join(INDEX), &index).unwrap();
+    let swapped = Archive {
+        root: replacement.0.clone(),
+        root_id: Some(original),
+        generation: Some(index),
+        held: HashSet::new(),
+        files: HashMap::new(),
+        cache: photos::Cache::default(),
+    };
+    assert!(swapped.check_generation().is_err());
+}
+
+#[test]
+fn cleanup_write_receipt_reports_only_a_memory_change_if_the_index_was_replaced() {
+    use crate::clipboard::filters::Scope;
+    let sample = Sample::new("review-failed");
+    let Loaded(mut h, mut writer, _) = sample.open(500);
+    let id = add(&mut h, text(1));
+    save(&mut writer, &h);
+    let scope = Scope::default();
+    let review = h.removal_plan(&scope, "sample", Category::Text, false, |_| true);
+    assert!(writer.verification().check(&sample.0).is_some());
+    assert!(h.remove_reviewed(&review, &scope, "sample", Category::Text, false, |_| true));
+    assert_eq!(h.len(), 0);
+    let index = sample.0.join(INDEX);
+    fs::write(&index, b"replacement").unwrap();
+    assert_eq!(writer.flush(&h).recv_blocking(), Ok(false));
+    assert_eq!(h.disk.load(Ordering::Relaxed), usize::MAX);
+    assert!(sample.data(id).exists());
+    assert_eq!(fs::read(index).unwrap(), b"replacement");
+}
+
+#[test]
 fn thousand_lazy_originals_isolate_persist_and_repair_once() {
     let sample = Sample::new("thousand");
     let Loaded(mut h, mut writer, _) = sample.open(1100);

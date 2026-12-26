@@ -62,8 +62,14 @@ impl Panel {
         let write_failed =
             self.history.disk.load(std::sync::atomic::Ordering::Relaxed) == usize::MAX;
         let retry = self.archive_unavailable || write_failed || anomalies != 0;
-        let status = if self.confirming {
-            tr("再次确认将清空所有未置顶项，包括筛选外记录").to_owned()
+        let status = if let Some(review) = self.cleanup.status() {
+            review
+        } else if self.confirming {
+            locale::pick(
+                "再次确认将清空全部未置顶记录",
+                "Confirm to clear all unpinned items",
+                "再次確認將清空全部未置頂記錄",
+            ).to_owned()
         } else if self.archive_unavailable {
             tr_format!(
                 "仅内存 · {available} 条 · 原库无法读取",
@@ -327,6 +333,9 @@ impl Panel {
         if self.merge.is_some() {
             return self.merge_footer(w, cx);
         }
+        if self.cleanup.reviewing() {
+            return self.cleanup_footer(w, cx);
+        }
         let (mut footer, padding) = panel_chrome::footer(p, w);
         if let Some(copy) = self.copy_action(false) {
             let action = copy.row;
@@ -399,7 +408,9 @@ impl Panel {
                 self.nav.button(
                     Stop::Clear,
                     ("clear", revision),
-                    if self.confirming {
+                    if self.filtered() {
+                        locale::pick("清理筛选项", "Clear matches", "清理篩選項")
+                    } else if self.confirming {
                         "确认清空"
                     } else {
                         "清空普通记录"

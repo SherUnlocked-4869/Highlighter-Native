@@ -64,6 +64,19 @@ fn candidates(
 }
 
 impl Scan {
+    pub(super) fn incomplete(&self) -> bool {
+        self.busy() || self.page.is_some()
+    }
+    pub(super) fn settled(&self, history: &History, query: &str, scope: &filters::Scope) -> bool {
+        if self.incomplete() || self.failed() {
+            return false;
+        }
+        let query = query.trim().to_lowercase();
+        if self.query.is_empty() {
+            return query.is_empty() || history.records_in(Category::All, false, scope).is_empty();
+        }
+        self.query == query && self.metadata == *scope && self.revision == history.saved_revision
+    }
     fn take_candidates(&mut self, query: &str, revision: u64, scope: (Category,bool)) -> Option<Candidates> {
         if self.busy() || self.page.is_some() || self.failed() || revision != self.revision
             || self.scope != Some(scope) || !narrower(&self.query,query) {
