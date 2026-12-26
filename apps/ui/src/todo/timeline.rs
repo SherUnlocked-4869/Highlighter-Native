@@ -114,7 +114,19 @@ impl Timeline {
 
     pub fn reveal(&self, id: u64) {
         if let Some(i) = self.lines.iter().position(|l| *l == Line::Task(id)) {
-            self.state.scroll_to_reveal_item(i);
+            // An unmeasured gap has no pixel height, even if the target
+            // itself was visible earlier. Jump by index for distant rows,
+            // but keep the normal one-line scroll for adjacent arrow keys.
+            if i > self.state.logical_scroll_top().item_ix
+                && self.state.item_is_below_viewport(i - 1) != Some(false)
+            {
+                self.state.scroll_to(gpui::ListOffset {
+                    item_ix: i - 1,
+                    offset_in_item: px(0.),
+                });
+            } else {
+                self.state.scroll_to_reveal_item(i);
+            }
         }
     }
 
