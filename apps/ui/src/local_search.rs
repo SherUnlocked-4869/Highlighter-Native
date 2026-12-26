@@ -125,7 +125,6 @@ pub(super) struct Search {
     searching: bool,
     error: Option<String>,
     queries: query::Queries,
-    resume_query: bool,
     retry_query: bool,
     scroll: gpui::UniformListScrollHandle,
     preview: Option<preview::PreviewState>,
@@ -267,7 +266,6 @@ impl Search {
             searching: false,
             error: None,
             queries: Default::default(),
-            resume_query: false,
             retry_query: false,
             scroll: gpui::UniformListScrollHandle::new(),
             preview: None,
@@ -308,6 +306,8 @@ impl Search {
     fn set_active(&mut self, index: Option<usize>, cx: &mut Context<Self>) {
         self.active = index.filter(|index| *index < self.results.len());
         if let Some(index) = self.active {
+            self.queries.selected();
+            self.notice = None;
             self.scroll.scroll_to_item(index, gpui::ScrollStrategy::Nearest);
             if self.preview.is_some() {
                 self.start_preview(index, cx);
@@ -371,7 +371,6 @@ impl Search {
     fn dismiss(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         self.sort_picker.close();
         self.close_preview(cx);
-        self.resume_query |= self.searching;
         self.searching = false;
         self.queries.invalidate();
         self.status_task = None;
@@ -402,8 +401,9 @@ impl Search {
         self.close_preview(cx);
         w.focus(&self.input.focus_handle(cx), cx);
         self.refresh_status(cx);
-        if !self.keyword.trim().is_empty() && (self.resume_query || changed || self.retry_query) {
-            self.start_query(false, cx);
+        if !self.keyword.trim().is_empty() && !self.input.read(cx).composing() {
+            // Warm opens go through the age-limited cache, with no hidden timer.
+            self.query_preserving(changed || self.retry_query, cx);
         }
         cx.notify();
     }
@@ -414,12 +414,13 @@ impl Search {
             return;
         }
         let key = event.keystroke.key.as_str();
-        if self.searching && key != "escape" {
-            return;
-        }
         let mods = event.keystroke.modifiers;
         let plain = !mods.control && !mods.alt && !mods.platform;
+        if self.searching && !matches!(key, "escape" | "f5") {
+            return;
+        }
         match key {
+            "f5" if plain && !mods.shift => self.refresh_results(cx),
             "escape" => {
                 if self.preview.is_some() {
                     self.close_preview(cx);
@@ -446,9 +447,7 @@ impl Search {
                 }
             }
             "enter" if !mods.alt && !mods.platform => {
-                let index = self
-                    .active
-                    .or_else(|| (!self.results.is_empty()).then_some(0));
+                let index = self.queries.enter(self.active, self.results.len());
                 if let Some(index) = index {
                     self.set_active(Some(index), cx);
                     self.activate(index, mods.control, cx);
@@ -509,7 +508,7 @@ impl Search {
     fn set_sort_mode(&mut self, mode: &str, cx: &mut Context<Self>) {
         if self.settings.save_sort_mode(mode) {
             self.settings.sort_mode = mode.to_owned();
-            self.query_preserving(false, true, cx);
+            self.query_preserving(false, cx);
         }
     }
 
@@ -517,7 +516,7 @@ impl Search {
         let next = !self.settings.match_path;
         if self.settings.save_match_path(next) {
             self.settings.match_path = next;
-            self.query_preserving(false, true, cx);
+            self.query_preserving(false, cx);
         }
     }
 
@@ -735,12 +734,14 @@ impl Search {
                     .child(status.clone())
                     .tooltip(move |_, cx| cx.new(|_| SearchHint(status.clone())).into()),
             )
-            .when(!self.status_busy && !self.searching && (!ready || self.retry_query), |bar| {
+            .when(!self.searching && (!self.status_busy || !self.keyword.trim().is_empty()), |bar| {
+                let label = if !ready && self.keyword.trim().is_empty() { tr("重新检查") }
+                    else { platform_win::locale::pick("刷新 F5", "Refresh F5", "重新整理 F5") };
                 bar.child(div().id("local-search-recheck").role(Role::Button)
-                    .aria_label(tr("重新检查")).cursor_pointer().flex_none()
-                    .text_color(p.accent).child(tr("重新检查"))
+                    .aria_label(label).cursor_pointer().flex_none()
+                    .text_color(p.accent).child(label)
                     .on_click(cx.listener(|this, _, w, cx| {
-                        this.refresh_status(cx);
+                        this.refresh_results(cx);
                         w.focus(&this.input.focus_handle(cx), cx);
                     })))
             })

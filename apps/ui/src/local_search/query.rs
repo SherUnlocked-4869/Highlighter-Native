@@ -3,7 +3,7 @@
 //! older revision. A partial result can coexist with a disconnected status.
 use super::{Context, Rc, Search, search, search_settings, tr};
 use gpui::prelude::*;
-use highlighter_host::local_search::QueryResult;
+use highlighter_host::local_search::{CachePolicy, QueryResult};
 use std::time::{Duration, Instant};
 
 struct PendingQuery {
@@ -11,6 +11,14 @@ struct PendingQuery {
     previous: Option<String>,
     limit: usize,
     ready_at: Instant,
+    policy: CachePolicy,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Mode {
+    Typing,
+    Normal,
+    Refresh,
 }
 
 #[derive(Default)]
@@ -18,6 +26,9 @@ pub(super) struct Queries {
     revision: u64,
     pending: Option<PendingQuery>,
     worker: Option<gpui::Task<()>>,
+    // Once a selected path disappears even a second refresh may not turn a
+    // subsequent Enter into permission to open an unrelated first result.
+    selection_lost: bool,
 }
 
 impl Queries {
@@ -31,14 +42,30 @@ impl Queries {
         // An IPC already in progress must finish before the next one starts.
     }
 
-    fn replace(&mut self, enabled: bool, debounced: bool, previous: Option<String>, limit: usize) {
+    fn replace(&mut self, enabled: bool, mode: Mode, previous: Option<String>, limit: usize) {
         self.invalidate();
         self.pending = enabled.then(|| PendingQuery {
             seq: self.revision,
             previous,
             limit,
-            ready_at: Instant::now() + Duration::from_millis(if debounced { 60 } else { 0 }),
+            ready_at: Instant::now() + Duration::from_millis(if mode == Mode::Typing { 60 } else { 0 }),
+            policy: if mode == Mode::Refresh { CachePolicy::Refresh } else { CachePolicy::Recent },
         });
+    }
+
+    pub(super) fn selected(&mut self) {
+        self.selection_lost = false;
+    }
+
+    pub(super) fn enter(&self, active: Option<usize>, len: usize) -> Option<usize> {
+        active.or_else(|| (!self.selection_lost && len > 0).then_some(0))
+    }
+
+    fn restore<'a>(&mut self, previous: Option<&str>, mut paths: impl Iterator<Item = &'a str>) -> Option<usize> {
+        let path = previous?;
+        let index = paths.position(|item| item == path);
+        self.selection_lost = index.is_none();
+        index
     }
 }
 
@@ -74,7 +101,9 @@ impl Search {
                     let recovered = status.ready() && this.retry_query && !this.searching;
                     this.status = Some(status);
                     this.status_busy = retry;
-                    if recovered && !this.keyword.trim().is_empty() { this.start_query(false, cx); }
+                    if recovered && !this.keyword.trim().is_empty() {
+                        this.enqueue(Mode::Refresh, true, cx);
+                    }
                     cx.notify();
                 }).is_err() || !retry { break; }
                 cx.background_executor().timer(Duration::from_millis(800)).await;
@@ -83,7 +112,23 @@ impl Search {
     }
 
     pub(super) fn start_query(&mut self, debounced: bool, cx: &mut Context<Self>) {
-        self.query_preserving(debounced, false, cx);
+        self.enqueue(if debounced { Mode::Typing } else { Mode::Normal }, false, cx);
+    }
+
+    pub(super) fn refresh_results(&mut self, cx: &mut Context<Self>) {
+        if self.input.read(cx).composing() {
+            return;
+        }
+        if !self.status.as_ref().is_some_and(search::Status::ready) || self.keyword.trim().is_empty() {
+            self.refresh_status(cx);
+        }
+        if !self.keyword.trim().is_empty() {
+            self.enqueue(Mode::Refresh, true, cx);
+        }
+    }
+
+    pub(super) fn query_preserving(&mut self, refresh: bool, cx: &mut Context<Self>) {
+        self.enqueue(if refresh { Mode::Refresh } else { Mode::Normal }, true, cx);
     }
 
     fn clear_results(&mut self) {
@@ -94,8 +139,9 @@ impl Search {
         self.active = None;
     }
 
-    pub(super) fn query_preserving(&mut self, debounced: bool, keep: bool, cx: &mut Context<Self>) {
-        let previous = self.active.filter(|_| keep)
+    fn enqueue(&mut self, mode: Mode, keep: bool, cx: &mut Context<Self>) {
+        if !keep { self.queries.selected(); }
+        let previous = self.active.filter(|_| keep && self.result_keyword.as_ref() == Some(&self.keyword))
             .and_then(|i| self.results.get(i)).map(|item| item.full_path.clone());
         let limit = if keep { self.visible.max(search_settings::PAGE_SIZE) }
             else { search_settings::PAGE_SIZE };
@@ -110,9 +156,8 @@ impl Search {
         if !self.searching {
             self.clear_results();
         }
-        self.resume_query = false;
         self.retry_query = false;
-        self.queries.replace(self.searching, debounced, previous, limit);
+        self.queries.replace(self.searching, mode, previous, limit);
         cx.notify();
         // A blocking IPC call cannot be cancelled by dropping a task. Keep at
         // most one in flight and replace the queued request on each edit.
@@ -133,7 +178,8 @@ impl Search {
                 let mut live = None;
                 let mut disconnected = None;
                 for spec in specs {
-                    match cx.background_spawn(async move { search::query_with_status(spec) }).await {
+                    let policy = job.policy;
+                    match cx.background_spawn(async move { search::query_with_policy(spec, policy) }).await {
                         Ok((result, status)) => {
                             if status.is_some() { live = status; }
                             batches.push(result);
@@ -177,13 +223,20 @@ impl Search {
                         this.results = Rc::new(merged.items);
                         this.result_keyword = Some(this.keyword.clone());
                         this.total = merged.total;
-                        this.visible = this.results.len().min(job.limit);
-                        this.active = job.previous.as_ref().and_then(|path| {
-                            this.results.iter().take(this.visible).position(|item| &item.full_path == path)
-                        });
+                        this.active = this.queries.restore(job.previous.as_deref(),
+                            this.results.iter().map(|item| item.full_path.as_str()));
+                        this.visible = this.results.len().min(job.limit.max(this.active.map_or(0, |i| i + 1)));
+                        if this.queries.selection_lost {
+                            this.notice = Some(platform_win::locale::pick(
+                                "原选中项已不在结果中，请重新选择",
+                                "The selected item is no longer listed. Select a result to open it.",
+                                "原選取項目已不在結果中，請重新選擇",
+                            ).to_owned());
+                        }
                         this.scroll.scroll_to_item(this.active.unwrap_or(0), gpui::ScrollStrategy::Nearest);
                         this.error = error;
                     } else {
+                        this.queries.selection_lost |= job.previous.is_some();
                         this.clear_results();
                         this.error = Some(error.unwrap_or_else(|| tr("查询失败").to_owned()));
                     }
@@ -203,11 +256,11 @@ mod tests {
     fn typing_replaces_the_pending_job_and_retains_only_the_latest_selection() {
         let mut queries = Queries::default();
         let start = Instant::now();
-        queries.replace(true, true, None, 30);
+        queries.replace(true, Mode::Typing, None, 30);
         let first = queries.pending.take().unwrap();
         assert!(first.ready_at >= start + Duration::from_millis(60));
         for i in 1..=50 {
-            queries.replace(true, false, Some(i.to_string()), 60);
+            queries.replace(true, Mode::Normal, Some(i.to_string()), 60);
         }
         let last = queries.pending.take().unwrap();
         assert_ne!(first.seq, queries.revision());
@@ -222,12 +275,12 @@ mod tests {
     fn dismiss_and_clear_invalidate_both_outstanding_and_queued_requests() {
         let mut queries = Queries::default();
         for clear in [false, true] {
-            queries.replace(true, false, None, 30);
+            queries.replace(true, Mode::Normal, None, 30);
             let first = queries.pending.take().unwrap();
-            queries.replace(true, true, None, 30);
+            queries.replace(true, Mode::Typing, None, 30);
             let queued = queries.revision();
             if clear {
-                queries.replace(false, true, None, 30);
+                queries.replace(false, Mode::Typing, None, 30);
             } else {
                 queries.invalidate();
             }
@@ -235,5 +288,32 @@ mod tests {
             assert_ne!(first.seq, queries.revision());
             assert_ne!(queued, queries.revision());
         }
+    }
+
+    #[test]
+    fn refresh_uses_live_batches_and_a_new_edit_replaces_it() {
+        let mut q = Queries::default();
+        q.replace(true, Mode::Refresh, Some("a.txt".into()), 30);
+        let request = q.pending.take().unwrap();
+        assert_eq!(request.policy, CachePolicy::Refresh);
+        assert!(request.ready_at <= Instant::now());
+        q.replace(true, Mode::Typing, None, 30);
+        assert_ne!(q.revision(), request.seq);
+        assert_eq!(q.pending.unwrap().policy, CachePolicy::Recent);
+    }
+
+    #[test]
+    fn disappeared_selection_never_opens_an_unrelated_first_row() {
+        let mut q = Queries::default();
+        assert_eq!(q.enter(None, 1), Some(0));
+        let active = q.restore(Some("a/demo.txt"), ["b/demo.txt", "a/demo.txt"].into_iter());
+        assert_eq!(q.enter(active, 2), Some(1));
+        assert_eq!(q.restore(Some("a/demo.txt"), ["b/demo.txt"].into_iter()), None);
+        assert_eq!(q.enter(None, 1), None);
+        q.restore(None, ["b/demo.txt"].into_iter());
+        assert_eq!(q.enter(None, 1), None);
+        q.selected();
+        assert_eq!(q.enter(Some(1), 2), Some(1));
+        assert_eq!(q.enter(None, 0), None);
     }
 }

@@ -20,7 +20,7 @@ use std::{
         mpsc,
     },
     thread,
-    time::Duration,
+    time::{Duration, Instant},
 };
 use windows_sys::Win32::{
     Foundation::*,
@@ -230,7 +230,7 @@ pub struct QueryResult {
     pub total: u32,
     pub items: Vec<SearchItem>,
 }
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub struct QuerySpec {
     pub search: String,
     pub match_path: bool,
@@ -397,7 +397,39 @@ static REPLY_HWND: OnceLock<usize> = OnceLock::new();
 static PENDING: OnceLock<Mutex<Option<QueryTask>>> = OnceLock::new();
 static IPC_LOCK: OnceLock<Mutex<()>> = OnceLock::new();
 static TARGET: OnceLock<Mutex<Option<TargetInfo>>> = OnceLock::new();
-static QUERY_CACHE: OnceLock<Mutex<VecDeque<(String, QueryResult)>>> = OnceLock::new();
+static QUERY_CACHE: OnceLock<Mutex<ResultCache>> = OnceLock::new();
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CachePolicy {
+    Recent,
+    Refresh,
+}
+
+#[derive(Default)]
+struct ResultCache(VecDeque<(QuerySpec, QueryResult, Instant)>);
+
+impl ResultCache {
+    fn clear(&mut self) {
+        self.0.clear();
+    }
+
+    fn lookup(&mut self, key: &QuerySpec, policy: CachePolicy, now: Instant) -> Option<QueryResult> {
+        // Evict before refreshing, including when the replacement query fails.
+        self.0.retain(|(k, _, expires)| {
+            now < *expires && (policy != CachePolicy::Refresh || k != key)
+        });
+        self.0.iter().find(|(k, _, _)| k == key).map(|(_, v, _)| v.clone())
+    }
+
+    fn insert(&mut self, key: QuerySpec, result: QueryResult, now: Instant) {
+        let age = if result.items.is_empty() { 500 } else { 2_000 };
+        self.0.retain(|(k, _, expires)| now < *expires && *k != key);
+        self.0.push_back((key, result, now + Duration::from_millis(age)));
+        while self.0.len() > QUERY_CACHE_LIMIT {
+            self.0.pop_front();
+        }
+    }
+}
 const REPLY_CLASS: *const u16 = windows_sys::core::w!("Highlighter.Native.LocalSearchReply");
 
 fn pending() -> &'static Mutex<Option<QueryTask>> {
@@ -409,8 +441,8 @@ fn ipc_lock() -> &'static Mutex<()> {
 fn target_cache() -> &'static Mutex<Option<TargetInfo>> {
     TARGET.get_or_init(|| Mutex::new(None))
 }
-fn query_cache() -> &'static Mutex<VecDeque<(String, QueryResult)>> {
-    QUERY_CACHE.get_or_init(|| Mutex::new(VecDeque::new()))
+fn query_cache() -> &'static Mutex<ResultCache> {
+    QUERY_CACHE.get_or_init(|| Mutex::new(ResultCache::default()))
 }
 
 unsafe extern "system" fn reply_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
@@ -794,6 +826,7 @@ fn rank_candidates(candidates: &[CandidateSignals]) -> Option<usize> {
 #[derive(Clone, Debug)]
 struct TargetInfo {
     hwnd: usize,
+    pid: u32,
     class_name: String,
     version: Option<(u32, u32, u32, u32)>,
     ipc_available: bool,
@@ -801,6 +834,19 @@ struct TargetInfo {
     probe_total: u32,
     probe_answered: bool,
 }
+fn window_pid(hwnd: usize) -> u32 {
+    let mut pid = 0;
+    unsafe { GetWindowThreadProcessId(hwnd as HWND, &mut pid) };
+    pid
+}
+
+impl TargetInfo {
+    fn same_instance(&self, other: &Self) -> bool {
+        self.pid != 0 && self.pid == other.pid && self.hwnd == other.hwnd
+            && self.class_name == other.class_name
+    }
+}
+
 fn resolve_target() -> Option<TargetInfo> {
     let candidates = enumerate_ipc_windows();
     let mut signals = Vec::with_capacity(candidates.len());
@@ -827,6 +873,7 @@ fn resolve_target() -> Option<TargetInfo> {
         let (hwnd, class_name) = candidates[index].clone();
         return Some(TargetInfo {
             hwnd,
+            pid: window_pid(hwnd),
             class_name,
             version,
             ipc_available: signals[index].ipc_available,
@@ -837,6 +884,7 @@ fn resolve_target() -> Option<TargetInfo> {
     }
     candidates.first().map(|(hwnd, class_name)| TargetInfo {
         hwnd: *hwnd,
+        pid: window_pid(*hwnd),
         class_name: class_name.clone(),
         version: None,
         ipc_available: false,
@@ -846,7 +894,7 @@ fn resolve_target() -> Option<TargetInfo> {
     })
 }
 fn target_live(target: &TargetInfo) -> bool {
-    if unsafe { IsWindow(target.hwnd as HWND) } == 0 {
+    if target.pid == 0 || window_pid(target.hwnd) != target.pid {
         return false;
     }
     let mut buffer = [0u16; 256];
@@ -880,7 +928,7 @@ pub fn status() -> Status {
     // Only background callers enter this lock.
     let mut cache = target_cache().lock().unwrap_or_else(|e| e.into_inner());
     let resolved = resolve_target();
-    if cache.as_ref().map(|t| t.hwnd) != resolved.as_ref().map(|t| t.hwnd)
+    if !cache.as_ref().zip(resolved.as_ref()).is_some_and(|(a, b)| a.same_instance(b))
         || resolved.as_ref().is_none_or(|t| !t.probe_answered || !t.db_loaded)
     {
         query_cache().lock().unwrap_or_else(|e| e.into_inner()).clear();
@@ -937,7 +985,14 @@ pub fn query(spec: QuerySpec) -> Result<QueryResult, SearchError> {
 
 /// Only a live, parsed reply can update connection state. A cached hit says
 /// nothing about whether Everything is still reachable.
-pub fn query_with_status(mut spec: QuerySpec) -> Result<(QueryResult, Option<Status>), SearchError> {
+pub fn query_with_status(spec: QuerySpec) -> Result<(QueryResult, Option<Status>), SearchError> {
+    query_with_policy(spec, CachePolicy::Recent)
+}
+
+pub fn query_with_policy(
+    mut spec: QuerySpec,
+    policy: CachePolicy,
+) -> Result<(QueryResult, Option<Status>), SearchError> {
     if spec.search.trim().is_empty() {
         return Ok((QueryResult::default(), None));
     }
@@ -946,18 +1001,14 @@ pub fn query_with_status(mut spec: QuerySpec) -> Result<(QueryResult, Option<Sta
     }
     spec.max_results = spec.max_results.clamp(1, 2000);
     spec.sort_mode = normalize_sort(&spec.sort_mode).to_owned();
-    let key = format!(
-        "{}\u{1f}{}\u{1f}{}\u{1f}{}",
-        spec.search, spec.max_results, spec.sort_mode, spec.match_path
-    );
     let mut target = {
         let mut cache = target_cache().lock().unwrap_or_else(|e| e.into_inner());
         match cache.clone().filter(target_live) {
             Some(t) => {
                 if t.probe_answered && t.db_loaded {
-                    let hits = query_cache().lock().unwrap_or_else(|e| e.into_inner());
-                    if let Some((_, result)) = hits.iter().find(|(k, _)| *k == key) {
-                        return Ok((result.clone(), None));
+                    let mut hits = query_cache().lock().unwrap_or_else(|e| e.into_inner());
+                    if let Some(result) = hits.lookup(&spec, policy, Instant::now()) {
+                        return Ok((result, None));
                     }
                 }
                 t
@@ -982,7 +1033,7 @@ pub fn query_with_status(mut spec: QuerySpec) -> Result<(QueryResult, Option<Sta
                 let Some(next) = cache.clone() else {
                     return Err(SearchError::new("not-running", "Everything 已停止运行"));
                 };
-                if next.hwnd == target.hwnd && !next.probe_answered { return Err(error); }
+                if next.same_instance(&target) && !next.probe_answered { return Err(error); }
                 target = next;
             }
             Err(error) => return Err(error),
@@ -992,14 +1043,10 @@ pub fn query_with_status(mut spec: QuerySpec) -> Result<(QueryResult, Option<Sta
     target.db_loaded |= result.total > 0;
     let status = status_from_target(&target, bundled_available());
     let mut current = target_cache().lock().unwrap_or_else(|e| e.into_inner());
-    if current.as_ref().is_some_and(|t| t.hwnd == target.hwnd) && status.ready() {
+    if current.as_ref().is_some_and(|t| t.same_instance(&target)) && status.ready() {
         *current = Some(target);
-        let mut cache = query_cache().lock().unwrap_or_else(|e| e.into_inner());
-        cache.retain(|(k, _)| *k != key);
-        cache.push_back((key, result.clone()));
-        while cache.len() > QUERY_CACHE_LIMIT {
-            cache.pop_front();
-        }
+        query_cache().lock().unwrap_or_else(|e| e.into_inner())
+            .insert(spec, result.clone(), Instant::now());
     }
     Ok((result, Some(status)))
 }
@@ -1539,6 +1586,59 @@ mod tests {
         assert!(parse_reply(&data[..data.len() - 3], QUERY_REQUEST_FLAGS).is_err());
         assert!(parse_reply(&data[..12], QUERY_REQUEST_FLAGS).is_err());
     }
+    #[test]
+    fn same_instance_changes_refresh_both_batches_even_before_expiry() {
+        let mut cache = ResultCache::default();
+        let now = Instant::now();
+        let sample = parse_reply(&sample_reply(), QUERY_REQUEST_FLAGS).unwrap().1.remove(0);
+        let specs = plan_search("demo", "", true, 60, "name-asc");
+        let mut calls = 0;
+        let mut fetch = |policy, at, n: usize, name: &str| {
+            for spec in &specs {
+                if let Some(hit) = cache.lookup(spec, policy, at) {
+                    assert_eq!(hit.items.len(), n);
+                    assert!(hit.items.iter().all(|v| v.name == name));
+                } else {
+                    calls += 1;
+                    let mut item = sample.clone();
+                    item.name = name.to_owned();
+                    cache.insert(spec.clone(), QueryResult { total: n as u32, items: vec![item; n] }, at);
+                }
+            }
+            calls
+        };
+        use CachePolicy::*;
+        assert_eq!(fetch(Recent, now, 1, "demo"), 2);
+        assert_eq!(fetch(Recent, now, 1, "demo"), 2);
+        assert_eq!(fetch(Refresh, now, 2, "demo"), 4);
+        assert_eq!(fetch(Refresh, now, 2, "renamed"), 6);
+        assert_eq!(fetch(Recent, now, 2, "renamed"), 6);
+        assert_eq!(fetch(Refresh, now, 0, ""), 8);
+        assert_eq!(fetch(Recent, now + Duration::from_millis(500), 1, "back"), 10);
+        assert_eq!(fetch(Recent, now + Duration::from_millis(2499), 1, "back"), 10);
+        assert_eq!(fetch(Recent, now + Duration::from_millis(2500), 0, ""), 12);
+    }
+
+    #[test]
+    fn refresh_failure_cannot_reuse_old_hit_or_another_process() {
+        let mut cache = ResultCache::default();
+        let now = Instant::now();
+        for n in 0..32 {
+            let spec = plan_search(&n.to_string(), "", false, 60, "name-asc").remove(0);
+            cache.insert(spec, QueryResult::default(), now);
+        }
+        assert_eq!(cache.0.len(), QUERY_CACHE_LIMIT);
+        let latest = &plan_search("31", "", false, 60, "name-asc")[0];
+        assert!(cache.lookup(latest, CachePolicy::Refresh, now).is_none());
+        assert!(cache.lookup(latest, CachePolicy::Recent, now).is_none());
+        let target = TargetInfo {
+            hwnd: 10, pid: 20, class_name: "example".into(), version: None,
+            ipc_available: true, db_loaded: true, probe_total: 0, probe_answered: true,
+        };
+        assert!(!target.same_instance(&TargetInfo { pid: 21, ..target.clone() }));
+        assert!(target.same_instance(&target));
+    }
+
     #[test]
     fn query_planning_and_merge_follow_original_rules() {
         assert_eq!(normalize_category_rule("xls;xlsx"), "ext:xls;xlsx");
