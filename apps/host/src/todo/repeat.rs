@@ -50,7 +50,7 @@ fn next_due(rule: Repeat, anchor: i64, at: i64, preferred: &mut Option<u8>) -> R
 pub(super) fn anchor(t: &Task) -> Option<i64> {
     t.due
         .or(t.start)
-        .or(t.remind)
+        .or(t.scheduled_reminder())
         .or_else(|| t.plan.map(|p| p * DAY))
 }
 
@@ -77,7 +77,8 @@ fn successor(t: &Task, at: i64, new_id: u64, skip: bool) -> Result<Task, String>
         (None, Some(_)) => day(occurrence) * DAY,
         (None, None) => occurrence,
     });
-    next.remind = t.remind.map(|m| m + delta);
+    next.remind = t.scheduled_reminder().map(|m| m + delta);
+    next.snoozed_from = None;
     for s in &mut next.steps {
         s.done = false;
     }

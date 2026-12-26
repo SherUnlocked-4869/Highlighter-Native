@@ -58,7 +58,12 @@ pub struct Task {
     pub due: Option<i64>,
     pub start: Option<i64>,
     pub plan: Option<i64>,
+    /// Effective reminder for this occurrence, including a user snooze.
     pub remind: Option<i64>,
+    /// Preserve the first scheduled minute across repeated ten-minute snoozes.
+    /// An untouched v1 task has no such field on disk.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub snoozed_from: Option<i64>,
     pub notified: Option<i64>,
     pub done: Option<i64>,
     pub trash: Option<i64>,
@@ -153,6 +158,37 @@ impl Task {
         self.done.is_none() && self.trash.is_none()
     }
 
+    fn scheduled_reminder(&self) -> Option<i64> {
+        self.snoozed_from.or(self.remind)
+    }
+
+    /// A stale alert must not shift a newer reminder or a closed task.
+    pub fn snooze(&mut self, at: i64) {
+        let Some(minute) = self.remind.filter(|&m| m <= at && self.active()) else {
+            return;
+        };
+        self.snoozed_from.get_or_insert(minute);
+        self.remind = Some(at.saturating_add(10));
+        self.notified = None;
+    }
+
+    fn receipt_for(&self, value: Option<i64>) -> Option<i64> {
+        if value == self.remind {
+            self.notified
+        } else {
+            // Returning to the original alert minute does not replay it.
+            value.filter(|&m| self.snoozed_from == Some(m))
+        }
+    }
+
+    /// An explicit reminder edit supersedes the one-off snooze, even if the
+    /// user picked the same minute as the currently postponed reminder.
+    pub fn set_reminder(&mut self, value: Option<i64>) {
+        self.notified = self.receipt_for(value);
+        self.remind = value;
+        self.snoozed_from = None;
+    }
+
     /// The notification scheduler changes only the delivery receipt. Keep
     /// derived equality for every other field, including future additions.
     pub fn same_content(&self, other: &Self) -> bool {
@@ -208,20 +244,23 @@ impl Board {
     fn apply_snapshot(&mut self, snapshot: &Board) {
         let floor = self.high_water.max(snapshot.high_water);
         let revision = self.revision;
-        let claims: std::collections::HashMap<_, _> = self
+        // Snoozing also acknowledges the original alert. Undo may race the
+        // shell receipt transaction, so keep both the old and effective times.
+        let claims: std::collections::HashSet<_> = self
             .tasks
             .iter()
-            .filter_map(|t| {
-                t.notified
-                    .filter(|&m| t.remind == Some(m))
-                    .map(|m| (t.id, m))
+            .flat_map(|t| {
+                [t.notified.filter(|&m| t.remind == Some(m)), t.snoozed_from]
+                    .into_iter()
+                    .flatten()
+                    .map(move |m| (t.id, m))
             })
             .collect();
         self.clone_from(snapshot);
         for task in &mut self.tasks {
             task.notified = task
                 .remind
-                .filter(|&m| task.notified == Some(m) || claims.get(&task.id) == Some(&m));
+                .filter(|&m| task.notified == Some(m) || claims.contains(&(task.id, m)));
         }
         self.high_water = floor;
         self.revision = revision;

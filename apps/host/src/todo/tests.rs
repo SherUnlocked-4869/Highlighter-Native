@@ -336,3 +336,75 @@ fn undo_keeps_claim_of_same_reminder_and_rescheduling_clears_it() {
     b.replace(changed).unwrap();
     assert_eq!(b.due_reminders(60), vec![id]);
 }
+
+#[test]
+fn snoozing_once_or_twice_does_not_move_the_next_calendar_reminder() {
+    let at = minute("2028-01-31 09:00");
+    for due in [None, Some(at + 60)] {
+        let mut b = Board::default();
+        let id = b
+            .add(Task {
+                repeat: Some(Repeat::Monthly),
+                remind: Some(at),
+                due,
+                ..task("月末核对")
+            })
+            .unwrap();
+        for current in [at, at + 10] {
+            b.get_mut(id).unwrap().notified = Some(current);
+            let mut edit = b.get(id).unwrap().clone();
+            edit.snooze(current);
+            b.replace(edit).unwrap();
+            let t = b.get(id).unwrap();
+            assert_eq!(t.remind, Some(current + 10));
+            assert_eq!(t.notified, None);
+            assert_eq!(t.snoozed_from, Some(at));
+            assert!(b.due_reminders(current + 9).is_empty());
+            assert_eq!(b.due_reminders(current + 10), [id]);
+        }
+        b.complete(id, at + 21).unwrap();
+        let next = &b.tasks[0];
+        assert_eq!(next.remind, Some(minute("2028-02-29 09:00")));
+        assert_eq!(next.snoozed_from, None);
+        assert_eq!(next.due, due.map(|_| minute("2028-02-29 10:00")));
+        b.reopen(id).unwrap();
+        assert_eq!(b.tasks.len(), 1);
+        b.skip(id, at + 21).unwrap();
+        assert_eq!(b.tasks[0].remind, Some(minute("2028-02-29 09:00")));
+    }
+}
+
+#[test]
+fn stale_alerts_and_manual_edits_preserve_only_the_matching_receipt() {
+    let mut b = Board::default();
+    let id = b
+        .add(Task {
+            remind: Some(100),
+            ..task("普通任务")
+        })
+        .unwrap();
+    let before = b.clone();
+    b.get_mut(id).unwrap().snooze(99);
+    assert_eq!(b, before);
+    b.get_mut(id).unwrap().snooze(100);
+    let postponed = b.clone();
+    b.get_mut(id).unwrap().snooze(101);
+    assert_eq!(b, postponed);
+    b.undo_from(&before);
+    assert!(b.due_reminders(100).is_empty());
+    for value in [None, Some(100), Some(110), Some(125)] {
+        let mut b = postponed.clone();
+        b.get_mut(id).unwrap().notified = Some(110);
+        let mut t = b.get(id).unwrap().clone();
+        t.set_reminder(value);
+        b.replace(t).unwrap();
+        let t = b.get(id).unwrap();
+        assert_eq!(t.snoozed_from, None);
+        assert_eq!(t.remind, value);
+        assert_eq!(t.notified, value.filter(|&m| m <= 110));
+        b.complete(id, 130).unwrap();
+        let done = b.clone();
+        b.get_mut(id).unwrap().snooze(135);
+        assert_eq!(b, done);
+    }
+}

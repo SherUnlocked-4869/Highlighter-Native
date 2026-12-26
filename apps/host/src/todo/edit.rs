@@ -73,11 +73,7 @@ impl Board {
         }
         task.previous = current.previous;
         task.skipped = current.skipped;
-        task.notified = if task.remind == current.remind {
-            current.notified
-        } else {
-            None
-        };
+        task.notified = current.receipt_for(task.remind);
         task.month_day = if task.repeat == current.repeat
             && super::repeat::anchor(&task) == super::repeat::anchor(current)
         {

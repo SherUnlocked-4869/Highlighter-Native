@@ -43,6 +43,7 @@ impl Task {
                 self.done,
                 self.trash,
                 self.remind,
+                self.snoozed_from,
                 self.notified,
             ]
             .into_iter()
@@ -53,6 +54,15 @@ impl Task {
         }
         if self.start.zip(self.due).is_some_and(|(s, d)| s > d) {
             return Err("可做时间不能晚于截止时间。".into());
+        }
+        if self.snoozed_from.is_some_and(|initial| {
+            self.remind
+                .is_none_or(|effective| effective < initial.saturating_add(10))
+                || self
+                    .notified
+                    .is_some_and(|delivered| self.remind != Some(delivered))
+        }) {
+            return Err("稍后提醒时间无效，请重新设置提醒。".into());
         }
         if matches!(self.repeat, Some(Repeat::After(0)))
             || self.skipped && self.done.is_none()

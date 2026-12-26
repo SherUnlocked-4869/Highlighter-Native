@@ -38,6 +38,7 @@ pub(super) fn lookup(key: &str) -> Option<(&'static str, &'static str)> {
         "继续编辑" => ("Keep editing", "繼續編輯"),
         "保存并继续" => ("Save and add another", "儲存並繼續"),
         "继续快记" => ("Quick add another", "繼續快記"),
+        "稍后提醒时间无效，请重新设置提醒。" => ("Invalid snooze time. Set the reminder again.", "稍後提醒時間無效，請重新設定提醒。"),
         "整理" => ("Organize", "整理"),
         "整理后创建" => ("Organize and create", "整理後建立"),
         "整理并继续" => ("Organize and continue", "整理並繼續"),
