@@ -298,13 +298,13 @@ fn inherited() -> io::Result<(File, File, u32)> {
 
 // An owned editor cannot outlive the host job. Remember the authenticated
 // owner, since the one-shot launch pipes disconnect after acknowledgement.
-static TODO_OWNER: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
+static HOST_OWNER: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
 
-/// An import contains private user text. Accept both handles only from the
-/// verified sibling host, never from a shell redirection or mixed pair.
-pub fn todo_channel() -> io::Result<(File, File)> {
+/// Imports and maintenance requests contain private text or paths. Accept
+/// both handles only from the sibling host, never a redirection or mixed pair.
+pub fn host_channel() -> io::Result<(File, File)> {
     let (input, output, pid) = inherited()?;
-    if pipe_creator(&input)? != pid || *TODO_OWNER.get_or_init(|| pid) != pid {
+    if pipe_creator(&input)? != pid || *HOST_OWNER.get_or_init(|| pid) != pid {
         return Err(io::ErrorKind::PermissionDenied.into());
     }
     Ok((input, output))
@@ -312,11 +312,11 @@ pub fn todo_channel() -> io::Result<(File, File)> {
 
 /// Calling from a home or clipboard panel duplicates the pipe handles but
 /// consumes no bytes. A matching window class alone never establishes trust.
-pub fn todo_owner() -> Option<u32> {
-    if TODO_OWNER.get().is_none() {
-        drop(todo_channel().ok()?);
+pub fn host_owner() -> Option<u32> {
+    if HOST_OWNER.get().is_none() {
+        drop(host_channel().ok()?);
     }
-    TODO_OWNER.get().copied()
+    HOST_OWNER.get().copied()
 }
 
 pub struct SelectionAnswer {

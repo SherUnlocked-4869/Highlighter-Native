@@ -122,7 +122,7 @@ fn prepare<W>(
 
 /// A command-line flag alone cannot launch an editor with arbitrary stdin.
 pub fn read_launch() -> Result<Launch, &'static str> {
-    let (input, output) = session::todo_channel().map_err(|_| UNAVAILABLE)?;
+    let (input, output) = session::host_channel().map_err(|_| UNAVAILABLE)?;
     prepare(input, output, &RECEIPT)
 }
 

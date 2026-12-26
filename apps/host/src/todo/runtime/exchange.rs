@@ -158,7 +158,7 @@ fn send(panel: HWND, msg: u32, bytes: &[u8], timeout_ms: u32) -> Option<(View, u
         if host.is_null()
             || panel.is_null()
             || GetWindowThreadProcessId(host, &mut host_id) == 0
-            || session::todo_owner() != Some(host_id)
+            || session::host_owner() != Some(host_id)
             || GetWindowThreadProcessId(panel, &mut owner) == 0
             || owner != std::process::id()
             || (msg == REQUEST && GetForegroundWindow() != panel)
