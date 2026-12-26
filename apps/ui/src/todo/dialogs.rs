@@ -107,6 +107,12 @@ impl Page {
         let mut body = column()
             .gap(px(10.))
             .child(tag("任务标题", &f.title))
+            .when(
+                !editing
+                    && editor::needs_review(f.title.read(cx).query())
+                    && !f.notes.read(cx).query().trim().is_empty(),
+                |d| d.child(muted(tr("已填写的备注会附在每一项后。"))),
+            )
             .when_some(preview, |d, p| {
                 let mut label = editor::suggestion_label(&p, self.at);
                 if !f.date.read(cx).query().trim().is_empty() && p.due.is_some() {
@@ -578,6 +584,9 @@ impl Page {
     pub(super) fn dialog_view(&self, dialog: Dialog, w: &Window, cx: &Context<Self>) -> Div {
         let c = colors();
         let (label, submit) = caption(dialog);
+        let review =
+            dialog == Dialog::Compose && editor::needs_review(self.form.title.read(cx).query());
+        let submit = if review { "整理后创建" } else { submit };
         let quick = matches!(self.surface, Surface::Quick(_));
         let destructive = matches!(
             dialog,
@@ -620,9 +629,17 @@ impl Page {
         }
         if dialog == Dialog::Compose {
             buttons = buttons.child(
-                button("todo-continuous", "保存并继续", "")
-                    .text_color(rgb(c.link))
-                    .on_click(cx.listener(|this, _, w, cx| this.submit(true, w, cx))),
+                button(
+                    "todo-continuous",
+                    if review {
+                        "整理并继续"
+                    } else {
+                        "保存并继续"
+                    },
+                    "",
+                )
+                .text_color(rgb(c.link))
+                .on_click(cx.listener(|this, _, w, cx| this.submit(true, w, cx))),
             );
         }
         buttons = buttons.child(fill()).child(

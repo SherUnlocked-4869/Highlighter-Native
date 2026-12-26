@@ -300,9 +300,17 @@ impl Page {
                     .child(glyph("\u{e710}", 13., rgb(c.link)))
                     .child(div().flex_1().min_w_0().child(self.inline.clone()))
                     .child(
-                        primary("todo-add-inline", "添加", "\u{e751}")
-                            .px(px(7.))
-                            .on_click(cx.listener(|this, _, w, cx| this.submit_inline(w, cx))),
+                        primary(
+                            "todo-add-inline",
+                            if editor::needs_review(raw) {
+                                "整理"
+                            } else {
+                                "添加"
+                            },
+                            "\u{e751}",
+                        )
+                        .px(px(7.))
+                        .on_click(cx.listener(|this, _, w, cx| this.submit_inline(w, cx))),
                     ),
             )
     }
@@ -549,12 +557,18 @@ impl Render for Page {
         }
         root = match self.surface {
             Surface::Main => root.child(self.main_page(w, cx)),
+            Surface::Widget if self.editor.is_some() => root,
             Surface::Widget => root.child(self.widget(cx)),
+            Surface::Quick(_) if self.standalone_success => root.child(self.import_status(cx)),
             Surface::Quick(_) => root,
             Surface::Import if self.editor.is_some() => root,
             Surface::Import => root.child(self.import_status(cx)),
         };
-        if !self.modal() && self.message.is_some() && self.surface != Surface::Import {
+        if !self.modal()
+            && self.message.is_some()
+            && !self.standalone_success
+            && self.surface != Surface::Import
+        {
             let y = if self.surface == Surface::Widget {
                 55.
             } else {
@@ -590,7 +604,9 @@ impl Render for Page {
                     }),
             );
         }
-        if let Some(dialog) = self.dialog {
+        if let Some(dialog) = self.dialog
+            && self.editor.is_none()
+        {
             root = root.child(self.dialog_view(dialog, w, cx));
         }
         if let Some(menu) = self.menu {

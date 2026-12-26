@@ -211,47 +211,99 @@ impl Page {
         w: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.open_import(transfer, Then::Imported, w, cx);
+    }
+
+    pub(super) fn review_input(
+        &mut self,
+        text: String,
+        then: Then,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.open_import(
+            runtime::Transfer {
+                text,
+                ..Default::default()
+            },
+            then,
+            w,
+            cx,
+        );
+    }
+
+    fn open_import(
+        &mut self,
+        transfer: runtime::Transfer,
+        then: Then,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.editor.is_some() || self.saving {
+            return;
+        }
         self.menu = None;
+        self.error = None;
+        let compose = matches!(then, Then::Compose(_));
+        let list = if compose {
+            self.form.list
+        } else {
+            self.filter.list.unwrap_or_default()
+        };
+        let plan = if compose {
+            self.form.plan
+        } else {
+            self.view == View::Today
+        };
+        let star = compose && self.form.star;
+        let due = if compose {
+            self.form.date.read(cx).query().to_owned()
+        } else {
+            String::new()
+        };
         let editor = cx.new(|cx| {
-            let editor = Import::new(
-                transfer,
-                self.board.lists.clone(),
-                self.filter.list.unwrap_or_default(),
-                w,
-                cx,
-            );
-            if self.surface == Surface::Import {
+            let editor = Import::new(transfer, self.board.lists.clone(), list, w, cx)
+                .with_defaults(plan, star, &due, w, cx);
+            if self.surface != Surface::Main {
                 editor.standalone()
             } else {
                 editor
             }
         });
-        cx.subscribe_in(&editor, w, |this, _, event: &ImportEvent, w, cx| {
-            if this.saving {
-                return;
-            }
-            match event {
-                ImportEvent::Cancel => {
-                    this.editor = None;
-                    this.mark(cx);
-                    if this.surface == Surface::Import {
-                        this.close_tool(w);
-                    } else {
-                        w.focus(&this.focus, cx);
-                        this.show_request(w, cx);
-                        cx.notify();
+        cx.subscribe_in(
+            &editor,
+            w,
+            move |this, source, event: &ImportEvent, w, cx| {
+                if this.saving || this.discard.is_some() || this.editor.as_ref() != Some(source) {
+                    return;
+                }
+                match event {
+                    ImportEvent::Cancel => {
+                        this.editor = None;
+                        this.mark(cx);
+                        if this.surface == Surface::Import {
+                            this.close_tool(w);
+                        } else {
+                            let focus = match then {
+                                Then::Compose(_) => this.form.title.focus_handle(cx),
+                                Then::Inline => this.inline.focus_handle(cx),
+                                _ => this.focus.clone(),
+                            };
+                            w.focus(&focus, cx);
+                            this.show_request(w, cx);
+                            cx.notify();
+                        }
+                    }
+                    ImportEvent::Submit { text, mode, base } => {
+                        let mut draft = base.as_ref().clone();
+                        if compose {
+                            draft.notes = this.form.notes.read(cx).query().trim().to_owned();
+                        }
+                        this.save(Change::Import(text.clone(), *mode, draft), then, w, cx);
                     }
                 }
-                ImportEvent::Submit { text, mode, base } => {
-                    this.save(
-                        Change::Import(text.clone(), *mode, base.as_ref().clone()),
-                        Then::Imported,
-                        w,
-                        cx,
-                    );
-                }
-            }
-        })
+            },
+        )
         .detach();
         editor.update(cx, |editor, cx| editor.focus(w, cx));
         self.editor = Some(editor);
@@ -319,6 +371,7 @@ impl Page {
                         this.reload_pending = true;
                     }
                     Ok((board, r, previous)) => {
+                        let from_review = this.editor.is_some();
                         this.undo = undoable.then_some(previous);
                         this.board = board;
                         this.dialog = None;
@@ -367,9 +420,14 @@ impl Page {
                                 this.form.restore_capture(draft, w, cx);
                             }
                             Then::Compose(false) if matches!(this.surface, Surface::Quick(_)) => {
-                                this.mark(cx);
-                                this.close_tool(w);
-                                return;
+                                if from_review {
+                                    this.standalone_success = true;
+                                    w.focus(&this.focus, cx);
+                                } else {
+                                    this.mark(cx);
+                                    this.close_tool(w);
+                                    return;
+                                }
                             }
                             Then::Alert(id) => {
                                 this.alert_ids.retain(|&other| other != id);

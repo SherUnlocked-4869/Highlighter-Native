@@ -159,6 +159,7 @@ impl Page {
         let hwnd = home::handle(w).map_or(0, |h| h as usize);
         let focus = cx.focus_handle();
         let inline = field("快速添加任务", "快速添加任务", 1, w, cx);
+        inline.update(cx, |f, _| f.preserve_pasted_lines(true));
         let form = Form::new(w, cx);
         for input in form.inputs().into_iter().chain([&inline]) {
             cx.observe(input, |this, _, cx| {

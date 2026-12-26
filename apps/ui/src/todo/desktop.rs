@@ -255,41 +255,54 @@ impl Page {
     pub(super) fn import_status(&self, cx: &Context<Self>) -> Div {
         let c = colors();
         let saved = self.standalone_success;
-        column().size_full().child(self.bar(IMPORT, cx)).child(
-            column()
-                .flex_1()
-                .items_center()
-                .justify_center()
-                .gap(px(12.))
-                .child(glyph(
-                    if saved { "\u{e930}" } else { "\u{e823}" },
-                    28.,
-                    rgb(c.success),
-                ))
-                .child(bold(tr(if !saved {
-                    "正在读取待办…"
-                } else if self.undo.is_some() {
-                    "待办已保存"
-                } else {
-                    "操作已完成"
-                })))
-                .when(saved, |d| {
-                    d.child(
-                        row()
-                            .gap(px(8.))
-                            .when(self.undo.is_some(), |d| {
-                                d.child(
-                                    button("undo-import", "撤销本次转入", "\u{e7a7}")
-                                        .on_click(cx.listener(|this, _, w, cx| this.undo(w, cx))),
-                                )
-                            })
-                            .child(
-                                primary("done-import", "完成", "")
-                                    .on_click(cx.listener(|this, _, w, _| this.close_tool(w))),
-                            ),
-                    )
-                }),
-        )
+        let quick = matches!(self.surface, Surface::Quick(_));
+        column()
+            .size_full()
+            .child(self.bar(if quick { QUICK } else { IMPORT }, cx))
+            .child(
+                column()
+                    .flex_1()
+                    .items_center()
+                    .justify_center()
+                    .gap(px(12.))
+                    .child(glyph(
+                        if saved { "\u{e930}" } else { "\u{e823}" },
+                        28.,
+                        rgb(c.success),
+                    ))
+                    .child(bold(tr(if !saved {
+                        "正在读取待办…"
+                    } else if self.undo.is_some() {
+                        "待办已保存"
+                    } else {
+                        "操作已完成"
+                    })))
+                    .when(saved, |d| {
+                        d.child(
+                            row()
+                                .gap(px(8.))
+                                .when(self.undo.is_some(), |d| {
+                                    d.child(
+                                        button("undo-import", "撤销本次转入", "\u{e7a7}").on_click(
+                                            cx.listener(|this, _, w, cx| this.undo(w, cx)),
+                                        ),
+                                    )
+                                })
+                                .when(quick, |d| {
+                                    d.child(button("next-quick", "继续快记", "").on_click(
+                                        cx.listener(|this, _, w, cx| {
+                                            this.standalone_success = false;
+                                            this.open_dialog(Dialog::Compose, w, cx)
+                                        }),
+                                    ))
+                                })
+                                .child(
+                                    primary("done-import", "完成", "")
+                                        .on_click(cx.listener(|this, _, w, _| this.close_tool(w))),
+                                ),
+                        )
+                    }),
+            )
     }
 }
 

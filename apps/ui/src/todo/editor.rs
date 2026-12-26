@@ -152,8 +152,13 @@ fn short_due(t: i64) -> String {
     }
 }
 
+pub(super) fn needs_review(raw: &str) -> bool {
+    let text = raw.trim();
+    text.contains(['\n', '\r']) || text.chars().nth(model::TITLE_LIMIT).is_some()
+}
+
 pub(super) fn suggestion(raw: &str, ignored: &Option<String>, at: i64) -> Option<Task> {
-    if ignored.as_deref() == Some(raw) {
+    if ignored.as_deref() == Some(raw) || needs_review(raw) {
         return None;
     }
     model::recognize(raw, at)
@@ -264,6 +269,9 @@ impl Page {
             }
             _ => focus = None,
         }
+        f.title.update(cx, |field, _| {
+            field.preserve_pasted_lines(dialog == Dialog::Compose)
+        });
         for (field, value) in f.inputs().into_iter().zip(values) {
             input::sync_text(field, &value, w, cx);
         }
@@ -316,6 +324,10 @@ impl Page {
     pub(super) fn submit_inline(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         let field = self.inline.read(cx);
         if field.composing() {
+            return;
+        }
+        if needs_review(field.query()) {
+            self.review_input(field.query().to_owned(), Then::Inline, w, cx);
             return;
         }
         let task = self.parse_title(field.query(), &self.inline_ignore);
@@ -476,6 +488,15 @@ impl Page {
         if self.form.inputs().iter().any(|f| f.read(cx).composing()) {
             return;
         }
+        if dialog == Dialog::Compose && needs_review(self.form.title.read(cx).query()) {
+            self.review_input(
+                self.form.title.read(cx).query().to_owned(),
+                Then::Compose(more),
+                w,
+                cx,
+            );
+            return;
+        }
         if dialog == Dialog::When(DateSlot::Batch) {
             let date = self.form.date.read(cx).query().trim();
             let time = self.form.time.read(cx).query().trim();
@@ -505,6 +526,14 @@ impl Page {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn review_multiline_or_overlong_input_without_parsing_it_as_a_title() {
+        assert!(!needs_review("单行文字\r\n"));
+        assert!(!needs_review(&"字".repeat(model::TITLE_LIMIT)));
+        assert!(needs_review(&"字".repeat(model::TITLE_LIMIT + 1)));
+        assert!(needs_review("第一条\r\n第二条"));
+        assert!(suggestion("明天下午三点交稿\n第二条", &None, 0).is_none());
+    }
     #[test]
     fn plain_title_opt_out_is_local_to_the_exact_text() {
         let title = "明天下午三点交稿 #工作";

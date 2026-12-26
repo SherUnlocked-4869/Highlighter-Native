@@ -125,6 +125,17 @@ impl TextInput {
         });
         self.value.selected_range = 0..0;
     }
+
+    /// A one-row capture field keeps line breaks from a paste for review.
+    /// Reusing that field for an ordinary name restores single-line paste.
+    pub(crate) fn preserve_pasted_lines(&mut self, preserve: bool) {
+        if preserve {
+            self.multiline(1);
+        } else {
+            self.lines = None;
+        }
+        self.frame = None;
+    }
     pub(super) fn line_key(
         &mut self,
         event: &gpui::KeyDownEvent,
@@ -395,7 +406,7 @@ pub(super) fn paint(
             scroll,
         });
     }
-    let placeholder = (text.is_empty() && flow.is_some())
+    let placeholder = (text.is_empty() && (flow.is_some() || rows == 1) && !editor.placeholder.is_empty())
         .then(|| SharedString::from(tr(editor.placeholder)));
     let lines = Lines {
         rows,
