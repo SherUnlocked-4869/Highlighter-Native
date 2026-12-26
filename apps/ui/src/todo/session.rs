@@ -1,0 +1,410 @@
+//! Window lifetime, file change notifications, and acknowledged writes.
+use super::*;
+
+/// A delayed click must not present a task that was already completed,
+/// rescheduled or snoozed in another window.
+pub(super) fn relevant_alert(t: &Task, at: i64) -> bool {
+    t.active() && t.remind.is_some_and(|minute| minute <= at)
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Then {
+    Stay,
+    Inline,
+    Compose(bool),
+    Imported,
+    Alert(u64),
+    Reopen(Dialog),
+}
+
+fn next_change(board: &Board, at: i64) -> i64 {
+    let mut next = (day(at) + 1) * 1440;
+    for t in board.tasks.iter().filter(|t| t.active()) {
+        for time in [t.start, t.due.and_then(|d| d.checked_add(1))]
+            .into_iter()
+            .flatten()
+        {
+            if time > at {
+                next = next.min(time);
+            }
+        }
+    }
+    next
+}
+
+impl Page {
+    pub(super) fn watch(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        self.watcher = Some(cx.spawn_in(w, async move |owner, cx| {
+            let Ok(watch) = cx.background_spawn(async { runtime::watch() }).await else {
+                let _ = owner.update_in(cx, |this, _, cx| {
+                    this.watcher = None;
+                    this.toast("暂时无法监听待办变化，切回窗口时会刷新", cx);
+                });
+                return;
+            };
+            // Close the race between initial load and attaching the watcher.
+            if owner.update_in(cx, |this, w, cx| this.load(w, cx)).is_err() {
+                return;
+            }
+            while watch.events.recv().await.is_ok() {
+                if owner.update_in(cx, |this, w, cx| this.load(w, cx)).is_err() {
+                    return;
+                }
+            }
+            let _ = owner.update_in(cx, |this, _, _| this.watcher = None);
+        }));
+    }
+
+    pub(super) fn schedule(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        let at = now();
+        let wait = next_change(&self.board, at) - at;
+        let sec = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_secs()
+            % 60;
+        let timer = cx.background_executor().timer(Duration::from_secs(
+            (wait as u64 * 60).saturating_sub(sec).max(1),
+        ));
+        self.clock = Some(cx.spawn_in(w, async move |owner, cx| {
+            timer.await;
+            let _ = owner.update_in(cx, |this, w, cx| this.tick(w, cx));
+        }));
+    }
+
+    pub(super) fn tick(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        if self.at != now() {
+            self.refresh(true, cx);
+        }
+        self.schedule(w, cx);
+    }
+
+    pub(super) fn load(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        if self.loading || self.saving {
+            self.reload_pending = true;
+            return;
+        }
+        self.loading = true;
+        self.reload_pending = false;
+        cx.spawn_in(w, async move |owner, cx| {
+            let result = cx.background_spawn(async { model::load() }).await;
+            let _ = owner.update_in(cx, |this, w, cx| {
+                this.loading = false;
+                if this.saving {
+                    this.reload_pending = true;
+                    return;
+                }
+                match result {
+                    Err(e) => this.fail(e, cx),
+                    Ok(board) => {
+                        if !this.loaded || *this.board != board {
+                            if this.loaded {
+                                this.undo = None;
+                                if this.dialog.is_some() && this.form.changed(this.dialog, cx) {
+                                    this.error = Some(
+                                        "其他窗口已更新清单，当前输入已保留，请核对后再保存".into(),
+                                    );
+                                }
+                            } else {
+                                this.error = None;
+                            }
+                            this.loaded = true;
+                            this.board = Arc::new(board);
+                            this.refresh(true, cx);
+                            this.schedule(w, cx);
+                        }
+                        if let Some(transfer) = this.form.incoming.take() {
+                            this.begin_import(transfer, w, cx);
+                        }
+                        this.show_request(w, cx);
+                    }
+                }
+                if this.reload_pending && !this.saving {
+                    this.load(w, cx);
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    pub(crate) fn open_request(
+        &mut self,
+        ids: Vec<u64>,
+        alerts: bool,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if ids.is_empty() {
+            return;
+        }
+        self.opening = Some((ids, alerts));
+        if self.modal() {
+            self.toast("处理完当前草稿后会打开提醒或指定的任务", cx);
+        }
+        self.load(w, cx);
+    }
+
+    pub(super) fn show_request(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        if self.modal() || !self.loaded {
+            return;
+        }
+        let Some((mut ids, alerts)) = self.opening.take() else {
+            return;
+        };
+        let at = now();
+        ids.retain(|&id| {
+            self.rows
+                .task(&self.board, id)
+                .is_some_and(|t| !alerts || relevant_alert(t, at))
+        });
+        if let Some(&first) = ids.first() {
+            self.multi = false;
+            self.checked.clear();
+            self.open_task(first, w, cx);
+            if alerts {
+                self.alert_ids = ids;
+                self.alert_offset = 0;
+                self.open_dialog(Dialog::Alerts, w, cx);
+            }
+        } else {
+            self.toast("此任务已处理或已被移除", cx);
+        }
+    }
+
+    pub(super) fn begin_import(
+        &mut self,
+        transfer: runtime::Transfer,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.menu = None;
+        let editor = cx.new(|cx| {
+            let editor = Import::new(
+                transfer,
+                self.board.lists.clone(),
+                self.filter.list.unwrap_or_default(),
+                w,
+                cx,
+            );
+            if self.surface == Surface::Import {
+                editor.standalone()
+            } else {
+                editor
+            }
+        });
+        cx.subscribe_in(&editor, w, |this, _, event: &ImportEvent, w, cx| {
+            if this.saving {
+                return;
+            }
+            match event {
+                ImportEvent::Cancel => {
+                    this.editor = None;
+                    this.mark(cx);
+                    if this.surface == Surface::Import {
+                        this.close_tool(w);
+                    } else {
+                        w.focus(&this.focus, cx);
+                        this.show_request(w, cx);
+                        cx.notify();
+                    }
+                }
+                ImportEvent::Submit { text, mode, base } => {
+                    this.save(
+                        Change::Import(text.clone(), *mode, base.clone()),
+                        Then::Imported,
+                        w,
+                        cx,
+                    );
+                }
+            }
+        })
+        .detach();
+        editor.update(cx, |editor, cx| editor.focus(w, cx));
+        self.editor = Some(editor);
+        self.mark(cx);
+        cx.notify();
+    }
+
+    pub(super) fn undo(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        if let Some(before) = &self.undo {
+            self.save(Change::Undo(before.clone()), Then::Stay, w, cx);
+        }
+    }
+
+    pub(super) fn save(
+        &mut self,
+        change: Change,
+        then: Then,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.saving {
+            return;
+        }
+        if !self.loaded {
+            self.fail("待办尚未读取完成，请稍后重试", cx);
+            self.load(w, cx);
+            return;
+        }
+        self.saving = true;
+        self.error = None;
+        self.menu = None;
+        self.mark(cx);
+        let base = self.board.clone();
+        let undoable = !matches!(change, Change::Undo(_) | Change::Erase(_));
+        let reordering = matches!(change, Change::Reorder(..));
+        let removing = matches!(
+            change,
+            Change::Trash(..)
+                | Change::Erase(_)
+                | Change::Restore(_)
+                | Change::Reopen(_)
+                | Change::Complete(_)
+                | Change::Skip(..)
+        );
+        let strip_selected = self
+            .rows
+            .ids
+            .iter()
+            .position(|id| Some(*id) == self.selected);
+        let before = self.selected;
+        cx.spawn_in(w, async move |owner, cx| {
+            let result = cx
+                .background_spawn(async move {
+                    let (mut changed, receipt) = change.apply(&base, now())?;
+                    model::save(&mut changed)?;
+                    Ok::<_, String>((Arc::new(changed), receipt))
+                })
+                .await;
+            let _ = owner.update_in(cx, |this, w, cx| {
+                this.saving = false;
+                match result {
+                    Err(e) => {
+                        this.fail(e, cx);
+                        // A conflicting revision cannot be blindly replayed over a newer task.
+                        this.reload_pending = true;
+                    }
+                    Ok((board, r)) => {
+                        this.undo = undoable.then(|| this.board.clone());
+                        this.board = board;
+                        this.dialog = None;
+                        this.editor = None;
+                        this.discard = None;
+                        this.multi = false;
+                        this.checked.clear();
+                        if reordering {
+                            this.sort = Sort::Manual;
+                        }
+                        if this.filter.list.is_some_and(|id| {
+                            id != 0 && !this.board.lists.iter().any(|l| l.id == id)
+                        }) {
+                            this.filter.list = None;
+                        }
+                        if let Some(list) = r.list {
+                            this.view = View::All;
+                            this.reset_filters(cx);
+                            this.filter.list = Some(list);
+                        }
+                        this.refresh(true, cx);
+                        this.schedule(w, cx);
+                        if removing
+                            && before.is_some()
+                            && this.selected.is_none()
+                            && !this.rows.ids.is_empty()
+                            && layout(w).split
+                            && this.surface == Surface::Main
+                        {
+                            this.selected = strip_selected
+                                .map(|i| this.rows.ids[i.min(this.rows.ids.len() - 1)]);
+                        }
+                        this.toast(r.message, cx);
+                        if this.surface == Surface::Import {
+                            this.standalone_success = true;
+                        }
+                        match then {
+                            Then::Inline => {
+                                input::sync_text(&this.inline, "", w, cx);
+                                this.inline_ignore = None;
+                                w.focus(&this.inline.focus_handle(cx), cx);
+                            }
+                            Then::Compose(true) => {
+                                let draft = this.form.next_capture(cx);
+                                this.open_dialog(Dialog::Compose, w, cx);
+                                this.form.restore_capture(draft, w, cx);
+                            }
+                            Then::Compose(false) if matches!(this.surface, Surface::Quick(_)) => {
+                                this.mark(cx);
+                                this.close_tool(w);
+                                return;
+                            }
+                            Then::Alert(id) => {
+                                this.alert_ids.retain(|&other| other != id);
+                                if !this.alert_ids.is_empty() {
+                                    this.open_dialog(Dialog::Alerts, w, cx);
+                                }
+                            }
+                            Then::Reopen(dialog) => this.open_dialog(dialog, w, cx),
+                            _ => {
+                                w.focus(&this.focus, cx);
+                            }
+                        }
+                        if !this.modal()
+                            && this.surface == Surface::Main
+                            && then != Then::Inline
+                            && let Some(&first) = r.created.first()
+                        {
+                            this.open_task(first, w, cx);
+                        }
+                        this.show_request(w, cx);
+                    }
+                }
+                this.mark(cx);
+                if this.reload_pending {
+                    this.load(w, cx);
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn stale_notice_drops_snoozed_completed_and_cancelled_tasks() {
+        let mut t = Task {
+            remind: Some(106),
+            ..Task::default()
+        };
+        assert!(!relevant_alert(&t, 96));
+        assert!(relevant_alert(&t, 106));
+        t.done = Some(105);
+        assert!(!relevant_alert(&t, 107));
+        t.done = None;
+        t.remind = None;
+        assert!(!relevant_alert(&t, 107));
+    }
+
+    #[test]
+    fn wake_only_for_eligibility_overdue_or_midnight() {
+        let mut board = Board::default();
+        board.tasks.push(Task {
+            start: Some(60),
+            due: Some(95),
+            remind: Some(58),
+            ..Task::default()
+        });
+        assert_eq!(next_change(&board, 57), 60);
+        assert_eq!(next_change(&board, 60), 96);
+        assert_eq!(next_change(&board, 96), 1440);
+        board.tasks[0].done = Some(1);
+        assert_eq!(next_change(&board, 57), 1440);
+        assert_eq!(next_change(&board, -5), 0);
+    }
+}
