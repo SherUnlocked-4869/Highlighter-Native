@@ -101,6 +101,47 @@ fn deletion_protects_children_and_restoring_never_drops_unrelated_predecessors()
 }
 
 #[test]
+fn deleting_a_prerequisite_also_protects_dependents_in_the_recycle_bin() {
+    let mut b = Board::default();
+    let [a, other, child] = chain(&mut b);
+    b.unlink(other, a).unwrap();
+    b.link(child, a).unwrap();
+    b.trash(child, 10, false).unwrap();
+    assert!(b.after(a).is_empty());
+    assert_eq!(b.deletion_dependents(a), vec![child]);
+    let before = b.clone();
+    assert!(b.trash(a, 11, false).is_err());
+    assert_eq!(b, before);
+    b.trash(a, 11, true).unwrap();
+    b.validate().unwrap();
+    b.restore(child).unwrap();
+    assert_eq!(b.before(child), vec![other]);
+    b.undo_from(&before);
+    b.restore(child).unwrap();
+    assert_eq!(b.before(child), vec![other, a]);
+    b.validate().unwrap();
+}
+
+#[test]
+fn deletion_counts_completed_active_and_trashed_tasks_in_board_order() {
+    let mut b = Board::default();
+    let ids = b
+        .import("A\nB\nC\nD", ImportMode::Split, Task::default())
+        .unwrap();
+    for &id in &ids[1..] {
+        b.link(id, ids[0]).unwrap();
+    }
+    b.complete(ids[0], 10).unwrap();
+    b.complete(ids[1], 11).unwrap();
+    b.trash(ids[2], 12, false).unwrap();
+    assert_eq!(b.after(ids[0]), vec![ids[1], ids[3]]);
+    assert_eq!(b.deletion_dependents(ids[0]), ids[1..]);
+    b.trash(ids[0], 13, true).unwrap();
+    assert!(b.deletion_dependents(ids[0]).is_empty());
+    b.validate().unwrap();
+}
+
+#[test]
 fn list_edits_order_saved_filters_and_search_survive_move_to_inbox() {
     let mut b = Board::default();
     let l = b.add_list("产品", 2).unwrap();

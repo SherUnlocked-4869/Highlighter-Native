@@ -101,12 +101,21 @@ impl Board {
             .collect()
     }
 
+    fn dependents(&self, id: u64) -> impl Iterator<Item = &Task> {
+        self.tasks.iter().filter(move |t| t.deps.contains(&id))
+    }
+
     pub fn after(&self, id: u64) -> Vec<u64> {
-        self.tasks
-            .iter()
-            .filter(|t| t.trash.is_none() && t.deps.contains(&id))
+        self.dependents(id)
+            .filter(|t| t.trash.is_none())
             .map(|t| t.id)
             .collect()
+    }
+
+    /// Include tasks in the recycle bin: restoring them would otherwise
+    /// silently lose their prerequisite when it too is moved to the bin.
+    pub fn deletion_dependents(&self, id: u64) -> Vec<u64> {
+        self.dependents(id).map(|t| t.id).collect()
     }
 
     pub fn blocked_by(&self, id: u64) -> Vec<u64> {

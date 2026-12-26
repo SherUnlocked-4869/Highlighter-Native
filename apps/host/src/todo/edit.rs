@@ -173,7 +173,7 @@ impl Board {
 
     pub fn trash(&mut self, id: u64, at: i64, confirmed: bool) -> Result<(), String> {
         self.live(id)?;
-        if !confirmed && !self.after(id).is_empty() {
+        if !confirmed && !self.deletion_dependents(id).is_empty() {
             return Err("此项仍有后续任务，请确认是否解除关系。".into());
         }
         for t in &mut self.tasks {
