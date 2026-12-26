@@ -623,6 +623,9 @@ impl Render for Page {
         {
             root = root.child(self.dialog_view(dialog, w, cx));
         }
+        if self.menu != Some(Menu::Filter) {
+            self.menu_tags = None;
+        }
         if let Some(menu) = self.menu {
             root = root.child(self.menu_view(menu, w, cx));
         }

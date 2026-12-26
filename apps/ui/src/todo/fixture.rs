@@ -320,6 +320,50 @@ fn paste(cx: &mut VisualTestContext, text: &str) {
     cx.run_until_parked();
 }
 #[test]
+fn compact_filter_reaches_the_last_tag_and_drops_the_index_when_closed() {
+    fixture();
+    {
+        let mut disk = LOCAL.lock().unwrap();
+        for i in 0..50 {
+            disk.add(Task {
+                title: format!("标签记录 {i}"),
+                tags: (0..20).map(|j| format!("分类{:03}", i * 20 + j)).collect(),
+                ..Task::default()
+            })
+            .unwrap();
+        }
+        disk.get_mut(2).unwrap().tags = vec!["分类000".into()];
+    }
+    let mut app = TestAppContext::single();
+    let (page, cx) = panel(&mut app, Surface::Main);
+    cx.simulate_resize(size(px(680.), px(450.)));
+    cx.run_until_parked();
+    click(cx, "筛选");
+    assert!(cx.debug_bounds("只看星标").is_some());
+    assert!(cx.debug_bounds("#分类999").is_none());
+    cx.update(|_, cx| {
+        page.update(cx, |p, cx| {
+            p.menu_tags.as_ref().unwrap().scroll.scroll_to_bottom();
+            cx.notify();
+        });
+    });
+    cx.run_until_parked();
+    let last = cx.debug_bounds("#分类999").unwrap();
+    assert!(f32::from(last.bottom()) < 450.);
+    click(cx, "#分类999");
+    cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
+    cx.update(|_, cx| {
+        let p = page.read(cx);
+        assert!(p.menu_tags.is_none());
+        assert_eq!(p.filter.tag, "分类999");
+        assert_eq!(p.rows.ids.len(), 1);
+        assert_eq!(p.board.get(p.rows.ids[0]).unwrap().title, "标签记录 49");
+    });
+    click(cx, "清除筛选");
+    cx.update(|_, cx| assert_eq!(page.read(cx).rows.ids.len(), 52));
+}
+#[test]
 fn review_scrolls_through_every_exported_task_and_resets_for_a_new_range() {
     fixture();
     let at = now();
