@@ -420,6 +420,51 @@ mod tests {
     }
 
     #[test]
+    fn permanently_erasing_an_occurrence_keeps_one_reloadable_series() {
+        use crate::todo::Repeat;
+        let sample = Sample::new();
+        let (first, middle, last) = write_at(&sample.0, |b| {
+            let first = b.add(Task {
+                title: "Synthetic series".into(),
+                due: Some(10),
+                repeat: Some(Repeat::Daily),
+                ..Task::default()
+            })?;
+            b.complete(first, 10)?;
+            let middle = b.tasks[0].id;
+            b.complete(middle, 1450)?;
+            let last = b.tasks[0].id;
+            b.trash(middle, 1451, false)?;
+            Ok((first, middle, last))
+        })
+        .unwrap()
+        .value;
+        write_at(&sample.0, |b| b.erase(middle)).unwrap();
+        let reloaded = load_at(&sample.0).unwrap();
+        assert!(reloaded.get(middle).is_none());
+        let active = reloaded.get(last).unwrap();
+        assert!(active.active());
+        assert_eq!(active.due, Some(2890));
+        assert_eq!(active.previous, Some(first));
+        write_at(&sample.0, |b| {
+            b.reopen(first)?;
+            b.complete(first, 1500)?;
+            assert_eq!(b.tasks.len(), 2);
+            b.trash(first, 1510, false)?;
+            b.erase(first)?;
+            assert_eq!(b.get(last).unwrap().previous, None);
+            b.complete(last, 2890)?;
+            Ok(())
+        })
+        .unwrap();
+        let continued = load_at(&sample.0).unwrap();
+        assert_eq!(continued.tasks.len(), 2);
+        assert_eq!(continued.tasks[0].previous, Some(last));
+        assert_eq!(continued.tasks[0].due, Some(4330));
+        assert!(continued.tasks[0].active());
+    }
+
+    #[test]
     fn invalid_or_future_file_is_never_treated_as_empty() {
         let sample = Sample::new();
         let board = sample.seed();

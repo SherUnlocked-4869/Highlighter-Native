@@ -196,10 +196,12 @@ impl Board {
             .iter()
             .position(|t| t.id == id && t.trash.is_some())
             .ok_or("只能彻底删除回收站中的任务。")?;
-        self.tasks.remove(pos);
+        // Keep surviving occurrences in one series. Otherwise reopening an
+        // earlier occurrence could generate a second copy of the series.
+        let previous = self.tasks.remove(pos).previous;
         for t in &mut self.tasks {
             if t.previous == Some(id) {
-                t.previous = None;
+                t.previous = previous;
             }
             t.deps.retain(|p| *p != id);
         }
