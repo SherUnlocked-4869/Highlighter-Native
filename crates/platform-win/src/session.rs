@@ -300,23 +300,48 @@ fn inherited() -> io::Result<(File, File, u32)> {
 // owner, since the one-shot launch pipes disconnect after acknowledgement.
 static HOST_OWNER: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
 
+fn remember_owner(
+    owner: &std::sync::OnceLock<u32>,
+    input: &impl std::os::windows::io::AsRawHandle,
+    pid: u32,
+) -> io::Result<()> {
+    if pipe_creator(input)? != pid || *owner.get_or_init(|| pid) != pid {
+        return Err(io::ErrorKind::PermissionDenied.into());
+    }
+    Ok(())
+}
+
 /// Imports and maintenance requests contain private text or paths. Accept
 /// both handles only from the sibling host, never a redirection or mixed pair.
 pub fn host_channel() -> io::Result<(File, File)> {
     let (input, output, pid) = inherited()?;
-    if pipe_creator(&input)? != pid || *HOST_OWNER.get_or_init(|| pid) != pid {
-        return Err(io::ErrorKind::PermissionDenied.into());
-    }
+    remember_owner(&HOST_OWNER, &input, pid)?;
     Ok((input, output))
 }
 
-/// Calling from a home or clipboard panel duplicates the pipe handles but
-/// consumes no bytes. A matching window class alone never establishes trust.
+/// Cache-only. Querying the server PID on a duplicate of stdin waits for
+/// any synchronous read on the same pipe, potentially until the next wake.
+/// A panel must authenticate both pipes before starting its reader.
 pub fn host_owner() -> Option<u32> {
-    if HOST_OWNER.get().is_none() {
-        drop(host_channel().ok()?);
-    }
     HOST_OWNER.get().copied()
+}
+
+#[test]
+fn owner_is_authenticated_before_the_first_wake_without_consuming_it() {
+    let (mut input, mut writer) = io::pipe().unwrap();
+    let owner = std::sync::OnceLock::new();
+    let pid = std::process::id();
+    assert!(remember_owner(&owner, &input, pid + 1).is_err());
+    assert!(owner.get().is_none());
+    remember_owner(&owner, &input, pid).unwrap();
+    let reader = std::thread::spawn(move || {
+        let mut wake = [0; 2];
+        input.read_exact(&mut wake).unwrap();
+        wake
+    });
+    assert_eq!(owner.get(), Some(&pid));
+    writer.write_all(b"A1").unwrap();
+    assert_eq!(reader.join().unwrap(), *b"A1");
 }
 
 pub struct SelectionAnswer {
@@ -466,7 +491,7 @@ impl Pipe {
     // Let the panel start an opted-in listener after validating its parent,
     // without waiting for the first screenshot or selection transfer.
     pub fn panel(ready: impl FnOnce()) -> io::Result<Self> {
-        let (input, output, _) = inherited()?;
+        let (input, output) = host_channel()?;
         ready();
         Self::open(input, output, Kind::Panel, false)
     }

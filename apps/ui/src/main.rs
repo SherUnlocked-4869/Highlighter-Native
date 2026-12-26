@@ -781,6 +781,11 @@ fn main() {
         Some(rx)
     } else if warm {
         let (tx, rx) = async_channel::bounded(1);
+        if home {
+            // Authenticate before the wake thread starts its blocking read.
+            // A failed check leaves privileged requests disabled.
+            drop(platform_win::session::host_channel());
+        }
         std::thread::spawn(move || {
             use std::io::Read;
             let mut pipe = std::io::stdin().lock();

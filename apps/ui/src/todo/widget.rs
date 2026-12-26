@@ -10,6 +10,7 @@ mod events;
 pub(super) struct Widget {
     pub options: WidgetOptions,
     pub settings: bool,
+    pub opening: bool,
     folded: Option<Edge>,
     composite: bool,
     listening: bool,
@@ -69,6 +70,41 @@ impl Widget {
 }
 
 impl Page {
+    pub(super) fn open_widget(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        let panel = self.hwnd;
+        if panel == 0 {
+            return;
+        }
+        self.request_widget(async move { runtime::widget(panel as HWND) }, w, cx);
+    }
+
+    // The tray may be starting an owned GPUI child. Keep that bounded
+    // cross-process wait off the window thread and coalesce repeated clicks.
+    pub(super) fn request_widget(
+        &mut self,
+        request: impl Future<Output = Result<(), &'static str>> + Send + 'static,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.widget.opening {
+            return;
+        }
+        self.widget.opening = true;
+        cx.notify();
+        cx.spawn_in(w, async move |page, cx| {
+            let result = cx.background_spawn(request).await;
+            let _ = page.update_in(cx, |this, _, cx| {
+                this.widget.opening = false;
+                if let Err(reason) = result {
+                    this.fail(reason, cx);
+                } else {
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
     pub(super) fn install_widget(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         let Some(hwnd) = self.handle() else {
             return;

@@ -125,13 +125,8 @@ impl Page {
                     button("todo-widget", "桌面小窗", "\u{e8a7}")
                 })
                 .text_color(rgb(c.secondary))
-                .on_click(cx.listener(|this, _, _, cx| {
-                    if let Some(hwnd) = this.handle()
-                        && let Err(e) = runtime::widget(hwnd)
-                    {
-                        this.fail(e, cx);
-                    }
-                })),
+                .when(self.widget.opening, |d| d.opacity(0.55))
+                .on_click(cx.listener(|this, _, w, cx| this.open_widget(w, cx))),
             )
             .child(
                 button("todo-convert", "转为待办", "\u{e8d2}")

@@ -15,6 +15,13 @@ use windows_sys::{
 pub(crate) const REQUEST: u32 = WM_APP + 157;
 pub(crate) const TAKE: u32 = WM_APP + 158;
 const PROPERTY: *const u16 = w!("Highlighter.Native.Todo.Section.v1");
+const ROUTE_PROPERTY: *const u16 = w!("Highlighter.Native.Todo.Route.v1");
+
+// A reminder can arrive on the home window while a widget request is
+// awaiting the tray on a worker. Keep the two anonymous sections independent.
+fn property(reply: bool) -> *const u16 {
+    if reply { ROUTE_PROPERTY } else { PROPERTY }
+}
 const COMMAND: [u8; 8] = *b"HLTASK01";
 const EMPTY: [u8; 8] = *b"HLTASK02";
 const ANSWER: [u8; 8] = *b"HLTASK03";
@@ -145,6 +152,13 @@ fn mapping(len: usize) -> Option<OwnedHandle> {
 }
 
 fn send(panel: HWND, msg: u32, bytes: &[u8], timeout_ms: u32) -> Option<(View, usize)> {
+    static REQUESTING: Mutex<()> = Mutex::new(());
+    let _request = if msg == REQUEST {
+        Some(REQUESTING.try_lock().ok()?)
+    } else {
+        None
+    };
+    let key = property(msg == TAKE);
     let len = if msg == TAKE { REPLY_LEN } else { bytes.len() };
     let mapping = mapping(len)?;
     let view = View::new(&mapping, len, FILE_MAP_WRITE)?;
@@ -162,8 +176,8 @@ fn send(panel: HWND, msg: u32, bytes: &[u8], timeout_ms: u32) -> Option<(View, u
             || GetWindowThreadProcessId(panel, &mut owner) == 0
             || owner != std::process::id()
             || (msg == REQUEST && GetForegroundWindow() != panel)
-            || !GetPropW(panel, PROPERTY).is_null()
-            || SetPropW(panel, PROPERTY, mapping.as_raw_handle()) == 0
+            || !GetPropW(panel, key).is_null()
+            || SetPropW(panel, key, mapping.as_raw_handle()) == 0
         {
             return None;
         }
@@ -180,7 +194,7 @@ fn send(panel: HWND, msg: u32, bytes: &[u8], timeout_ms: u32) -> Option<(View, u
             timeout_ms,
             &mut reply,
         );
-        RemovePropW(panel, PROPERTY);
+        RemovePropW(panel, key);
         (sent != 0 && reply != 0).then_some((view, reply))
     }
 }
@@ -316,7 +330,7 @@ pub(crate) fn claim(command: usize) {
 
 fn copy_section(panel: HWND, pid: u32, len: usize, writing: bool) -> Option<View> {
     unsafe {
-        let handle = RemovePropW(panel, PROPERTY);
+        let handle = RemovePropW(panel, property(writing));
         if handle.is_null() {
             return None;
         }
@@ -496,7 +510,10 @@ mod tests {
         for writing in [false, true] {
             let bytes = packet(if writing { EMPTY } else { COMMAND }, &[]);
             assert!(sender.write(&bytes));
-            assert_ne!(unsafe { SetPropW(panel, PROPERTY, map.as_raw_handle()) }, 0);
+            assert_ne!(
+                unsafe { SetPropW(panel, property(writing), map.as_raw_handle()) },
+                0
+            );
             let peer = copy_section(panel, pid, REPLY_LEN, writing).unwrap();
             assert!(copy_section(panel, pid, REPLY_LEN, writing).is_none());
             assert_eq!(peer.read(HEADER).unwrap(), bytes);
@@ -506,6 +523,29 @@ mod tests {
                 assert_eq!(ids(&sender.read(answer.len()).unwrap()), Some(vec![17]));
             }
         }
+        unsafe { DestroyWindow(panel) };
+    }
+
+    #[test]
+    fn a_widget_request_and_reminder_route_can_share_the_same_window() {
+        let panel = hidden_panel();
+        let request = mapping(32).unwrap();
+        let reply = mapping(REPLY_LEN).unwrap();
+        let pid = std::process::id();
+        assert_ne!(
+            unsafe { SetPropW(panel, PROPERTY, request.as_raw_handle()) },
+            0
+        );
+        assert_ne!(
+            unsafe { SetPropW(panel, ROUTE_PROPERTY, reply.as_raw_handle()) },
+            0
+        );
+        let route = copy_section(panel, pid, REPLY_LEN, true).unwrap();
+        assert!(route.write(b"route"));
+        assert!(copy_section(panel, pid, REPLY_LEN, true).is_none());
+        let command = copy_section(panel, pid, 32, false).unwrap();
+        assert!(!command.write(b"abc"));
+        assert_eq!(&command.read(5).unwrap()[..], &[0; 5]);
         unsafe { DestroyWindow(panel) };
     }
 

@@ -1,6 +1,35 @@
 use super::*;
 
 #[test]
+fn widget_handoff_does_not_block_drafting_or_submit_a_duplicate() {
+    fixture();
+    let mut app = TestAppContext::single();
+    let (page, cx) = panel(&mut app, Surface::Main);
+    let (release, gate) = async_channel::bounded(1);
+    cx.update(|w, cx| {
+        page.update(cx, |p, cx| {
+            p.request_widget(async move { gate.recv().await.unwrap() }, w, cx);
+            p.request_widget(async { panic!("duplicate widget request") }, w, cx);
+        })
+    });
+    click(cx, "新建待办");
+    cx.simulate_input("保持响应");
+    cx.update(|_, cx| assert!(page.read(cx).widget.opening));
+    release.try_send(Err("托盘暂时无响应，请稍后重试")).unwrap();
+    cx.run_until_parked();
+    cx.update(|w, cx| {
+        page.update(cx, |p, cx| {
+            assert!(!p.widget.opening);
+            assert!(p.error.is_some());
+            assert_eq!(p.form.title.read(cx).query(), "保持响应");
+            p.request_widget(async { Ok(()) }, w, cx);
+        })
+    });
+    cx.run_until_parked();
+    cx.update(|_, cx| assert!(!page.read(cx).widget.opening));
+}
+
+#[test]
 fn desktop_settings_are_independent_of_tasks_and_guard_unsaved_text() {
     fixture();
     let mut app = TestAppContext::single();
