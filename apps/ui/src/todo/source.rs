@@ -100,6 +100,8 @@ pub(crate) fn locate(reference: &Reference, w: &mut Window, _: &mut App) -> Resu
 struct Closed;
 pub(super) struct Preview {
     focus: FocusHandle,
+    zoom_focus: FocusHandle,
+    close_focus: FocusHandle,
     title: String,
     caption: String,
     pixels: Option<Arc<gpui::RenderImage>>,
@@ -236,6 +238,8 @@ impl Preview {
         .detach();
         Self {
             focus,
+            zoom_focus: cx.focus_handle().tab_index(0).tab_stop(true),
+            close_focus: cx.focus_handle().tab_index(0).tab_stop(true),
             title,
             caption: tr("正在定位来源…").into(),
             pixels: None,
@@ -262,6 +266,7 @@ impl Render for Preview {
                         if self.zoom { "适应窗口" } else { "放大" },
                         "\u{e71e}",
                     )
+                    .track_focus(&self.zoom_focus)
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.zoom ^= true;
                         cx.notify();
@@ -270,6 +275,7 @@ impl Render for Preview {
             })
             .child(
                 small("source-close", "关闭", "\u{e711}")
+                    .track_focus(&self.close_focus)
                     .on_click(cx.listener(|_, _, _, cx| cx.emit(Closed))),
             );
         let body = div()
@@ -305,10 +311,30 @@ impl Render for Preview {
             .items_center()
             .justify_center()
             .p(px(10.))
-            .on_key_down(cx.listener(|_, event: &KeyDownEvent, _, cx| {
+            .on_key_down(cx.listener(|this, event: &KeyDownEvent, w, cx| {
                 cx.stop_propagation();
-                if event.keystroke.key == "escape" && !event.is_held {
-                    cx.emit(Closed);
+                if event.is_held {
+                    return;
+                }
+                let mods = event.keystroke.modifiers;
+                match event.keystroke.key.as_str() {
+                    "escape" => cx.emit(Closed),
+                    "tab" if !mods.control && !mods.alt && !mods.platform => {
+                        // Only Close is available while loading or after failure.
+                        // Once loaded, Tab in either direction cycles the two buttons.
+                        let zoom = this.pixels.is_some()
+                            && (this.close_focus.is_focused(w)
+                                || (this.focus.is_focused(w) && !mods.shift));
+                        w.focus(
+                            if zoom {
+                                &this.zoom_focus
+                            } else {
+                                &this.close_focus
+                            },
+                            cx,
+                        );
+                    }
+                    _ => (),
                 }
             }))
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
