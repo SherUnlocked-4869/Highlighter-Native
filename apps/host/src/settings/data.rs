@@ -4,6 +4,9 @@ use super::*;
 pub mod backup;
 pub mod clipboard_index;
 mod profile;
+mod restart;
+pub use restart::Restart;
+pub(crate) use restart::{EDITING, abandon, pending, receive, take};
 use std::{
     ffi::OsString,
     io::Read,
@@ -11,8 +14,6 @@ use std::{
         ffi::OsStringExt,
         io::{FromRawHandle, OwnedHandle},
     },
-    sync::Mutex,
-    time::{Duration, Instant},
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{MB_ICONERROR, MB_OK, MessageBoxW};
 const KEY: &str = "DataRoot";
@@ -28,7 +29,6 @@ pub(crate) enum Change {
     Restore(backup::Restore),
     Reset,
 }
-static REQUEST: Mutex<Option<(u32, Instant, Change)>> = Mutex::new(None);
 
 // The home child owns backup I/O. A host-only busy flag would miss it and
 // would also leave a gap between accepting Setup and closing the child.
@@ -71,13 +71,11 @@ fn backup_and_setup_cannot_both_begin() {
 }
 
 fn decode(bytes: &[u8]) -> io::Result<PathBuf> {
-    if bytes.is_empty() || bytes.len() % 2 != 0 || bytes.len() > LIMIT {
+    let (pairs, tail) = bytes.as_chunks::<2>();
+    if pairs.is_empty() || !tail.is_empty() || bytes.len() > LIMIT {
         return Err(io::ErrorKind::InvalidData.into());
     }
-    let units: Vec<u16> = bytes
-        .chunks_exact(2)
-        .map(|b| u16::from_le_bytes([b[0], b[1]]))
-        .collect();
+    let units: Vec<u16> = pairs.iter().copied().map(u16::from_le_bytes).collect();
     let path = PathBuf::from(OsString::from_wide(&units));
     if units.contains(&0) || !path.is_absolute() {
         return Err(io::ErrorKind::InvalidData.into());
@@ -133,24 +131,16 @@ pub fn destination(path: &Path) -> Result<(), &'static str> {
 
 /// Only called by the main window after a confirmation. No registry flag can
 /// trigger a reset on a later launch, and no path is accepted over WM_APP.
-pub fn request_restart(folder: Option<&Path>) -> Result<(), &'static str> {
+pub fn request_restart(folder: Option<&Path>) -> Result<Restart, &'static str> {
     let bytes = if let Some(path) = folder {
         destination(path)?;
         encode(path)
     } else {
         Vec::new()
     };
-    send(&bytes, 0)
+    restart::send(bytes, 0)
 }
-fn send(bytes: &[u8], tag: usize) -> Result<(), &'static str> {
-    let mut out = io::stdout().lock();
-    let signal = SIGNAL | (tag | bytes.len()) as u64;
-    out.write_all(&signal.to_le_bytes())
-        .and_then(|_| out.write_all(bytes))
-        .and_then(|_| out.flush())
-        .map_err(|_| "无法通知主进程，请稍后重试")
-}
-pub(crate) fn receive(pid: u32, size: usize, reader: &mut impl Read) -> io::Result<()> {
+fn read_change(size: usize, reader: &mut impl Read) -> io::Result<Change> {
     let change = if size & RESTORE != 0 {
         let len = size & !RESTORE;
         if len == 0 || len > RESTORE_LIMIT {
@@ -168,25 +158,7 @@ pub(crate) fn receive(pid: u32, size: usize, reader: &mut impl Read) -> io::Resu
         reader.read_exact(&mut bytes)?;
         Change::Move(decode(&bytes)?)
     };
-    if let Ok(mut request) = REQUEST.lock() {
-        *request = Some((pid, Instant::now(), change));
-    }
-    Ok(())
-}
-pub(crate) fn pending() -> bool {
-    REQUEST
-        .lock()
-        .ok()
-        .is_some_and(|request| {
-            request
-                .as_ref()
-                .is_some_and(|(_, time, _)| time.elapsed() < Duration::from_secs(15))
-        })
-}
-
-pub(crate) fn take() -> Option<Change> {
-    let (pid, time, change) = REQUEST.lock().ok()?.take()?;
-    (time.elapsed() < Duration::from_secs(15) && crate::home::owns(pid)).then_some(change)
+    Ok(change)
 }
 fn keep(folder: &str, name: &str) -> bool {
     let Some((stem, ext)) = name.rsplit_once('.') else {

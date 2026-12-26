@@ -4,6 +4,7 @@ use super::*;
 use highlighter_host::settings::data::backup::legacy::{self, LegacyPreview, SourceKind};
 use highlighter_host::settings::data::backup::{self, Inspection, Interrupted, Module, Preview};
 use highlighter_host::todo::BackupScope;
+use std::os::windows::io::OwnedHandle;
 use std::sync::{
     Arc,
     atomic::{AtomicBool, Ordering},
@@ -371,7 +372,7 @@ impl Home {
                             state.external = Some(path);
                             state.modules[0] = true;
                         }
-                        Location::Restore => this.submit_restore(Some(path)),
+                        Location::Restore => this.submit_restore(Some(path), cx),
                     }
                 }
                 cx.notify();
@@ -810,7 +811,7 @@ impl Home {
                     if select {
                         this.backup_picker(Location::Restore, w, cx);
                     } else {
-                        this.submit_restore(None);
+                        this.submit_restore(None, cx);
                     }
                 }
                 cx.notify();
@@ -820,18 +821,12 @@ impl Home {
         cx.notify();
     }
 
-    fn submit_restore(&mut self, dest: Option<PathBuf>) {
+    fn submit_restore(&mut self, dest: Option<PathBuf>, cx: &mut Context<Self>) {
         let Some(info) = &self.system.backups.preview else {
             return;
         };
-        self.message = Some(match submit_restart(|| backup::request_restore(info, dest)) {
-            Ok(guard) => {
-                self.system.restart_guard = Some(guard);
-                self.system.pending = true;
-                "正在恢复备份，请等待应用重启。"
-            }
-            Err(e) => e,
-        });
+        let request = backup::request_restore(info, dest);
+        self.track_restart(request, "正在恢复备份，请等待应用重启。", cx);
     }
 
     pub(super) fn backup_card(&self, cx: &Context<Self>) -> Div {

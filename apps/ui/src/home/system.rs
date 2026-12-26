@@ -4,7 +4,7 @@ use platform_win::locale::tr;
 use super::*;
 use general::label;
 use highlighter_host::settings::{self, data, diagnostics};
-use std::{os::windows::io::OwnedHandle, path::PathBuf};
+use std::path::PathBuf;
 mod backups;
 mod bridge;
 
@@ -14,19 +14,9 @@ pub(super) struct System {
     root: Option<gpui::SharedString>,
     preview: Option<gpui::SharedString>,
     pending: bool,
-    restart_guard: Option<OwnedHandle>,
+    restart: Option<data::Restart>,
     backups: backups::Backups,
     bridge: Option<bridge::Form>,
-}
-
-// Block Setup before writing to the pipe. The window holds the guard until
-// the host closes it for migration, restore or reset.
-fn submit_restart(
-    request: impl FnOnce() -> Result<(), &'static str>,
-) -> Result<OwnedHandle, &'static str> {
-    let guard = data::try_operation()?;
-    request()?;
-    Ok(guard)
 }
 
 impl System {
@@ -38,6 +28,20 @@ impl System {
         self.pending || self.backups.busy()
     }
 
+    // Keep the guard for a successful restart until the tray closes Home.
+    // On refusal, release it before asking the user to save in another UI.
+    fn settle_restart(&mut self, result: Option<Result<(), &'static str>>) -> Result<bool, &'static str> {
+        match result {
+            None => Ok(true),
+            Some(Ok(())) => Ok(false),
+            Some(Err(message)) => {
+                self.restart = None;
+                self.pending = false;
+                Err(message)
+            }
+        }
+    }
+
     pub(super) fn show(&mut self) {
         self.root = settings::data_root()
             .ok()
@@ -45,6 +49,49 @@ impl System {
     }
 }
 impl Home {
+    fn track_restart(
+        &mut self,
+        result: Result<data::Restart, &'static str>,
+        progress: &'static str,
+        cx: &mut Context<Self>,
+    ) {
+        let ticket = match result {
+            Ok(ticket) => ticket,
+            Err(e) => {
+                self.message = Some(e);
+                return;
+            }
+        };
+        let id = ticket.id();
+        self.system.restart = Some(ticket);
+        self.system.pending = true;
+        self.message = Some(progress);
+        // Only watch this submission until a decision or the bounded deadline.
+        // Dropping Home cancels it even if a late host wake is still queued.
+        cx.spawn(async move |home, cx| {
+            loop {
+                cx.background_executor().timer(std::time::Duration::from_millis(50)).await;
+                let waiting = home.update(cx, |this, cx| {
+                    let Some(request) = this.system.restart.as_ref().filter(|r| r.id() == id) else {
+                        return false;
+                    };
+                    match this.system.settle_restart(request.result()) {
+                        Ok(wait) => wait,
+                        Err(message) => {
+                            this.message = Some(message);
+                            cx.notify();
+                            false
+                        }
+                    }
+                });
+                if !matches!(waiting, Ok(true)) {
+                    break;
+                }
+            }
+        })
+        .detach();
+    }
+
     fn choose_root(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         if self.system.pending {
             return;
@@ -109,14 +156,11 @@ impl Home {
             let _ = home.update_in(cx, |this, _, cx| {
                 this.system.pending = false;
                 if yes {
-                    match submit_restart(|| data::request_restart(path.as_deref())) {
-                        Ok(guard) => {
-                            this.system.restart_guard = Some(guard);
-                            this.system.pending = true;
-                            this.message = Some("正在处理，请等待应用重启。");
-                        }
-                        Err(e) => this.message = Some(e),
-                    }
+                    this.track_restart(
+                        data::request_restart(path.as_deref()),
+                        "正在处理，请等待应用重启。",
+                        cx,
+                    );
                 }
                 cx.notify();
             });
@@ -271,5 +315,19 @@ impl Home {
                             this.open_hit(6, 0, "空间管理", w, cx)
                         })))),
             )
+    }
+}
+
+#[test]
+fn only_rejected_or_timed_out_maintenance_reenables_controls_before_restart() {
+    let mut system = System { pending: true, ..System::default() };
+    assert_eq!(system.settle_restart(None), Ok(true));
+    assert!(system.busy());
+    assert_eq!(system.settle_restart(Some(Ok(()))), Ok(false));
+    assert!(system.busy());
+    for failure in ["edit in progress", "request expired"] {
+        system.pending = true;
+        assert_eq!(system.settle_restart(Some(Err(failure))), Err(failure));
+        assert!(!system.busy());
     }
 }

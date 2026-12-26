@@ -111,12 +111,21 @@ impl Warm {
                     }
                     continue;
                 }
-                let message = if event & home::EXPLAIN_SIGNAL == settings::data::SIGNAL {
-                    if settings::data::receive(pid, event as u32 as usize, &mut events).is_err() {
+                if event & home::EXPLAIN_SIGNAL == settings::data::SIGNAL {
+                    if !home_ui {
                         break;
                     }
-                    UI_MAINTENANCE
-                } else if event & home::EXPLAIN_SIGNAL == crate::update::SIGNAL {
+                    let ticket = match settings::data::receive(pid, event as u32 as usize, &mut events) {
+                        Ok(Some(ticket)) => ticket,
+                        Ok(None) => continue,
+                        Err(_) => break,
+                    };
+                    if unsafe { PostMessageW(target as HWND, UI_MAINTENANCE, ticket, 0) } == 0 {
+                        settings::data::abandon(ticket);
+                    }
+                    continue;
+                }
+                let message = if event & home::EXPLAIN_SIGNAL == crate::update::SIGNAL {
                     if crate::update::receive(pid, event as u32 as usize, &mut events).is_err() {
                         break;
                     }
@@ -549,13 +558,17 @@ unsafe extern "system" fn callback(hwnd: HWND, msg: u32, wp: usize, lp: isize) -
             SHOW_TOOLS | REOPEN => open_ui(hwnd),
             setup_exit::REQUEST => return setup_exit::request(wp, lp),
             UI_MAINTENANCE => {
-                if let Some(change) = settings::data::take() {
-                    if setup_exit::check_edits().is_ok() {
-                        STATE.with_borrow_mut(|s| s.change = Some(change));
-                        PostQuitMessage(0);
-                    } else {
-                        tools::surface_notice("请先完成编辑或等待保存，再重试数据操作");
+                if STATE.with(|s| s.try_borrow_mut().is_err()) {
+                    settings::data::abandon(wp);
+                } else if let Some(change) = settings::data::take(wp, || {
+                    if setup_exit::check_edits().is_err() {
+                        tools::surface_notice(settings::data::EDITING);
+                        return false;
                     }
+                    STATE.with_borrow(|s| s.change.is_none() && s.setup_guard.is_none() && s.installer.is_none())
+                }) {
+                    STATE.with_borrow_mut(|s| s.change = Some(change));
+                    PostQuitMessage(0);
                 }
             }
             UI_UPDATE => {

@@ -481,7 +481,7 @@ fn check_destination(source: &Path, path: &Path) -> Result<(), &'static str> {
     Ok(())
 }
 
-pub fn request_restore(preview: &Preview, dest: Option<PathBuf>) -> Result<(), &'static str> {
+pub fn request_restore(preview: &Preview, dest: Option<PathBuf>) -> Result<Restart, &'static str> {
     if preview.needs_folder() != dest.is_some() {
         return Err(ACCESS);
     }
@@ -506,7 +506,7 @@ pub fn request_restore(preview: &Preview, dest: Option<PathBuf>) -> Result<(), &
     if bytes.len() > RESTORE_LIMIT {
         return Err("文件夹路径过长。");
     }
-    send(&bytes, RESTORE)
+    restart::send(bytes, RESTORE)
 }
 
 // Unselected modules stay local. Preserve them byte-for-byte, even if an
