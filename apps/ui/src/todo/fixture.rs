@@ -320,6 +320,54 @@ fn paste(cx: &mut VisualTestContext, text: &str) {
     cx.run_until_parked();
 }
 #[test]
+fn review_scrolls_through_every_exported_task_and_resets_for_a_new_range() {
+    fixture();
+    let at = now();
+    {
+        let mut disk = LOCAL.lock().unwrap();
+        for i in 0..120 {
+            let id = disk
+                .add(Task {
+                    title: format!("归档记录 {i}"),
+                    ..Task::default()
+                })
+                .unwrap();
+            disk.get_mut(id).unwrap().done = Some(at - 1440);
+        }
+    }
+    let mut app = TestAppContext::single();
+    let (page, cx) = panel(&mut app, Surface::Main);
+    cx.simulate_resize(size(px(1280.), px(860.)));
+    cx.run_until_parked();
+    click(cx, "更多操作");
+    click(cx, "回顾与导出");
+    assert!(cx.debug_bounds("review-row-0").is_some());
+    assert!(cx.debug_bounds("review-row-120").is_none());
+    cx.update(|_, cx| {
+        page.update(cx, |p, cx| {
+            let today = day(p.at);
+            let ids = p.board.review_ids(today - 6, today, p.at, None);
+            let rows = p.board.review_rows(today - 6, today, p.at, None);
+            assert!(rows.iter().any(|&row| row == (3, "已逾期，仍在等待")));
+            assert_eq!(ids, rows.iter().map(|r| r.0).collect::<Vec<_>>());
+            assert!(ids.len() > 120);
+            let preview = p.form.review.as_ref().unwrap();
+            preview
+                .scroll
+                .scroll_to_item(120, gpui::ScrollStrategy::Nearest);
+            cx.notify();
+        });
+    });
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("review-row-120").is_some());
+    click(cx, "今天");
+    assert!(cx.debug_bounds("review-row-0").is_some());
+    assert!(cx.debug_bounds("review-row-120").is_none());
+    cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
+    cx.update(|_, cx| assert!(page.read(cx).form.review.is_none()));
+}
+#[test]
 fn review_keyboard_and_continuation() {
     fixture();
     let mut app = TestAppContext::single();

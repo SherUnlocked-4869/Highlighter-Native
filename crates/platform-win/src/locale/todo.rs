@@ -243,7 +243,6 @@ pub(super) fn lookup(key: &str) -> Option<(&'static str, &'static str)> {
         "近 30 天" => ("Last 30 days", "近 30 天"),
         "逾期完成" => ("Completed late", "逾期完成"),
         "已逾期，仍在等待" => ("Overdue and waiting", "已逾期，仍在等待"),
-        "预览前 60 项，导出包含全部结果。" => ("Previewing the first 60 tasks. Export includes all results.", "預覽前 60 項，匯出包含所有結果。"),
         "当前范围暂无任务" => ("No tasks in this range", "目前範圍暫無任務"),
         "不导出备注、关联文件和来源信息。" => ("Exports exclude notes, linked files and source details.", "不匯出備註、關聯檔案和來源資訊。"),
 

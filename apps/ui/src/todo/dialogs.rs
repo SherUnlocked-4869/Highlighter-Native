@@ -518,7 +518,7 @@ impl Page {
         items
     }
 
-    fn dialog_body(&self, dialog: Dialog, cx: &Context<Self>) -> Div {
+    fn dialog_body(&mut self, dialog: Dialog, cx: &Context<Self>) -> Div {
         match dialog {
             Dialog::Compose | Dialog::Edit(_) => self.composer(dialog != Dialog::Compose, cx),
             Dialog::List(_) => self.edit_list(cx),
@@ -587,7 +587,7 @@ impl Page {
         }
     }
 
-    pub(super) fn dialog_view(&self, dialog: Dialog, w: &Window, cx: &Context<Self>) -> Div {
+    pub(super) fn dialog_view(&mut self, dialog: Dialog, w: &Window, cx: &Context<Self>) -> Div {
         let c = colors();
         let (label, submit) = caption(dialog);
         let review =

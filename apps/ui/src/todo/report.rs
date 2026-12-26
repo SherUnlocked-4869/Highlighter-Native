@@ -7,6 +7,16 @@ use std::{
     path::Path,
 };
 
+type Range = (i64, i64, Option<u64>);
+
+pub(super) struct Preview {
+    range: Range,
+    snapshot: std::sync::Weak<Board>,
+    at: i64,
+    rows: Arc<[(u64, &'static str)]>,
+    pub scroll: gpui::UniformListScrollHandle,
+}
+
 fn bounds(from: &str, to: &str) -> Result<(i64, i64), String> {
     let d = |s: &str| {
         parse_time(s, false)?
@@ -49,7 +59,7 @@ fn write_csv(dir: &Path, stamp: &str, contents: &str) -> Result<String, String> 
 }
 
 impl Page {
-    fn report_range(&self, cx: &App) -> Result<(i64, i64, Option<u64>), String> {
+    fn report_range(&self, cx: &App) -> Result<Range, String> {
         let f = &self.form;
         let (from, to) = bounds(f.date.read(cx).query(), f.title.read(cx).query())?;
         Ok((from, to, (!f.all_lists).then_some(f.list)))
@@ -67,7 +77,7 @@ impl Page {
         };
         let at = self.at;
         let board = self.board.clone();
-        if board.review_ids(from, to, at, list).is_empty() {
+        if self.preview((from, to, list)).rows.is_empty() {
             self.fail("当前范围没有可导出的任务", cx);
             return;
         }
@@ -123,6 +133,7 @@ impl Page {
                 match out {
                     Ok(value) => {
                         this.dialog = None;
+                        this.form.review = None;
                         if csv {
                             this.toast(format!("已导出 {value}"), cx);
                         } else {
@@ -144,8 +155,63 @@ impl Page {
         cx.notify();
     }
 
-    pub(super) fn report(&self, cx: &Context<Self>) -> Div {
+    // Reuse the sorted rows during scrolling and focus changes. A different
+    // date range or list should always start at the first matching task.
+    fn preview(&mut self, range: Range) -> &Preview {
+        let snapshot = Arc::downgrade(&self.board);
+        let at = self.at;
+        if self.form.review.as_ref().is_some_and(|p| p.range != range) {
+            self.form.review = None;
+        }
+        let p = self.form.review.get_or_insert_with(|| Preview {
+            range,
+            snapshot: Default::default(),
+            at,
+            rows: Arc::default(),
+            scroll: gpui::UniformListScrollHandle::new(),
+        });
+        if p.at != at || !p.snapshot.ptr_eq(&snapshot) {
+            p.snapshot = snapshot;
+            p.at = at;
+            let (from, to, list) = range;
+            p.rows = self.board.review_rows(from, to, at, list).into();
+        }
+        p
+    }
+
+    fn review_row(&self, index: usize, (id, status): (u64, &'static str)) -> Div {
         let c = colors();
+        let Some(t) = self.rows.task(&self.board, id) else {
+            return div().h(px(24.));
+        };
+        let ink = match status {
+            "已跳过" => c.secondary,
+            "已完成" => c.success,
+            "已逾期" | "已逾期，仍在等待" => c.danger,
+            "可做" => c.link,
+            _ => c.warning,
+        };
+        row()
+            .debug_selector(|| format!("review-row-{index}"))
+            .w_full()
+            .h(px(24.))
+            .gap(px(9.))
+            .child(text(t.title.clone()).flex_1())
+            .child(muted(
+                t.done
+                    .or(t.due)
+                    .map(day)
+                    .or(t.plan)
+                    .map(format_day)
+                    .unwrap_or_default(),
+            ))
+            .child(muted(tr(status)).text_color(rgb(ink)))
+    }
+
+    pub(super) fn report(&mut self, cx: &Context<Self>) -> Div {
+        let c = colors();
+        let range = self.report_range(cx);
+        let today = day(self.at);
         let mut presets = row().gap(px(5.));
         for (i, (days, label)) in [(1, "今天"), (7, "近 7 天"), (30, "近 30 天")]
             .into_iter()
@@ -153,18 +219,15 @@ impl Page {
         {
             presets = presets.child(
                 button(("review-days", i), label, "")
-                    .when(self.form.range == days, |d| {
-                        d.bg(rgb(c.selected)).text_color(rgb(c.selected_ink))
-                    })
+                    .when(
+                        range
+                            .as_ref()
+                            .is_ok_and(|&(from, to, _)| to == today && from == today - days + 1),
+                        |d| d.bg(rgb(c.selected)).text_color(rgb(c.selected_ink)),
+                    )
                     .on_click(cx.listener(move |this, _, w, cx| {
-                        this.form.range = days;
                         let today = day(now());
-                        input::sync_text(
-                            &this.form.date,
-                            &format_day(today - days as i64 + 1),
-                            w,
-                            cx,
-                        );
+                        input::sync_text(&this.form.date, &format_day(today - days + 1), w, cx);
                         input::sync_text(&this.form.title, &format_day(today), w, cx);
                         this.error = None;
                         cx.notify();
@@ -181,71 +244,44 @@ impl Page {
                     .child(tag("结束日期", &self.form.title)),
             )
             .child(self.form_lists(true, cx));
-        let (from, to, list) = match self.report_range(cx) {
+        let selected = match range {
             Err(e) => {
                 return d
                     .child(muted(platform_win::locale::tr_error(&e)).text_color(rgb(c.danger)));
             }
             Ok(range) => range,
         };
-        let ids = self.board.review_ids(from, to, self.at, list);
+        let p = self.preview(selected);
+        let rows = p.rows.clone();
+        let n = rows.len();
         d = d.child(muted(platform_win::tr_format!(
             "共 {} 项 · 含当前仍在等待或逾期的任务",
             "{} tasks · Includes all waiting and overdue tasks",
             "共 {} 項 · 含目前仍在等待或逾期的任務",
-            ids.len()
+            n
         )));
-        let mut preview = column()
-            .gap(px(5.))
-            .p(px(10.))
-            .rounded(edge(8.))
-            .bg(rgb(c.canvas));
-        for &id in ids.iter().take(60) {
-            let Some(t) = self.rows.task(&self.board, id) else {
-                continue;
-            };
-            let (status, ink) = if t.skipped {
-                ("已跳过", c.secondary)
-            } else if let Some(done) = t.done {
-                if t.due.is_some_and(|d| d < done) {
-                    ("逾期完成", c.warning)
-                } else {
-                    ("已完成", c.success)
-                }
-            } else if t.active() && t.due.is_some_and(|d| d < self.at) {
-                ("已逾期", c.danger)
-            } else if !self.rows.status(id).ready {
-                ("等待中", c.warning)
-            } else {
-                ("未完成", c.link)
-            };
+        let mut preview = div().p(px(10.)).rounded(edge(8.)).bg(rgb(c.canvas));
+        if n == 0 {
+            preview = preview.child(muted(tr("当前范围暂无任务")));
+        } else {
+            let owner = cx.weak_entity();
             preview = preview.child(
-                row()
-                    .gap(px(9.))
-                    .child(text(t.title.clone()).flex_1())
-                    .child(muted(
-                        t.done
-                            .or(t.due)
-                            .map(|n| format_day(day(n)))
-                            .unwrap_or_default(),
-                    ))
-                    .child(muted(tr(status)).text_color(rgb(ink))),
+                gpui::uniform_list("review-list", n, move |range, _, cx| {
+                    let Some(owner) = owner.upgrade() else {
+                        return Vec::new();
+                    };
+                    let page = owner.read(cx);
+                    range
+                        .map(|i| page.review_row(i, rows[i]))
+                        .collect::<Vec<_>>()
+                })
+                .track_scroll(&p.scroll)
+                .w_full()
+                .h(px(n.min(7) as f32 * 24.)),
             );
         }
-        if ids.len() > 60 {
-            preview = preview.child(muted(tr("预览前 60 项，导出包含全部结果。")));
-        }
-        if ids.is_empty() {
-            preview = preview.child(muted(tr("当前范围暂无任务")));
-        }
-        d.child(
-            div()
-                .id("review-list")
-                .max_h(px(190.))
-                .overflow_y_scroll()
-                .child(preview),
-        )
-        .child(muted(tr("不导出备注、关联文件和来源信息。")))
+        d.child(preview)
+            .child(muted(tr("不导出备注、关联文件和来源信息。")))
     }
 
     pub(super) fn report_buttons(&self, cx: &Context<Self>) -> Div {

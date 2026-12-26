@@ -205,6 +205,20 @@ impl Board {
             .collect()
     }
 
+    /// Lightweight preview in the same order and with the same states as the export.
+    pub fn review_rows(
+        &self,
+        from: i64,
+        to: i64,
+        at: i64,
+        list: Option<u64>,
+    ) -> Vec<(u64, &'static str)> {
+        self.reviewed(from, to, at, list)
+            .into_iter()
+            .map(|(_, t, state)| (t.id, state))
+            .collect()
+    }
+
     pub fn review(&self, from: i64, to: i64, at: i64) -> String {
         self.review_list(from, to, at, None)
     }

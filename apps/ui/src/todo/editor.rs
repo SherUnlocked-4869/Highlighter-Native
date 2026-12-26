@@ -32,7 +32,7 @@ pub(super) struct Form {
     pub month: i64,
     pub preview: TitlePreview,
     pub list_open: bool,
-    pub range: u8,
+    pub review: Option<report::Preview>,
     pub all_lists: bool,
     pub original: Option<Task>,
     initial: Values,
@@ -56,7 +56,7 @@ impl Form {
             month: 0,
             preview: Default::default(),
             list_open: false,
-            range: 7,
+            review: None,
             all_lists: true,
             original: None,
             initial: Values::default(),
@@ -300,7 +300,7 @@ impl Page {
             }
             Dialog::Review => {
                 f.all_lists = self.filter.list.is_none();
-                f.range = 7;
+                f.review = None;
                 values[2] = format_day(day(self.at) - 6);
                 values[0] = format_day(day(self.at));
                 focus = None;
@@ -337,6 +337,7 @@ impl Page {
             return;
         }
         self.dialog = None;
+        self.form.review = None;
         self.menu = None;
         self.error = None;
         self.mark(cx);
