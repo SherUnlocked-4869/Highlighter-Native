@@ -25,6 +25,9 @@ pub const OPEN_MODELS: usize = 25;
 pub const RELOAD_CUSTOM: usize = 27;
 pub const SUSPEND_SELECTION_RULES: usize = 79;
 pub const RELOAD_SELECTION_RULES: usize = 80;
+pub const TODO_QUICK: usize = 81;
+pub const OPEN_TODO: usize = 82;
+pub const OPEN_TODO_ITEM: usize = 83;
 pub const PERSIST_ON: usize = 28;
 pub const PERSIST_OFF: usize = 29;
 pub const CLIP_FALLBACK: usize = 30;
@@ -338,7 +341,7 @@ pub const SHORTCUT_GET: usize = 1 << 40;
 pub const SHORTCUT_SET: usize = 2 << 40;
 // Transient SET result only. Lower bits carry the effective previous binding.
 pub const SHORTCUT_REJECTED: usize = 1 << 35;
-pub const KEY_COMMANDS: [usize; 27] = [
+pub const KEY_COMMANDS: [usize; 28] = [
     CAPTURE,
     SELECTION_KEY,
     CLIPBOARD,
@@ -366,7 +369,14 @@ pub const KEY_COMMANDS: [usize; 27] = [
     RECORD_TOGGLE,
     RECORD_TOGGLE_PAUSE,
     REGION_IMAGE_TRANSLATE,
+    TODO_QUICK,
 ];
+
+pub fn valid_shortcut(command: usize, code: u32) -> bool {
+    // Ctrl+K is the main window's command/search field.
+    valid_chord(code)
+        && !(command == TODO_QUICK && code == ((VK_K as u32) << 16 | MOD_CONTROL))
+}
 pub fn valid_chord(code: u32) -> bool {
     if code == 0 {
         return true;
@@ -542,7 +552,9 @@ pub(super) fn dispatch(host: HWND, command: usize, window: HWND) -> isize {
             }
         }
         TAKE_ROUTE => {
-            return STATE.with_borrow_mut(|s| std::mem::take(&mut s.home_route) as isize);
+            let route = STATE.with_borrow_mut(|s| std::mem::take(&mut s.home_route));
+            crate::todo::runtime::claim(route);
+            return route as isize;
         }
         c if c & 0xff == RECORD_START_WINDOW && c >> 8 != 0 => {
             return crate::recording::start_window((c >> 8) as isize).is_ok() as isize;
@@ -626,6 +638,11 @@ pub(super) fn dispatch(host: HWND, command: usize, window: HWND) -> isize {
         }
         LOCAL_SEARCH if !STATE.with_borrow(|s| s.game_mode) => {
             crate::local_search::open(host);
+        }
+        TODO_QUICK if !STATE.with_borrow(|s| s.game_mode) => {
+            if unsafe { GetForegroundWindow() } != window || !crate::todo::runtime::open_quick(window) {
+                return 0;
+            }
         }
         c if c & 0xff == RECORD_START && c >> 8 != 0 => {
             return crate::recording::start_display((c >> 8) as isize).is_ok() as isize;

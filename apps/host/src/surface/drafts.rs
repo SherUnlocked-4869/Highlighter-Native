@@ -156,6 +156,14 @@ pub(crate) fn read(home_pid: Option<u32>) -> Option<Summary> {
             summary.writing |= busy;
         }
     }
+    for pid in crate::todo::runtime::editors()? {
+        let (dirty, busy) = platform_win::draft::pending(pid);
+        summary.documents += usize::from(dirty);
+        summary.writing |= busy;
+        if dirty || busy {
+            summary.revision ^= u64::from(pid).rotate_left(32);
+        }
+    }
     Some(summary)
 }
 
@@ -173,9 +181,9 @@ impl Summary {
 
     pub(crate) fn message(self) -> String {
         platform_win::tr_format!(
-            "未保存的编辑\n截图、白板、贴图与长图 {}　文档与录屏编辑 {}　译文草稿 {}",
-            "Unsaved changes\nScreenshots, boards, pins and scrolling captures {}   Documents and recordings {}   Translation drafts {}",
-            "未儲存的編輯\n截圖、白板、貼圖與長圖 {}　文件與錄影編輯 {}　譯文草稿 {}",
+            "未保存的编辑\n截图、白板、贴图与长图 {}　文档、录屏与待办 {}　译文草稿 {}",
+            "Unsaved changes\nScreenshots, boards, pins and scrolling captures {}   Documents, recordings and tasks {}   Translation drafts {}",
+            "未儲存的編輯\n截圖、白板、貼圖與長圖 {}　文件、錄影與待辦 {}　譯文草稿 {}",
             self.edits,
             self.documents,
             self.translations

@@ -1,0 +1,378 @@
+//! A foreground child publishes one anonymous section and then revokes it.
+//! Neither the sender nor the tray reads the clipboard or writes a temporary
+//! file. The only response containing any data is a list of numeric task IDs.
+use super::*;
+use crate::home;
+use std::{
+    os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle},
+    time::{Duration, Instant},
+};
+use windows_sys::{
+    Win32::System::{Memory::*, Threading::*},
+    core::w,
+};
+
+pub(crate) const REQUEST: u32 = WM_APP + 157;
+pub(crate) const TAKE: u32 = WM_APP + 158;
+const PROPERTY: *const u16 = w!("Highlighter.Native.Todo.Section.v1");
+const COMMAND: [u8; 8] = *b"HLTASK01";
+const EMPTY: [u8; 8] = *b"HLTASK02";
+const ANSWER: [u8; 8] = *b"HLTASK03";
+const HEADER: usize = 16;
+const ID_LIMIT: usize = super::super::validate::MAX_TASKS;
+const REPLY_LEN: usize = HEADER + ID_LIMIT * 8;
+const NO_TRAY: &str = "托盘暂时无响应，请稍后重试";
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+enum Request {
+    Quick,
+    Widget,
+    Import(Transfer),
+    Locate(u64),
+}
+
+/// Each command is encoded by its actual sender. The message carries the
+/// total length but cannot change the requested action or target.
+fn packet(tag: [u8; 8], data: &[u8]) -> Zeroizing<Vec<u8>> {
+    let mut bytes = Zeroizing::new(Vec::with_capacity(HEADER + data.len()));
+    bytes.extend_from_slice(&tag);
+    bytes.extend_from_slice(&(data.len() as u64).to_le_bytes());
+    bytes.extend_from_slice(data);
+    bytes
+}
+
+fn payload(tag: [u8; 8], bytes: &[u8]) -> Option<&[u8]> {
+    let (header, body) = bytes.split_at_checked(HEADER)?;
+    let len = usize::from_le_bytes(header[8..].try_into().ok()?);
+    (header[..8] == tag && len == body.len() && len <= FRAME).then_some(body)
+}
+
+struct View {
+    address: MEMORY_MAPPED_VIEW_ADDRESS,
+    len: usize,
+}
+
+impl View {
+    fn new(handle: &OwnedHandle, len: usize, access: u32) -> Option<Self> {
+        let address = unsafe { MapViewOfFile(handle.as_raw_handle(), access, 0, 0, len) };
+        (!address.Value.is_null()).then(|| Self { address, len })
+    }
+
+    fn write(&self, bytes: &[u8]) -> bool {
+        if bytes.len() > self.len {
+            return false;
+        }
+        unsafe {
+            std::ptr::copy_nonoverlapping(bytes.as_ptr(), self.address.Value.cast(), bytes.len())
+        };
+        true
+    }
+
+    // Parse an owned snapshot. Never retain references to another process's
+    // mutable storage or assume it stays unchanged across validation steps.
+    fn read(&self, len: usize) -> Option<Zeroizing<Vec<u8>>> {
+        if len > self.len {
+            return None;
+        }
+        let mut bytes = Zeroizing::new(vec![0; len]);
+        unsafe {
+            std::ptr::copy_nonoverlapping(self.address.Value.cast(), bytes.as_mut_ptr(), len)
+        };
+        Some(bytes)
+    }
+}
+
+impl Drop for View {
+    fn drop(&mut self) {
+        unsafe { UnmapViewOfFile(self.address) };
+    }
+}
+
+fn mapping(len: usize) -> Option<OwnedHandle> {
+    unsafe {
+        let raw = CreateFileMappingW(
+            INVALID_HANDLE_VALUE,
+            std::ptr::null(),
+            PAGE_READWRITE,
+            0,
+            len.try_into().ok()?,
+            std::ptr::null(),
+        );
+        (!raw.is_null()).then(|| OwnedHandle::from_raw_handle(raw))
+    }
+}
+
+fn send(panel: HWND, msg: u32, bytes: &[u8]) -> Option<(View, usize)> {
+    let len = if msg == TAKE { REPLY_LEN } else { bytes.len() };
+    let mapping = mapping(len)?;
+    let view = View::new(&mapping, len, FILE_MAP_WRITE)?;
+    if !view.write(bytes) {
+        return None;
+    }
+    unsafe {
+        let host = FindWindowW(platform_win::HOST, std::ptr::null());
+        let mut owner = 0;
+        if host.is_null()
+            || panel.is_null()
+            || GetWindowThreadProcessId(panel, &mut owner) == 0
+            || owner != std::process::id()
+            || (msg == REQUEST && GetForegroundWindow() != panel)
+            || SetPropW(panel, PROPERTY, mapping.as_raw_handle()) == 0
+        {
+            return None;
+        }
+        let mut reply = 0;
+        let sent = SendMessageTimeoutW(
+            host,
+            msg,
+            panel as usize,
+            len as isize,
+            SMTO_ABORTIFHUNG | SMTO_BLOCK,
+            2000,
+            &mut reply,
+        );
+        RemovePropW(panel, PROPERTY);
+        (sent != 0 && reply != 0).then_some((view, reply))
+    }
+}
+
+fn action(panel: HWND, request: Request) -> Result<(), &'static str> {
+    let data = Zeroizing::new(serde_json::to_vec(&request).map_err(|_| BAD_TEXT)?);
+    if data.len() > FRAME {
+        return Err(BAD_TEXT);
+    }
+    let (_, response) = send(panel, REQUEST, &packet(COMMAND, &data)).ok_or(NO_TRAY)?;
+    if response == 1 {
+        Ok(())
+    } else {
+        Err(UNAVAILABLE)
+    }
+}
+
+pub fn quick(panel: HWND) -> Result<(), &'static str> {
+    action(panel, Request::Quick)
+}
+
+pub fn widget(panel: HWND) -> Result<(), &'static str> {
+    action(panel, Request::Widget)
+}
+
+pub fn locate(panel: HWND, id: u64) -> Result<(), &'static str> {
+    if id == 0 {
+        return Err("找不到这项待办");
+    }
+    action(panel, Request::Locate(id))
+}
+
+pub fn panel_import(panel: HWND, transfer: Transfer) -> Result<(), &'static str> {
+    if !transfer.valid() {
+        return Err(BAD_TEXT);
+    }
+    action(panel, Request::Import(transfer))
+}
+
+fn id_packet(ids: &[u64]) -> Option<Zeroizing<Vec<u8>>> {
+    if ids.is_empty() || ids.len() > ID_LIMIT {
+        return None;
+    }
+    let data = ids.iter().flat_map(|v| v.to_le_bytes()).collect::<Vec<_>>();
+    Some(packet(ANSWER, &data))
+}
+
+fn ids(bytes: &[u8]) -> Option<Vec<u64>> {
+    let body = payload(ANSWER, bytes)?;
+    if body.is_empty() || !body.len().is_multiple_of(8) || body.len() > ID_LIMIT * 8 {
+        return None;
+    }
+    body.chunks_exact(8)
+        .map(|n| {
+            let id = u64::from_le_bytes(n.try_into().ok()?);
+            (id != 0).then_some(id)
+        })
+        .collect()
+}
+
+pub fn take_reminders(home: HWND) -> Vec<u64> {
+    let Some((view, len)) = send(home, TAKE, &packet(EMPTY, &[])) else {
+        return Vec::new();
+    };
+    view.read(len)
+        .and_then(|bytes| ids(&bytes))
+        .unwrap_or_default()
+}
+
+/// A later click may replace an unclaimed request, but may not retarget an
+/// already dispatched one between TAKE_ROUTE and the page's first render.
+#[derive(Default)]
+struct Routes {
+    next: Option<(usize, Vec<u64>)>,
+    active: Option<(Instant, Vec<u64>)>,
+}
+
+impl Routes {
+    fn claim(&mut self, command: usize) {
+        self.active = self
+            .next
+            .take()
+            .filter(|(next, _)| *next == command)
+            .map(|(_, ids)| (Instant::now(), ids));
+    }
+
+    fn take(&mut self) -> Option<Vec<u64>> {
+        let (sent, ids) = self.active.take()?;
+        (sent.elapsed() < Duration::from_secs(60)).then_some(ids)
+    }
+}
+
+thread_local! {
+    static ROUTES: RefCell<Routes> = RefCell::new(Routes::default());
+}
+
+pub(super) fn open(host: HWND, command: usize, ids: Vec<u64>) {
+    ROUTES.with_borrow_mut(|r| r.next = Some((command, ids)));
+    home::open_route(host, command);
+}
+
+pub(crate) fn claim(command: usize) {
+    ROUTES.with_borrow_mut(|r| r.claim(command));
+}
+
+fn copy_section(panel: HWND, pid: u32, len: usize, writing: bool) -> Option<View> {
+    unsafe {
+        let handle = RemovePropW(panel, PROPERTY);
+        if handle.is_null() {
+            return None;
+        }
+        let process = OpenProcess(PROCESS_DUP_HANDLE, 0, pid);
+        if process.is_null() {
+            return None;
+        }
+        let process = OwnedHandle::from_raw_handle(process);
+        let access = if writing {
+            FILE_MAP_WRITE | FILE_MAP_READ
+        } else {
+            FILE_MAP_READ
+        };
+        let mut local = null_mut();
+        if DuplicateHandle(
+            process.as_raw_handle(),
+            handle,
+            GetCurrentProcess(),
+            &mut local,
+            access,
+            0,
+            0,
+        ) == 0
+        {
+            return None;
+        }
+        let local = OwnedHandle::from_raw_handle(local);
+        View::new(&local, len, access)
+    }
+}
+
+fn receive_checked(host: HWND, panel: HWND, msg: u32, len: usize) -> Option<isize> {
+    let mut pid = 0;
+    if panel.is_null()
+        || unsafe { GetWindowThreadProcessId(panel, &mut pid) } == 0
+        || STATE.with(|s| s.try_borrow().is_err())
+    {
+        return None;
+    }
+    let home = home::owns(pid);
+    if msg == TAKE {
+        // The home UI can still be restoring from its hidden state here.
+        if !home || len != REPLY_LEN {
+            return None;
+        }
+        let view = copy_section(panel, pid, len, true)?;
+        payload(EMPTY, &view.read(HEADER)?)?;
+        let ids = ROUTES.with_borrow_mut(Routes::take)?;
+        let reply = id_packet(&ids)?;
+        return view.write(&reply).then_some(reply.len() as isize);
+    }
+    if msg != REQUEST
+        || !(HEADER + 1..=FRAME + HEADER).contains(&len)
+        || unsafe {
+            panel != GetForegroundWindow() || IsWindowVisible(panel) == 0 || IsIconic(panel) != 0
+        }
+    {
+        return None;
+    }
+    let editor = home || editors()?.contains(&pid);
+    if !editor && !tools::owns_clipboard(pid) {
+        return None;
+    }
+    let bytes = copy_section(panel, pid, len, false)?.read(len)?;
+    let cmd = serde_json::from_slice(payload(COMMAND, &bytes)?).ok()?;
+    let result = match cmd {
+        Request::Import(t) => request_import(t),
+        Request::Quick if editor => launch(Launch::Quick {
+            previous: panel as usize,
+        }),
+        Request::Widget if editor => launch(Launch::Widget),
+        Request::Locate(id) if editor && id != 0 => {
+            open(host, home::OPEN_TODO_ITEM, vec![id]);
+            Ok(())
+        }
+        _ => return None,
+    };
+    Some(if result.is_ok() { 1 } else { 2 })
+}
+
+pub(crate) fn receive(host: HWND, panel: HWND, msg: u32, len: usize) -> isize {
+    receive_checked(host, panel, msg, len).unwrap_or(0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn command_and_reply_frames_are_not_interchangeable() {
+        let bytes = packet(COMMAND, b"tmp");
+        assert_eq!(payload(COMMAND, &bytes), Some(b"tmp".as_slice()));
+        assert!(payload(ANSWER, &bytes).is_none());
+        for n in 0..bytes.len() {
+            assert!(payload(COMMAND, &bytes[..n]).is_none());
+        }
+        let mut malformed = bytes.clone();
+        malformed[8..16].fill(255);
+        assert!(payload(COMMAND, &malformed).is_none());
+        assert!(ids(&packet(ANSWER, b"short")).is_none());
+        assert!(ids(&packet(ANSWER, &[0; 8])).is_none());
+    }
+
+    #[test]
+    fn anonymous_section_carries_every_id_in_one_bounded_read() {
+        let all = (1..=ID_LIMIT as u64).collect::<Vec<_>>();
+        let reply = id_packet(&all).unwrap();
+        let mapping = mapping(REPLY_LEN).unwrap();
+        let output = View::new(&mapping, REPLY_LEN, FILE_MAP_WRITE).unwrap();
+        let input = View::new(&mapping, REPLY_LEN, FILE_MAP_READ).unwrap();
+        assert!(output.write(&reply));
+        assert!(!output.write(&vec![1; REPLY_LEN + 1]));
+        assert!(input.read(REPLY_LEN + 1).is_none());
+        assert_eq!(ids(&input.read(REPLY_LEN).unwrap()), Some(all));
+    }
+
+    #[test]
+    fn routing_claims_once_and_never_steals_an_in_flight_click() {
+        let mut r = Routes {
+            next: Some((home::OPEN_TODO, vec![4, 2])),
+            active: None,
+        };
+        r.claim(home::OPEN_TODO);
+        r.next = Some((home::OPEN_TODO_ITEM, vec![1]));
+        assert_eq!(r.take(), Some(vec![4, 2]));
+        assert_eq!(r.take(), None);
+        r.claim(home::OPEN_TODO_ITEM);
+        assert_eq!(r.take(), Some(vec![1]));
+        r.next = Some((home::OPEN_TODO_ITEM, vec![5]));
+        r.claim(home::OPEN_RECORDED);
+        assert!(r.take().is_none());
+        r.active = Some((Instant::now() - Duration::from_secs(61), vec![4]));
+        assert!(r.take().is_none());
+    }
+}

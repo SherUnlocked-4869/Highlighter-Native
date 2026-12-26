@@ -16,6 +16,7 @@ mod sha256;
 mod file_identity;
 mod surface;
 pub mod table;
+pub mod todo;
 pub mod update;
 pub use surface::{gallery, qr::decode_qr, split::write_block};
 
@@ -65,6 +66,7 @@ const STOP_PROXY: usize = 102;
 const RECORDING_STOP_MENU: usize = 201;
 const RECORDING_PAUSE_MENU: usize = 203;
 const RECORDING_SHOW_BAR_MENU: usize = 204;
+const TODO_QUICK_MENU: usize = 205;
 
 // Host thread is the single arbiter for wake and expiry. Idle reports travel on
 // the inherited pipe only. A posted message merely asks us to inspect it.
@@ -340,6 +342,12 @@ fn menu(hwnd: HWND, anchor: Option<POINT>) -> isize {
             && (!tools::has_answer()
                 || AppendMenuW(m, MF_STRING, RESTORE_ANSWER, caption("恢复最近对话").as_ptr()) != 0)
             && STATE.with_borrow(|s| s.tools.as_ref().is_none_or(|tools| tools.append(m, game)))
+            && AppendMenuW(
+                m,
+                if game { MF_GRAYED } else { MF_STRING },
+                TODO_QUICK_MENU,
+                wide(locale::pick("快记待办", "Quick add task", "快記待辦")).as_ptr(),
+            ) != 0
             && pauses.append(m)
             && match recording.phase {
                 crate::recording::PHASE_STARTING => {
@@ -433,6 +441,9 @@ fn menu(hwnd: HWND, anchor: Option<POINT>) -> isize {
                 home::set_game(hwnd, !game);
             }
             11 => preferences::capture_option(home::INCLUDE_HOME),
+            TODO_QUICK_MENU if !game => {
+                todo::runtime::open_quick(target);
+            }
             RECORDING_STOP_MENU => crate::recording::stop(),
             RECORDING_PAUSE_MENU => crate::recording::toggle_pause(),
             RECORDING_SHOW_BAR_MENU => {
@@ -499,6 +510,10 @@ unsafe extern "system" fn callback(hwnd: HWND, msg: u32, wp: usize, lp: isize) -
                 surface::refresh_language();
             }
             PROBE => return menu(hwnd, None),
+            todo::runtime::REQUEST | todo::runtime::TAKE => {
+                return todo::runtime::receive(hwnd, wp as HWND, msg, lp as usize);
+            }
+            todo::runtime::FAILED => tools::surface_notice("待办窗口启动失败，请重试"),
             image_pin::file::READY => image_pin::file::finish(hwnd, wp as u32),
             surface::modes::FAILURE => surface::modes::failed(wp),
             image_pin::REQUEST | image_pin::EDIT_REQUEST | image_pin::OCR_REQUEST => {
@@ -908,6 +923,7 @@ pub fn run(embedded: Option<async_channel::Sender<()>>) {
         if let Some(child) = state.search.take() {
             child.terminate();
         }
+        todo::runtime::shutdown();
         if let Some(retiring) = state.retiring.take() {
             let _ = retiring.join();
         }

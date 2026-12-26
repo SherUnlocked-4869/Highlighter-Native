@@ -31,6 +31,7 @@ const IDS: [i32; N] = [
     86,
     87,
     88,
+    89,
 ];
 const LOCAL_SEARCH_CHORD: u32 = ((VK_F as u32) << 16) | MOD_ALT;
 fn default_chord(i: usize) -> u32 {
@@ -191,7 +192,7 @@ pub(crate) fn restore(hwnd: HWND, options: u32) {
         let Some(t) = s.tools.as_mut() else { return };
         t.keys.values = std::array::from_fn(|i| {
             preferences::get(&name(i))
-                .filter(|code| home::valid_chord(*code))
+                .filter(|code| home::valid_shortcut(KEY_COMMANDS[i], *code))
                 .unwrap_or_else(|| {
                     if i == 0 && s.hotkey.is_some() {
                         default_chord(0)
@@ -231,7 +232,7 @@ pub(crate) fn request(hwnd: HWND, command: usize) -> isize {
         let op = command & (!0usize << 40);
         if op == SHORTCUT_SET && !s.game_mode && !t.keys.recording {
             let code = (command >> 8) as u32;
-            if !home::valid_chord(code) {
+            if !home::valid_shortcut(KEY_COMMANDS[index], code) {
                 return 0;
             }
             t.notice = t.change_key(hwnd, index, code, &mut s.hotkey);
@@ -281,6 +282,11 @@ pub(crate) fn handle(hwnd: HWND, id: usize, lp: isize) {
         Some(home::OPEN_GALLERY) => home::open_route(hwnd, home::OPEN_GALLERY),
         Some(home::LOCAL_SEARCH) if !STATE.with_borrow(|s| s.game_mode) => {
             crate::local_search::open(hwnd);
+        }
+        Some(home::TODO_QUICK) => {
+            if !STATE.with_borrow(|s| s.game_mode) {
+                crate::todo::runtime::open_quick(unsafe { GetForegroundWindow() });
+            }
         }
         Some(home::TOGGLE_PROXY) => {
             if pressed(lp) {
@@ -371,6 +377,20 @@ mod tests {
         assert_ne!(keys.answer(0, false) & (1 << 34), 0);
         assert_eq!(keys.answer(1, false) & (1 << 34), 0);
         assert_eq!(keys.replace(0, 0, release, |_| panic!(), |v| v == 0), None);
+    }
+
+    #[test]
+    fn quick_todo_is_opt_in_and_keeps_the_home_search_chord_local() {
+        let i = KEY_COMMANDS.iter().position(|&c| c == home::TODO_QUICK).unwrap();
+        assert_eq!(default_chord(i), 0);
+        assert!(home::valid_shortcut(home::TODO_QUICK, 0));
+        let search = ((VK_K as u32) << 16) | MOD_CONTROL;
+        assert!(!home::valid_shortcut(home::TODO_QUICK, search));
+        assert!(home::valid_shortcut(home::TODO_QUICK, search | MOD_ALT));
+        for (pos, &id) in IDS.iter().enumerate() {
+            assert!(!IDS[..pos].contains(&id));
+            assert!(!KEY_COMMANDS[..pos].contains(&KEY_COMMANDS[pos]));
+        }
     }
 
     #[test]
