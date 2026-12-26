@@ -28,167 +28,230 @@ pub(super) fn monday(d: i64) -> i64 {
     d - (d + 3).rem_euclid(7)
 }
 
-impl Page {
-    fn choose_day(&mut self, date: i64, w: &mut Window, cx: &mut Context<Self>) {
-        self.form.month = first_of_month(date);
-        input::sync_text(&self.form.date, &format_day(date), w, cx);
-        if matches!(
-            self.dialog,
-            Some(Dialog::When(DateSlot::Reminder(_) | DateSlot::Extra(..)))
-        ) && self.form.time.read(cx).query().is_empty()
-        {
-            input::sync_text(&self.form.time, "09:00", w, cx);
+mod clock;
+mod view;
+
+use dates::{Pick, Rect};
+
+/// A tentative local minute is independent of the persisted task (or a
+/// composer's draft) until the user confirms. An absent slot edits a draft.
+pub(super) struct Picker {
+    pub anchor: Rect,
+    pub value: Option<i64>,
+    initial: Option<i64>,
+    slot: Option<DateSlot>,
+    today: i64,
+    first: i64,
+    clock: bool,
+    drag: Option<clock::Drag>,
+    start: FocusHandle,
+    end: FocusHandle,
+}
+
+impl Picker {
+    fn new(
+        slot: Option<DateSlot>,
+        value: Option<i64>,
+        anchor: Rect,
+        start: FocusHandle,
+        end: FocusHandle,
+    ) -> Self {
+        let today = day(now());
+        Self {
+            anchor,
+            value,
+            initial: value,
+            slot,
+            today,
+            first: first_of_month(value.map(day).unwrap_or(today)),
+            clock: false,
+            drag: None,
+            start,
+            end,
         }
-        self.error = None;
+    }
+
+    pub fn for_slot(
+        slot: DateSlot,
+        existing: Option<i64>,
+        w: &Window,
+        start: &FocusHandle,
+        end: &FocusHandle,
+    ) -> Self {
+        // Secondary actions such as batch edits may originate from a menu
+        // that goes away as soon as we display the picker.
+        let target = Bounds::new(w.mouse_position(), size(px(1.), px(1.)));
+        Self::new(Some(slot), existing, target, start.clone(), end.clone())
+    }
+
+    pub fn focus(&self, w: &mut Window, cx: &mut App) {
+        w.focus(&self.start, cx);
+    }
+
+    pub fn changed(&self) -> bool {
+        self.initial != self.value
+    }
+
+    fn reminder(&self) -> bool {
+        matches!(self.slot, Some(DateSlot::Reminder(_) | DateSlot::Extra(..)))
+    }
+
+    fn time(&self) -> i64 {
+        match self.value {
+            Some(t) => t.rem_euclid(1440),
+            None if self.reminder() => 9 * 60,
+            None if matches!(self.slot, Some(DateSlot::Plan(_) | DateSlot::Start(_))) => 0,
+            None => 1439,
+        }
+    }
+
+    fn select(&mut self, at: Option<i64>) {
+        self.value = at;
+        self.first = first_of_month(at.map(day).unwrap_or(self.today));
+        self.drag = None;
+    }
+
+    fn pick(&mut self, pick: Pick) {
+        match pick {
+            Pick::Shift(step) => {
+                if let Some(next) = dates::shift(self.first, step) {
+                    self.first = next;
+                }
+            }
+            Pick::Day(d) => self.select(Some(d * 1440 + self.time())),
+        }
+    }
+}
+
+pub(super) trait Owner: Sized + 'static {
+    fn picker(&mut self) -> &mut Option<Picker>;
+    fn open_due(&mut self, picker: Picker, cx: &mut Context<Self>);
+    fn finish_picker(&mut self, apply: bool, w: &mut Window, cx: &mut Context<Self>);
+    fn picker_changed(&mut self, _cx: &mut Context<Self>) {}
+}
+
+impl Owner for Page {
+    fn picker(&mut self) -> &mut Option<Picker> {
+        &mut self.form.picker
+    }
+
+    fn open_due(&mut self, picker: Picker, cx: &mut Context<Self>) {
+        self.form.list_open = false;
+        self.form.picker = Some(picker);
         cx.notify();
     }
 
-    pub(super) fn calendar(&self, slot: DateSlot, cx: &Context<Self>) -> Div {
-        let c = colors();
-        let today = day(self.at);
-        let first = self.form.month;
-        let start = monday(first);
-        let label = format_day(first);
-        let selected = parse_time(self.form.date.read(cx).query(), false)
-            .ok()
-            .flatten()
-            .map(day);
-        let mut d = column().gap(px(6.));
-        let mut shortcuts = row().gap(px(4.));
-        for (i, (name, date)) in [
-            ("今天", today),
-            ("明天", today + 1),
-            ("下周一", monday(today) + 7),
-        ]
-        .into_iter()
-        .enumerate()
-        {
-            shortcuts = shortcuts.child(
-                button(("todo-preset", i), name, "")
-                    .bg(rgb(c.raised))
-                    .flex_1()
-                    .on_click(cx.listener(move |this, _, w, cx| this.choose_day(date, w, cx))),
-            );
+    fn picker_changed(&mut self, cx: &mut Context<Self>) {
+        if matches!(self.dialog, Some(Dialog::When(_))) {
+            self.error = None;
         }
-        if matches!(slot, DateSlot::Reminder(_) | DateSlot::Extra(..)) {
-            shortcuts = shortcuts.child(
-                button("in-ten", "10 分钟后", "")
-                    .bg(rgb(c.raised))
-                    .on_click(cx.listener(|this, _, w, cx| {
-                        let t = now() + 10;
-                        this.choose_day(day(t), w, cx);
-                        input::sync_text(&this.form.time, &format_time(t)[11..], w, cx);
-                    })),
-            );
-        }
-        let nav = |forward: bool| {
-            let value = month_step(first, forward);
-            small(
-                if forward {
-                    "todo-next-month"
-                } else {
-                    "todo-prev-month"
-                },
-                if forward { "下个月" } else { "上个月" },
-                if forward { "\u{e76c}" } else { "\u{e76b}" },
-            )
-            .when(value.is_none(), |d| d.opacity(0.35))
-            .on_click(cx.listener(move |this, _, _, cx| {
-                if let Some(first) = value {
-                    this.form.month = first;
-                    cx.notify();
-                }
-            }))
-        };
-        d = d.child(shortcuts).child(
-            row()
-                .justify_between()
-                .child(nav(false))
-                .child(bold(platform_win::tr_format!(
-                    "{} 年 {} 月",
-                    "{}-{}",
-                    "{} 年 {} 月",
-                    &label[..4],
-                    &label[5..7]
-                )))
-                .child(nav(true)),
-        );
-        let mut days = row();
-        let weekdays = ["一", "二", "三", "四", "五", "六", "日"];
-        for name in platform_win::locale::pick(
-            weekdays,
-            ["Mo", "Tu", "We", "Th", "Fr", "Sa", "Su"],
-            weekdays,
-        ) {
-            days = days.child(muted(name).flex_1().text_center());
-        }
-        let mut grid = column().gap(px(2.)).child(days);
-        for week in 0..6 {
-            let mut dates = row().gap(px(2.));
-            for i in 0..7 {
-                let index = week * 7 + i;
-                let date = start + index as i64;
-                let label = format_day(date);
-                let selectable = (-25_567..=2_932_896).contains(&date);
-                let active = Some(date) == selected;
-                let same = first_of_month(date) == first;
-                let caption = label
-                    .rsplit('-')
-                    .next()
-                    .unwrap_or("")
-                    .trim_start_matches('0')
-                    .to_owned();
-                let key = ("todo-day", index as usize);
-                let cell = if active {
-                    accent(key, label, false)
-                } else {
-                    tap(key, label)
-                };
-                dates = dates.child(
-                    cell.flex_1()
-                        .px_0()
-                        .justify_center()
-                        .h(px(27.))
-                        .child(text(caption))
-                        .when(!same && !active, |d| d.text_color(rgb(c.secondary)))
-                        .when(!selectable, |d| d.opacity(0.25))
-                        .when(date == today, |d| d.border_color(rgb(c.link)))
-                        .on_click(cx.listener(move |this, _, w, cx| {
-                            if selectable {
-                                this.choose_day(date, w, cx);
-                            }
-                        })),
-                );
-            }
-            grid = grid.child(dates);
-        }
-        d.child(grid)
-            .child(
-                row()
-                    .gap(px(10.))
-                    .child(tag("日期", &self.form.date))
-                    .when(!matches!(slot, DateSlot::Plan(_)), |d| {
-                        d.child(tag("时间", &self.form.time))
-                    })
-                    .child(
-                        button("clear-date", "清除", "")
-                            .mt(px(19.))
-                            .on_click(cx.listener(|this, _, w, cx| {
-                                input::sync_text(&this.form.date, "", w, cx);
-                                input::sync_text(&this.form.time, "", w, cx);
-                                this.error = None;
-                                cx.notify();
-                            })),
-                    ),
-            )
-            .child(muted(tr(match slot {
-                DateSlot::Plan(_) => "计划日期用来安排工作，不改变截止时间。",
-                DateSlot::Start(_) => "可做时间控制何时出现在「接下来」。",
-                DateSlot::Reminder(_) => "此处只设置单次提醒，其他提醒可在多次提醒中管理。",
-                DateSlot::Extra(..) => "固定时间不会随截止时间改变。",
-                _ => "只选日期时，当天结束后才会逾期。",
-            })))
+        self.mark(cx);
     }
+
+    fn finish_picker(&mut self, apply: bool, w: &mut Window, cx: &mut Context<Self>) {
+        if matches!(self.dialog, Some(Dialog::When(_))) {
+            if apply {
+                self.submit(false, w, cx);
+            } else {
+                self.cancel_dialog(w, cx);
+            }
+        } else if let Some(picker) = self.form.picker.take() {
+            if apply && (picker.value.is_some() || picker.changed()) {
+                self.form.due = editor::Deadline::Chosen(picker.value);
+            }
+            w.focus(&self.form.title.focus_handle(cx), cx);
+            self.mark(cx);
+            cx.notify();
+        }
+    }
+}
+
+fn edit<V: Owner>(this: &mut V, cx: &mut Context<V>, op: impl FnOnce(&mut Picker)) {
+    if let Some(picker) = this.picker() {
+        let old = picker.value;
+        op(picker);
+        if old != picker.value {
+            this.picker_changed(cx);
+        }
+        cx.notify();
+    }
+}
+
+pub(super) fn key<V: Owner>(
+    this: &mut V,
+    e: &KeyDownEvent,
+    w: &mut Window,
+    cx: &mut Context<V>,
+) -> bool {
+    let Some(picker) = this.picker() else {
+        return false;
+    };
+    let m = e.keystroke.modifiers;
+    match e.keystroke.key.as_str() {
+        "escape" if !e.is_held => this.finish_picker(false, w, cx),
+        "enter" if !m.alt && !m.platform && !e.is_held => this.finish_picker(true, w, cx),
+        "tab" if !m.alt && !m.control && !m.platform => {
+            if m.shift && picker.start.is_focused(w) {
+                w.focus(&picker.end, cx);
+            } else if !m.shift && picker.end.is_focused(w) {
+                w.focus(&picker.start, cx);
+            } else if m.shift {
+                w.focus_prev(cx);
+            } else {
+                w.focus_next(cx);
+            }
+        }
+        "left" | "right" | "up" | "down" if !m.alt && !m.platform && !m.control => {
+            let key = e.keystroke.key.as_str();
+            if picker.clock {
+                let axis = if matches!(key, "left" | "right") {
+                    clock::Axis::Hour
+                } else {
+                    clock::Axis::Minute
+                };
+                let n = if matches!(key, "up" | "right") { 1 } else { -1 };
+                edit(this, cx, |p| p.nudge(axis, n));
+            } else {
+                let n = match key {
+                    "left" => -1,
+                    "right" => 1,
+                    "up" => -7,
+                    _ => 7,
+                };
+                let d = (picker.value.map(day).unwrap_or(picker.today) + n)
+                    .clamp(dates::FIRST, dates::LAST);
+                edit(this, cx, |p| p.pick(Pick::Day(d)));
+            }
+        }
+        _ => {}
+    }
+    true
+}
+
+pub(super) fn due_field<V: Owner>(value: Option<i64>, active: bool, cx: &Context<V>) -> Div {
+    let c = colors();
+    let label = value
+        .map(editor::short_due)
+        .unwrap_or_else(|| tr("请选择日期及时间").to_owned());
+    let field = tap("deadline-field", tr("截止日期"))
+        .bg(rgb(c.canvas))
+        .border_color(rgb(if active { c.link } else { c.divider }))
+        .child(
+            text(label)
+                .flex_1()
+                .when(value.is_none(), |d| d.text_color(rgb(c.secondary))),
+        )
+        .child(glyph("\u{e787}", 14., rgb(c.secondary)));
+    column()
+        .flex_1()
+        .gap(px(5.))
+        .child(muted(tr("截止日期")))
+        .child(dates::trigger(field, cx, move |this, anchor, w, cx| {
+            let start = cx.focus_handle().tab_index(0).tab_stop(true);
+            let end = cx.focus_handle().tab_index(0).tab_stop(true);
+            w.focus(&start, cx);
+            this.open_due(Picker::new(None, value, anchor, start, end), cx);
+        }))
 }
 
 #[cfg(test)]

@@ -2,7 +2,7 @@ use super::*;
 use platform_win::locale::tr;
 use session::Then;
 
-fn caption(dialog: Dialog) -> (&'static str, &'static str) {
+pub(super) fn caption(dialog: Dialog) -> (&'static str, &'static str) {
     match dialog {
         Dialog::Compose => ("新建待办", "创建待办"),
         Dialog::Edit(_) => ("编辑待办", "保存"),
@@ -123,8 +123,15 @@ impl Page {
             )
             .when_some(preview, |d, p| {
                 let mut label = editor::suggestion_label(p, now());
-                if !f.date.read(cx).query().trim().is_empty() && p.due.is_some() {
-                    label.push_str(tr(" · 以手填截止为准"));
+                if let editor::Deadline::Chosen(value) = f.due
+                    && p.due.is_some()
+                    && value != p.due
+                {
+                    label.push_str(tr(if value.is_some() {
+                        " · 以所选截止为准"
+                    } else {
+                        " · 已清除截止时间"
+                    }));
                 }
                 d.child(
                     row()
@@ -150,7 +157,11 @@ impl Page {
                             .child(muted(tr("所属清单")))
                             .child(self.form_lists(false, cx)),
                     )
-                    .child(tag("截止日期", &f.date)),
+                    .child(planner::due_field(
+                        f.due.resolve(preview.and_then(|p| p.due)),
+                        f.picker.is_some(),
+                        cx,
+                    )),
             );
         body.child(
             row()
@@ -583,7 +594,7 @@ impl Page {
             Dialog::Relation(id) => self.relation_picker(id, cx),
             Dialog::Alarms(_) => self.alarms(cx),
             Dialog::Advance(..) => self.advance_picker(cx),
-            Dialog::When(slot) => self.calendar(slot, cx),
+            Dialog::When(_) => unreachable!("date fields have their own anchored picker"),
             Dialog::Repeat(_) => self.repeat_picker(cx),
             Dialog::Tags(_) => tag("标签，用空格分隔", &self.form.title),
             Dialog::Steps(id) => column()
@@ -646,8 +657,6 @@ impl Page {
         );
         let width = if matches!(dialog, Dialog::Review | Dialog::Alerts | Dialog::Templates) {
             534.
-        } else if matches!(dialog, Dialog::When(_)) {
-            394.
         } else {
             464.
         };

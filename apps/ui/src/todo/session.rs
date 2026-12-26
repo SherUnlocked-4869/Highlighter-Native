@@ -294,13 +294,13 @@ impl Page {
         };
         let star = compose && self.form.star;
         let due = if compose {
-            self.form.date.read(cx).query().to_owned()
+            self.form.due.resolve(None)
         } else {
             self.agenda.default_due()
         };
         let editor = cx.new(|cx| {
             let editor = Import::new(transfer, self.board.lists.clone(), list, w, cx)
-                .with_defaults(plan, plan_day, star, &due, w, cx);
+                .with_defaults(plan, plan_day, star, due);
             if self.surface != Surface::Main {
                 editor.standalone()
             } else {
@@ -418,6 +418,7 @@ impl Page {
                         this.undo = undoable.then_some(previous);
                         this.board = board;
                         this.dialog = None;
+                        this.form.picker = None;
                         this.editor = None;
                         this.discard = None;
                         this.multi = false;
@@ -466,9 +467,9 @@ impl Page {
                                 w.focus(&this.inline.focus_handle(cx), cx);
                             }
                             Then::Compose(true) => {
-                                let draft = this.form.next_capture(cx);
+                                let draft = this.form.next_capture();
                                 this.open_dialog(Dialog::Compose, w, cx);
-                                this.form.restore_capture(draft, w, cx);
+                                this.form.restore_capture(draft, cx);
                             }
                             Then::Compose(false) if matches!(this.surface, Surface::Quick(_)) => {
                                 if from_review {

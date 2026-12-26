@@ -5,7 +5,8 @@ use session::Then;
 
 #[derive(Default, PartialEq)]
 struct Values {
-    text: [String; 5],
+    text: [String; 4],
+    due: Deadline,
     alarm_unit: u32,
     smart: model::SmartList,
     all_lists: bool,
@@ -17,14 +18,33 @@ struct Values {
     related: Vec<u64>,
 }
 
-pub(super) struct CaptureOptions(u64, bool, String);
+/// Clearing a recognized date is an explicit decision too. Keep it distinct
+/// from a draft that still follows the title's changing suggestion.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) enum Deadline {
+    #[default]
+    Suggested,
+    Chosen(Option<i64>),
+}
+
+impl Deadline {
+    pub fn resolve(self, suggested: Option<i64>) -> Option<i64> {
+        match self {
+            Self::Suggested => suggested,
+            Self::Chosen(value) => value,
+        }
+    }
+}
+
+pub(super) struct CaptureOptions(u64, bool, Deadline);
 
 pub(super) struct Form {
     pub incoming: Option<runtime::Transfer>,
     pub title: Input,
     pub notes: Input,
     pub date: Input,
-    pub time: Input,
+    pub due: Deadline,
+    pub picker: Option<planner::Picker>,
     pub extra: Input,
     pub star: bool,
     pub plan: bool,
@@ -33,7 +53,6 @@ pub(super) struct Form {
     pub color: u8,
     pub repeat: Option<Repeat>,
     pub related: Vec<u64>,
-    pub month: i64,
     pub preview: TitlePreview,
     pub list_open: bool,
     pub review: Option<report::Preview>,
@@ -51,7 +70,8 @@ impl Form {
             title: field("名称或任务标题", "", 1, w, cx),
             notes: field("备注", "添加补充说明（可选）", 3, w, cx),
             date: field("日期", "YYYY-MM-DD", 1, w, cx),
-            time: field("时间", "HH:mm", 1, w, cx),
+            due: Deadline::default(),
+            picker: None,
             extra: field("标签或间隔", "", 1, w, cx),
             incoming: None,
             star: false,
@@ -61,7 +81,6 @@ impl Form {
             color: 0,
             repeat: None,
             related: Vec::new(),
-            month: 0,
             preview: Default::default(),
             list_open: false,
             review: None,
@@ -73,18 +92,13 @@ impl Form {
             initial: Values::default(),
         }
     }
-    pub fn inputs(&self) -> [&Input; 5] {
-        [
-            &self.title,
-            &self.notes,
-            &self.date,
-            &self.time,
-            &self.extra,
-        ]
+    pub fn inputs(&self) -> [&Input; 4] {
+        [&self.title, &self.notes, &self.date, &self.extra]
     }
     fn values(&self, cx: &App) -> Values {
         Values {
             text: self.inputs().map(|input| input.read(cx).query().into()),
+            due: self.due,
             alarm_unit: self.alarm_unit,
             smart: self.smart.clone(),
             all_lists: self.all_lists,
@@ -114,7 +128,9 @@ impl Form {
                     | Dialog::SaveFilter
                     | Dialog::Template
             )
-        ) && (self.list != self.initial.list
+        ) && (self.due != self.initial.due
+            || self.picker.as_ref().is_some_and(planner::Picker::changed)
+            || self.list != self.initial.list
             || self.smart != self.initial.smart
             || (matches!(dialog, Some(Dialog::Smart(_) | Dialog::DeleteSmart(_)))
                 && self.all_lists != self.initial.all_lists)
@@ -133,13 +149,13 @@ impl Form {
                     field.composing() || field.query() != old
                 }))
     }
-    pub fn next_capture(&self, cx: &App) -> CaptureOptions {
-        CaptureOptions(self.list, self.plan, self.date.read(cx).query().into())
+    pub fn next_capture(&self) -> CaptureOptions {
+        CaptureOptions(self.list, self.plan, self.due)
     }
-    pub fn restore_capture(&mut self, opts: CaptureOptions, w: &mut Window, cx: &mut App) {
+    pub fn restore_capture(&mut self, opts: CaptureOptions, cx: &App) {
         self.list = opts.0;
         self.plan = opts.1;
-        input::sync_text(&self.date, &opts.2, w, cx);
+        self.due = opts.2;
         self.initial = self.values(cx);
     }
 }
@@ -165,7 +181,7 @@ pub(super) fn tags_text(task: &Task) -> String {
         .join(" ")
 }
 
-fn short_due(t: i64) -> String {
+pub(super) fn short_due(t: i64) -> String {
     if t.rem_euclid(1440) == 1439 {
         format_day(day(t))
     } else {
@@ -247,6 +263,8 @@ impl Page {
         self.error = None;
         let f = &mut self.form;
         f.star = false;
+        f.due = Deadline::default();
+        f.picker = None;
         f.plan_day = None;
         f.plan = !self.agenda.open && self.view == View::Today;
         f.list = self.filter.list.unwrap_or_default();
@@ -278,13 +296,15 @@ impl Page {
                 field.describe("标签或间隔", "")
             }
         });
-        let mut values = std::array::from_fn::<_, 5, _>(|_| String::new());
+        let mut values = std::array::from_fn::<_, 4, _>(|_| String::new());
         let mut focus = Some(0);
         match dialog {
             Dialog::Compose if self.agenda.open => {
                 f.plan_day = self.agenda.default_plan();
                 f.plan = f.plan_day.is_some();
-                values[2] = self.agenda.default_due();
+                if let Some(t) = self.agenda.default_due() {
+                    f.due = Deadline::Chosen(Some(t));
+                }
             }
             Dialog::Compose => {}
             Dialog::List(id) => {
@@ -308,7 +328,7 @@ impl Page {
                 f.all_lists = f.smart.list.is_none();
                 values[0] = f.smart.name.clone();
                 values[2] = f.smart.query.clone();
-                values[4] = f.smart.tag.clone();
+                values[3] = f.smart.tag.clone();
             }
             Dialog::SaveFilter | Dialog::Template => {}
             Dialog::Edit(id)
@@ -322,8 +342,8 @@ impl Page {
                         Dialog::Edit(_) => {
                             values[0] = task.title.clone();
                             values[1] = task.notes.clone();
-                            values[2] = task.due.map(short_due).unwrap_or_default();
-                            values[4] = tags_text(task);
+                            f.due = Deadline::Chosen(task.due);
+                            values[3] = tags_text(task);
                             f.list = task.list;
                             f.plan = task.plan == Some(day(self.at));
                             f.star = task.star;
@@ -332,7 +352,7 @@ impl Page {
                         Dialog::Relation(_) => f.related = task.deps.clone(),
                         Dialog::Repeat(_) => {
                             f.repeat = task.repeat;
-                            values[4] = if let Some(Repeat::After(n)) = task.repeat {
+                            values[3] = if let Some(Repeat::After(n)) = task.repeat {
                                 n.to_string()
                             } else {
                                 "1".into()
@@ -358,8 +378,8 @@ impl Page {
                     .unwrap_or(15);
                 let (m, unit) = alarms::duration_parts(minutes);
                 f.alarm_unit = unit;
-                values[4] = m.to_string();
-                focus = Some(4);
+                values[3] = m.to_string();
+                focus = Some(3);
             }
             Dialog::When(slot) => {
                 let existing = match slot {
@@ -381,16 +401,14 @@ impl Page {
                     }
                     DateSlot::Batch => None,
                 };
-                if let Some(t) = existing {
-                    values[2] = format_day(day(t));
-                    if !matches!(slot, DateSlot::Plan(_))
-                        && !(matches!(slot, DateSlot::Due(_)) && t.rem_euclid(1440) == 1439)
-                    {
-                        values[3] = format_time(t)[11..].to_owned();
-                    }
-                }
-                f.month = planner::first_of_month(day(existing.unwrap_or(self.at)));
-                focus = Some(2);
+                f.picker = Some(planner::Picker::for_slot(
+                    slot,
+                    existing,
+                    w,
+                    &self.dialog_first,
+                    &self.dialog_last,
+                ));
+                focus = None;
             }
             Dialog::Review => {
                 f.all_lists = self.filter.list.is_none();
@@ -444,6 +462,7 @@ impl Page {
             return;
         }
         self.dialog = None;
+        self.form.picker = None;
         self.form.review = None;
         self.menu = None;
         self.error = None;
@@ -517,9 +536,7 @@ impl Page {
                 }
                 task.notes = f.notes.read(cx).query().trim().to_owned();
                 task.list = f.list;
-                if editing || !f.date.read(cx).query().trim().is_empty() {
-                    task.due = parse_time(f.date.read(cx).query(), true)?;
-                }
+                task.due = f.due.resolve(task.due);
                 if !editing || f.plan != f.initial.plan {
                     task.plan = f.plan.then(|| f.plan_day.unwrap_or_else(|| day(now())));
                 }
@@ -553,21 +570,7 @@ impl Page {
                 Change::Edit(task)
             }
             Dialog::When(slot) => {
-                let d = f.date.read(cx).query().trim();
-                let h = f.time.read(cx).query().trim();
-                if d.is_empty() && !h.is_empty() {
-                    return Err("请同时选择日期".into());
-                }
-                if !d.is_empty()
-                    && h.is_empty()
-                    && matches!(slot, DateSlot::Reminder(_) | DateSlot::Extra(..))
-                {
-                    return Err("提醒需要具体时间，例如 09:30".into());
-                }
-                let value = parse_time(
-                    &format!("{d} {h}"),
-                    matches!(slot, DateSlot::Due(_) | DateSlot::Batch),
-                )?;
+                let value = f.picker.as_ref().ok_or("请选择日期")?.value;
                 let id = match slot {
                     DateSlot::Plan(id)
                     | DateSlot::Start(id)
@@ -693,15 +696,8 @@ impl Page {
             return;
         }
         if dialog == Dialog::When(DateSlot::Batch) {
-            let date = self.form.date.read(cx).query().trim();
-            let time = self.form.time.read(cx).query().trim();
-            if date.is_empty() && !time.is_empty() {
-                self.fail("请同时选择日期", cx);
-                return;
-            }
-            match parse_time(&format!("{date} {time}"), true) {
-                Ok(date) => self.open_dialog(Dialog::ConfirmBatch(Bulk::Due(date)), w, cx),
-                Err(e) => self.fail(e, cx),
+            if let Some(picker) = &self.form.picker {
+                self.open_dialog(Dialog::ConfirmBatch(Bulk::Due(picker.value)), w, cx);
             }
             return;
         }

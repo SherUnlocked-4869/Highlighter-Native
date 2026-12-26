@@ -475,7 +475,16 @@ pub(super) fn lookup(key: &str) -> Option<(&'static str, &'static str)> {
         "已保存的筛选条件无效或指向已移除的清单。" => ("A saved filter is invalid or refers to a removed list.", "已儲存的篩選條件無效或指向已移除的清單。"),
 
         // Dialogs and source previews
-        " · 以手填截止为准" => (" · Using your due date", " · 以手動填寫的截止時間為準"),
+        " · 以所选截止为准" => (" · Using selected deadline", " · 以所選截止為準"),
+        " · 已清除截止时间" => (" · Deadline cleared", " · 已清除截止時間"),
+        "请选择日期及时间" => ("Select date and time", "請選擇日期及時間"),
+        "请选择日期" => ("Select a date", "請選擇日期"),
+        "选择日期" => ("Choose date", "選擇日期"),
+        "选择时间" => ("Choose time", "選擇時間"),
+        "增加小时" => ("Increase hours", "增加小時"),
+        "减少小时" => ("Decrease hours", "減少小時"),
+        "增加分钟" => ("Increase minutes", "增加分鐘"),
+        "减少分钟" => ("Decrease minutes", "減少分鐘"),
         "以下后续任务会保留，只解除它们与此项的先后关系。" => ("The following tasks will stay. Only their dependency on this task will be removed.", "會保留以下後續任務，只解除它們與此項的先後關係。"),
         "永久删除后不能撤销。" => ("Permanent deletion cannot be undone.", "永久刪除後無法復原。"),
         "筛选名称" => ("Filter name", "篩選名稱"),

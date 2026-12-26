@@ -29,7 +29,9 @@ pub(crate) struct Import {
     reference: Option<Reference>,
     attach: bool,
     editor: Input,
-    date: Input,
+    due: Option<i64>,
+    picker: Option<planner::Picker>,
+    suspended: bool,
     close_focus: FocusHandle,
     save_focus: FocusHandle,
     draft: Draft,
@@ -50,6 +52,29 @@ pub(crate) struct Import {
 }
 
 impl EventEmitter<ImportEvent> for Import {}
+
+impl planner::Owner for Import {
+    fn picker(&mut self) -> &mut Option<planner::Picker> {
+        &mut self.picker
+    }
+
+    fn open_due(&mut self, picker: planner::Picker, cx: &mut Context<Self>) {
+        self.list_open = false;
+        self.picker = Some(picker);
+        cx.notify();
+    }
+
+    fn finish_picker(&mut self, apply: bool, w: &mut Window, cx: &mut Context<Self>) {
+        if let Some(picker) = self.picker.take()
+            && apply
+        {
+            self.due = picker.value;
+            self.error = None;
+        }
+        self.focus(w, cx);
+        cx.notify();
+    }
+}
 
 fn destinations(mut lists: Vec<List>, selected: u64) -> (Vec<List>, u64) {
     lists.retain(|list| list.id != 0);
@@ -103,17 +128,10 @@ impl Import {
             });
         })
         .detach();
-        let date = field("截止日期", "YYYY-MM-DD", 1, w, cx);
         cx.observe(&editor, |this, editor, cx| {
             let field = editor.read(cx);
             if !field.composing() && this.draft.sync(field.query()) {
                 this.changed(cx);
-            }
-        })
-        .detach();
-        cx.observe(&date, |this, _, cx| {
-            if this.error.take().is_some() {
-                cx.notify();
             }
         })
         .detach();
@@ -123,7 +141,9 @@ impl Import {
             attach: transfer.reference.is_some(),
             reference: transfer.reference,
             editor,
-            date,
+            due: None,
+            picker: None,
+            suspended: false,
             close_focus: cx.focus_handle().tab_index(0).tab_stop(true),
             save_focus: cx.focus_handle().tab_index(0).tab_stop(true),
             draft: Draft::new(raw),
@@ -164,25 +184,34 @@ impl Import {
         cx.notify();
     }
 
-    /// Keep unfinished date input visible and validate it only at submission.
     pub(crate) fn with_defaults(
         mut self,
         plan: bool,
         plan_day: Option<i64>,
         star: bool,
-        due: &str,
-        w: &mut Window,
-        cx: &mut Context<Self>,
+        due: Option<i64>,
     ) -> Self {
         self.plan = plan;
         self.plan_day = plan_day;
         self.star = star;
-        input::sync_text(&self.date, due, w, cx);
+        self.due = due;
         self
     }
 
+    // A deferred calendar must never cover the parent's leave prompt.
+    pub(super) fn suspend(&mut self, cx: &mut Context<Self>) {
+        self.suspended = true;
+        cx.notify();
+    }
+
     pub(crate) fn focus(&mut self, w: &mut Window, cx: &mut Context<Self>) {
-        w.focus(&self.editor.focus_handle(cx), cx);
+        self.suspended = false;
+        if let Some(picker) = &self.picker {
+            picker.focus(w, cx);
+        } else {
+            w.focus(&self.editor.focus_handle(cx), cx);
+        }
+        cx.notify();
     }
 
     pub(crate) fn failed(&mut self, message: String, cx: &mut Context<Self>) {
@@ -204,10 +233,8 @@ impl Import {
     }
 
     fn editing(&self, cx: &App) -> bool {
-        [&self.editor, &self.date].iter().any(|input| {
-            let field = input.read(cx);
-            field.composing() || field.selecting()
-        })
+        let field = self.editor.read(cx);
+        field.composing() || field.selecting() || self.picker.is_some()
     }
 
     fn submit(&mut self, cx: &mut Context<Self>) {
@@ -222,10 +249,6 @@ impl Import {
             Ok(value) => value,
             Err(message) => return self.failed(message, cx),
         };
-        let due = match parse_time(self.date.read(cx).query(), true) {
-            Ok(value) => value,
-            Err(message) => return self.failed(message, cx),
-        };
         let base = Task {
             source: self.source.clone(),
             reference: if self.attach {
@@ -234,7 +257,7 @@ impl Import {
                 None
             },
             list: self.list,
-            due,
+            due: self.due,
             plan: self
                 .plan
                 .then(|| self.plan_day.unwrap_or_else(|| day(now()))),
@@ -294,9 +317,6 @@ impl Import {
                 }
                 if self.editor.focus_handle(cx).is_focused(w) {
                     self.body_scroll.set_offset(gpui::point(px(0.), px(0.)));
-                    cx.notify();
-                } else if self.date.focus_handle(cx).is_focused(w) {
-                    self.body_scroll.scroll_to_bottom();
                     cx.notify();
                 }
             }

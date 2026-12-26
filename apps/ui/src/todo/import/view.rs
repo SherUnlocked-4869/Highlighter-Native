@@ -265,7 +265,9 @@ impl Import {
                                     })),
                             ),
                     )
-                    .when(!fit.narrow, |d| d.child(tag("截止日期", &self.date))),
+                    .when(!fit.narrow, |d| {
+                        d.child(planner::due_field(self.due, self.picker.is_some(), cx))
+                    }),
             )
             .when(self.list_open, |d| {
                 d.child(
@@ -286,7 +288,7 @@ impl Import {
                 )
             })
             .when(fit.narrow, |d| {
-                d.child(tag("截止日期", &self.date).flex_none())
+                d.child(planner::due_field(self.due, self.picker.is_some(), cx).flex_none())
             })
             .child(
                 row()
@@ -512,11 +514,20 @@ impl Render for Import {
             .justify_center()
             .text_size(px(13.))
             .text_color(rgb(c.ink))
+            .capture_key_down(cx.listener(|this, e, w, cx| {
+                if planner::key(this, e, w, cx) {
+                    cx.stop_propagation();
+                }
+            }))
             .on_key_down(cx.listener(Self::key))
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
             .on_click(|_, _, cx| cx.stop_propagation())
             .on_scroll(|_, _, cx| cx.stop_propagation())
             .child(panel)
+            .when_some(
+                self.picker.as_ref().filter(|_| !self.suspended),
+                |d, picker| d.child(picker.view(w, cx, None)),
+            )
     }
 }

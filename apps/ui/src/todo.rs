@@ -351,7 +351,11 @@ impl Page {
             return false;
         }
         if self.dirty(cx) {
+            self.menu = None;
             self.discard = Some(to);
+            if let Some(editor) = &self.editor {
+                editor.update(cx, |editor, cx| editor.suspend(cx));
+            }
             self.return_focus = w.focused(cx);
             w.focus(&self.keep_focus, cx);
             cx.notify();
@@ -379,6 +383,7 @@ impl Page {
         self.return_focus = None;
         self.editor = None;
         self.dialog = None;
+        self.form.picker = None;
         self.form.incoming = None;
         input::sync_text(&self.inline, "", w, cx);
         self.mark(cx);
@@ -607,6 +612,9 @@ impl Page {
             .any(|f| f.focus_handle(cx).is_focused(w) && f.read(cx).composing())
         {
             return false;
+        }
+        if planner::key(self, e, w, cx) {
+            return true;
         }
         if self.graph.is_some() && !self.modal() {
             return self.graph_key(e, w, cx);

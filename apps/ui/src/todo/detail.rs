@@ -36,7 +36,7 @@ fn setting(id: &'static str, name: &'static str, mark: &'static str, value: Div)
 }
 
 impl Page {
-    fn time_setting(&self, slot: DateSlot, value: Option<i64>, cx: &Context<Self>) -> Button {
+    fn time_setting(&self, slot: DateSlot, value: Option<i64>, cx: &Context<Self>) -> Div {
         let (key, label, g, empty) = match slot {
             DateSlot::Plan(_) => ("todo-plan-day", "计划日期", "\u{e787}", "未排期"),
             DateSlot::Start(_) => ("todo-start", "可做时间", "\u{e823}", "随时"),
@@ -63,11 +63,20 @@ impl Page {
                 }
             },
         );
-        setting(key, label, g, text(title).text_color(rgb(ink)))
-            .child(glyph("\u{e76c}", 10., rgb(c.outline)))
-            .on_click(
-                cx.listener(move |this, _, w, cx| this.open_dialog(Dialog::When(slot), w, cx)),
-            )
+        dates::trigger(
+            setting(key, label, g, text(title).text_color(rgb(ink))).child(glyph(
+                "\u{e70d}",
+                10.,
+                rgb(c.outline),
+            )),
+            cx,
+            move |this, anchor, w, cx| {
+                this.open_dialog(Dialog::When(slot), w, cx);
+                if let Some(picker) = &mut this.form.picker {
+                    picker.anchor = anchor;
+                }
+            },
+        )
     }
 
     fn relation_rows(&self, t: &Task, cx: &Context<Self>) -> Div {

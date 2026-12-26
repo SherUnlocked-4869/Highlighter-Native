@@ -10,6 +10,7 @@ mod agenda;
 mod alarms;
 mod desktop;
 mod graph;
+mod picker;
 mod queries;
 mod smart;
 pub(super) fn save_from(base: &Board, b: &mut Board) -> Result<Board, String> {
@@ -173,7 +174,13 @@ fn workbench() {
                 })
             });
             cx.run_until_parked();
-            let b = cx.debug_bounds("todo-dialog-body").expect("dialog body");
+            let selector = if matches!(dialog, Dialog::When(_)) {
+                assert!(cx.debug_bounds("todo-dialog-body").is_none());
+                "date-picker"
+            } else {
+                "todo-dialog-body"
+            };
+            let b = cx.debug_bounds(selector).expect("dialog or picker");
 
             assert!(f32::from(b.size.width) > 260.);
             assert!(f32::from(b.size.height) > 14.);
@@ -473,7 +480,7 @@ fn review_keyboard_and_continuation() {
             assert_eq!(p.form.title.read(cx).query(), "记录一\n记录二\n记录三");
             input::sync_text(&p.form.notes, "通用说明", w, cx);
             input::sync_text(&p.form.extra, "转入，工作 #工作", w, cx);
-            input::sync_text(&p.form.date, "2030-05-15", w, cx);
+            p.form.due = editor::Deadline::Chosen(parse_time("2030-05-15", true).unwrap());
             p.form.list = 1;
             w.focus(&p.form.title.focus_handle(cx), cx);
         })

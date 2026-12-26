@@ -83,11 +83,10 @@ impl Agenda {
         self.active().filter(|_| self.axis == Axis::Plan)
     }
 
-    pub fn default_due(&self) -> String {
+    pub fn default_due(&self) -> Option<i64> {
         self.active()
             .filter(|_| self.axis == Axis::Due)
-            .map(format_day)
-            .unwrap_or_default()
+            .map(|d| d * 1440 + 1439)
     }
 
     fn select(&mut self, date: Option<i64>) {
@@ -291,14 +290,14 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(a.default_plan(), Some(a.date));
-        assert!(a.default_due().is_empty());
+        assert!(a.default_due().is_none());
         a.axis = Axis::Due;
-        assert_eq!(a.default_due(), "2025-02-01");
+        assert_eq!(a.default_due(), Some(a.date * 1440 + 1439));
         assert_eq!(a.default_plan(), None);
         a.select(None);
-        assert!(a.default_due().is_empty());
+        assert!(a.default_due().is_none());
         a.select(Some(MIN));
         a.close();
-        assert!(a.default_due().is_empty());
+        assert!(a.default_due().is_none());
     }
 }

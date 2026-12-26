@@ -469,6 +469,7 @@ impl Render for Page {
             );
         }
         if let Some(dialog) = self.dialog
+            && !matches!(dialog, Dialog::When(_))
             && self.editor.is_none()
         {
             root = root.child(self.dialog_view(dialog, w, cx));
@@ -478,6 +479,17 @@ impl Render for Page {
         }
         if let Some(menu) = self.menu {
             root = root.child(self.menu_view(menu, w, cx));
+        }
+        if let Some(picker) = &self.form.picker
+            && self.editor.is_none()
+            && self.discard.is_none()
+            && !self.saving
+        {
+            let error = self
+                .error
+                .as_deref()
+                .filter(|_| matches!(self.dialog, Some(Dialog::When(_))));
+            root = root.child(picker.view(w, cx, error));
         }
         if let Some(editor) = &self.editor {
             root = root.child(editor.clone());

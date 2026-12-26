@@ -39,12 +39,12 @@ fn week_month_backlog_filters_and_date_defaults() {
     click(cx, "按截止");
     click(cx, "下个月");
     let due = cx.update(|_, cx| page.read(cx).agenda.default_due());
-    assert_ne!(due, format_day(day(now())));
+    assert_ne!(due.map(day), Some(day(now())));
     click(cx, "新建待办");
     cx.update(|_, cx| {
         let p = page.read(cx);
         assert!(!p.form.plan);
-        assert_eq!(p.form.date.read(cx).query(), due);
+        assert_eq!(p.form.due.resolve(None), due);
     });
     cx.simulate_input("排期测试");
     click(cx, "创建待办");
@@ -56,7 +56,7 @@ fn week_month_backlog_filters_and_date_defaults() {
             .iter()
             .find(|t| t.title == "排期测试")
             .unwrap();
-        assert_eq!(t.due, parse_time(&due, true).unwrap());
+        assert_eq!(t.due, due);
         assert_eq!(t.plan, None);
         assert!(p.agenda.open);
     });
@@ -73,7 +73,7 @@ fn week_month_backlog_filters_and_date_defaults() {
             .iter()
             .find(|t| t.title == "计划测试")
             .unwrap();
-        assert_eq!(t.plan, parse_time(&due, false).unwrap().map(day));
+        assert_eq!(t.plan, due.map(day));
         assert_eq!(t.due, None);
     });
     cx.simulate_keystrokes("escape");
@@ -188,7 +188,10 @@ fn invalid_drop_does_not_move_the_deadline_or_the_selection() {
     drag(cx, "准备材料", "2030-04-09");
     cx.update(|_, cx| {
         let p = page.read(cx);
-        assert_eq!(p.agenda.default_due(), "2030-04-10");
+        assert_eq!(
+            p.agenda.default_due(),
+            parse_time("2030-04-10", true).unwrap()
+        );
         assert_eq!(p.board.get(2).unwrap().due, Some(start + 90));
         assert!(p.error.is_some() && !p.saving);
         assert_eq!(p.board.revision, 0);
