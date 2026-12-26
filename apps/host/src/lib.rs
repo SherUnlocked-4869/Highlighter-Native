@@ -933,8 +933,8 @@ pub fn run(embedded: Option<async_channel::Sender<()>>) {
             DispatchMessageW(&msg);
         }
         surface::cancel_region_probe();
+        let pending_reminders = real_tray.then(|| reminders::stop(hwnd)).flatten();
         if real_tray {
-            reminders::stop(hwnd);
             proxy::shutdown();
             settings::log("exit");
         }
@@ -971,6 +971,11 @@ pub fn run(embedded: Option<async_channel::Sender<()>>) {
         local_search::shutdown();
         surface::finish_export();
         gallery::finish();
+        // Home may have held the operation guard during a backup or restart.
+        // Retry before publishing any new root or restored task library.
+        if let Some(receipts) = pending_reminders {
+            receipts.flush(state.setup_guard.as_ref());
+        }
         let installer = state.installer.take();
         let restart = state.change.take().map(settings::data::finish);
         CloseHandle(lock);

@@ -83,7 +83,15 @@ fn folders(root: &Path, create: bool) -> Result<Option<(File, File)>, String> {
     Ok(open_dir(&root.join(FOLDER), create)?.map(|dir| (hold, dir)))
 }
 
-fn read_file(path: &Path) -> Result<Board, String> {
+#[derive(Debug, PartialEq, Eq)]
+#[cfg_attr(test, derive(Default))]
+pub(super) struct Publication {
+    path: PathBuf,
+    file: Identity,
+    revision: u64,
+}
+
+fn open_file(path: &Path) -> Result<Option<(File, u64, Identity)>, String> {
     let file = match File::options()
         .read(true)
         .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
@@ -91,13 +99,20 @@ fn read_file(path: &Path) -> Result<Board, String> {
         .open(path)
     {
         Ok(f) => f,
-        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Board::default()),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
         Err(_) => return Err(INVALID.into()),
     };
-    let (len, _) = Identity::read(&file, false).map_err(|_| INVALID)?;
+    let (len, id) = Identity::read(&file, false).map_err(|_| INVALID)?;
     if len > MAX_BYTES {
         return Err(LARGE.into());
     }
+    Ok(Some((file, len, id)))
+}
+
+fn read_versioned(path: &Path) -> Result<(Board, Option<Publication>), String> {
+    let Some((file, len, id)) = open_file(path)? else {
+        return Ok((Board::default(), None));
+    };
     let mut bytes = Vec::with_capacity(len as usize);
     file.take(len + 1)
         .read_to_end(&mut bytes)
@@ -105,7 +120,17 @@ fn read_file(path: &Path) -> Result<Board, String> {
     if bytes.len() as u64 != len {
         return Err(INVALID.into());
     }
-    decode(&bytes)
+    let board = decode(&bytes)?;
+    let publication = Publication {
+        path: path.to_owned(),
+        file: id,
+        revision: board.revision,
+    };
+    Ok((board, Some(publication)))
+}
+
+fn read_file(path: &Path) -> Result<Board, String> {
+    read_versioned(path).map(|(board, _)| board)
 }
 
 fn decode(bytes: &[u8]) -> Result<Board, String> {
@@ -164,11 +189,19 @@ pub(crate) fn verify_sealed(bytes: &[u8]) -> Result<BackupScope, &'static str> {
         .ok_or(BACKUP_ERROR)
 }
 
-fn load_at(root: &Path) -> Result<Board, String> {
+fn load_versioned(root: &Path) -> Result<(Board, Option<Publication>), String> {
     let Some(_guard) = folders(root, false)? else {
-        return Ok(Board::default());
+        return Ok((Board::default(), None));
     };
-    read_file(&root.join(FOLDER).join(FILE))
+    read_versioned(&root.join(FOLDER).join(FILE))
+}
+
+pub(super) fn reminder_snapshot() -> Result<(Board, Option<Publication>), String> {
+    load_versioned(&root()?)
+}
+
+fn load_at(root: &Path) -> Result<Board, String> {
+    load_versioned(root).map(|(board, _)| board)
 }
 
 pub fn load() -> Result<Board, String> {
@@ -264,6 +297,48 @@ fn write_at<T>(
         before,
         after,
     })
+}
+
+impl Publication {
+    fn matches_file(&self) -> Result<(), String> {
+        match open_file(&self.path)? {
+            Some((_, _, id)) if id == self.file => Ok(()),
+            _ => Err(CONFLICT.into()),
+        }
+    }
+
+    fn finish_at(&self, root: &Path, apply: impl FnOnce(&mut Board)) -> Result<(), String> {
+        if root.join(FOLDER).join(FILE) != self.path {
+            return Err(CONFLICT.into());
+        }
+        // Never create a data root or a task file during shutdown. Verify
+        // before opening the writer lock, then again under that lock.
+        let _dirs = folders(root, false)?.ok_or(CONFLICT)?;
+        self.matches_file()?;
+        write_at(root, |board| {
+            if board.revision != self.revision {
+                return Err(CONFLICT.into());
+            }
+            self.matches_file()?;
+            apply(board);
+            Ok(())
+        })?;
+        Ok(())
+    }
+
+    /// Use the installer's existing operation guard when it owns shutdown.
+    /// Other exits acquire the same maintenance gate after the UI releases it.
+    pub(super) fn finish(
+        self,
+        setup_guard: Option<&std::os::windows::io::OwnedHandle>,
+        apply: impl FnOnce(&mut Board),
+    ) -> Result<(), String> {
+        let _guard = setup_guard
+            .is_none()
+            .then(settings::data::try_operation)
+            .transpose()?;
+        self.finish_at(&root()?, apply)
+    }
 }
 
 fn transaction<T>(f: impl FnOnce(&mut Board) -> Result<T, String>) -> Result<Commit<T>, String> {

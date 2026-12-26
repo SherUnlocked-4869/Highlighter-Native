@@ -3,6 +3,7 @@
 //! supply a title, force delivery of a future reminder or mark a task done.
 use super::*;
 use crate::home;
+use crate::todo::store::Publication;
 use plan::{Plan, Receipt};
 use std::{
     cell::Cell,
@@ -35,6 +36,7 @@ struct Owner {
     // Keep receipts in memory until the protected store acknowledges them.
     // A busy writer cannot cause the notification to be submitted twice.
     sent: Vec<Receipt>,
+    publication: Option<Publication>,
     latest: Vec<Receipt>,
     shown: Option<Instant>,
     outstanding: Vec<Receipt>,
@@ -143,6 +145,7 @@ impl Owner {
             return None;
         };
         self.sent.clear();
+        self.publication = None;
         if !enabled() {
             return None;
         }
@@ -198,6 +201,22 @@ impl Owner {
             &self.outstanding
         };
         items.iter().map(|&(id, _)| id).collect()
+    }
+
+    fn finish(mut self) -> Option<Closing> {
+        if let Some(job) = self.job.take() {
+            let _ = job.thread.join();
+            if matches!(job.result.try_recv(), Ok(Ok(_))) {
+                return None;
+            }
+        }
+        if self.sent.is_empty() {
+            return None;
+        }
+        Some(Closing {
+            publication: self.publication?,
+            sent: self.sent,
+        })
     }
 }
 
@@ -259,6 +278,7 @@ pub(crate) fn checked(hwnd: HWND) {
     let sent = notice::show(hwnd, &plan.text());
     OWNER.with_borrow_mut(|s| {
         if sent {
+            s.publication = plan.publication;
             s.delivered(plan.due, Instant::now());
             s.begin(hwnd);
         } else {
@@ -267,15 +287,26 @@ pub(crate) fn checked(hwnd: HWND) {
     });
 }
 
-pub(crate) fn stop(hwnd: HWND) {
+pub(crate) struct Closing {
+    publication: Publication,
+    sent: Vec<Receipt>,
+}
+
+impl Closing {
+    pub(crate) fn flush(self, setup_guard: Option<&std::os::windows::io::OwnedHandle>) {
+        // Best effort on the exact original file only. A locked, replaced
+        // or incompatible library must stay untouched, even on shutdown.
+        let _ = self
+            .publication
+            .finish(setup_guard, |board| plan::acknowledge(board, &self.sent));
+    }
+}
+
+pub(crate) fn stop(hwnd: HWND) -> Option<Closing> {
     let mut owner = OWNER.take();
     owner.cancel(hwnd);
     notice::remove(hwnd);
-    if let Some(job) = owner.job.take() {
-        // A worker never waits for a window message. Finish any pending
-        // receipt before closing the data root for migration or shutdown.
-        let _ = job.thread.join();
-    }
+    owner.finish()
 }
 
 pub(crate) fn append(menu: HMENU) -> bool {
@@ -308,6 +339,31 @@ pub(crate) fn open(hwnd: HWND, clicked: bool) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn shutdown_keeps_only_receipts_whose_write_was_not_confirmed() {
+        let pending = || Owner {
+            sent: vec![(4, 25)],
+            publication: Some(Publication::default()),
+            ..Default::default()
+        };
+        assert!(Owner::default().finish().is_none());
+        assert_eq!(pending().finish().unwrap().sent, [(4, 25)]);
+        for status in [None, Some(false), Some(true)] {
+            let mut owner = pending();
+            let (tx, result) = mpsc::sync_channel(1);
+            let thread = std::thread::spawn(move || {
+                if let Some(success) = status {
+                    let result = success
+                        .then(|| Plan::inspect(&Default::default(), 0))
+                        .ok_or(());
+                    let _ = tx.send(result);
+                }
+            });
+            owner.job = Some(Job { result, thread });
+            assert_eq!(owner.finish().is_none(), status == Some(true));
+        }
+    }
 
     #[test]
     fn long_data_locks_do_not_end_retry_or_discard_pending_receipts() {

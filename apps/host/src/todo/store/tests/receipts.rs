@@ -241,3 +241,75 @@ fn malformed_snoozes_fail_live_and_backup_validation_without_overwriting_the_fil
         assert_eq!(fs::read(&path).unwrap(), bytes.data());
     }
 }
+
+#[test]
+fn shutdown_after_a_busy_writer_commits_once_to_the_original_version() {
+    let (s, base, a, z) = seed();
+    let (_, publication) = load_versioned(&s.0).unwrap();
+    let publication = publication.unwrap();
+    let busy = File::options()
+        .read(true)
+        .share_mode(0)
+        .open(s.0.join(FOLDER).join(WRITER))
+        .unwrap();
+    assert!(
+        publication
+            .finish_at(&s.0, |_| panic!("writer is busy"))
+            .is_err()
+    );
+    assert_eq!(load_at(&s.0).unwrap(), base);
+    drop(busy);
+    publication
+        .finish_at(&s.0, |b| {
+            let t = b.get_mut(a).unwrap();
+            t.notified = t.remind;
+        })
+        .unwrap();
+    let saved = load_at(&s.0).unwrap();
+    assert_eq!(saved.revision, base.revision + 1);
+    assert_eq!(saved.due_reminders(100), [z]);
+    assert!(
+        publication
+            .finish_at(&s.0, |_| panic!("already replaced"))
+            .is_err()
+    );
+    assert_eq!(load_at(&s.0).unwrap(), saved);
+}
+
+#[test]
+fn shutdown_never_redirects_receipts_to_a_restored_moved_or_missing_library() {
+    let (source, _, _, _) = seed();
+    let (other, other_board, _, _) = seed();
+    let (_, publication) = load_versioned(&source.0).unwrap();
+    let publication = publication.unwrap();
+    let refuse = |root: &Path| {
+        assert!(
+            publication
+                .finish_at(root, |_| panic!("wrong library"))
+                .is_err()
+        );
+    };
+    refuse(&other.0);
+    assert_eq!(load_at(&other.0).unwrap(), other_board);
+
+    let path = source.0.join(FOLDER).join(FILE);
+    let saved = path.with_extension("prior");
+    fs::rename(&path, &saved).unwrap();
+    refuse(&source.0);
+    assert!(!path.exists());
+    // A different file may contain identical IDs, times and board revision.
+    let replacement = fs::read(other.0.join(FOLDER).join(FILE)).unwrap();
+    fs::write(&path, &replacement).unwrap();
+    refuse(&source.0);
+    assert_eq!(fs::read(&path).unwrap(), replacement);
+
+    let (_, mut changed) = load_versioned(&source.0).unwrap();
+    let wrong_version = changed.as_mut().unwrap();
+    wrong_version.revision += 1;
+    assert!(
+        wrong_version
+            .finish_at(&source.0, |_| panic!("stale revision"))
+            .is_err()
+    );
+    assert_eq!(fs::read(&path).unwrap(), replacement);
+}

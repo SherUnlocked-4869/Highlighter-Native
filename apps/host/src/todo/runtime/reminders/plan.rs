@@ -1,5 +1,5 @@
-//! A scan sees one complete board. Only active IDs/times and a single
-//! explicitly visible title may outlive it in the tray process.
+//! A scan sees one complete board. Keep its file identity, active IDs and
+//! times, and at most one explicitly visible title for shell delivery.
 use crate::{
     todo::{self, Board, Task},
     usage::time,
@@ -14,6 +14,7 @@ pub(super) struct Plan {
     pub all: Vec<Receipt>,
     pub due: Vec<Receipt>,
     pub next: Option<i64>,
+    pub publication: Option<todo::store::Publication>,
     title: Option<String>,
     waiting: bool,
 }
@@ -53,6 +54,7 @@ impl Plan {
             all,
             due,
             next,
+            publication: None,
             title,
             waiting,
         }
@@ -90,7 +92,7 @@ impl Plan {
 /// The shell already accepted these reminders. A concurrent completion or
 /// move to trash must keep its receipt in case the user restores the task.
 /// Never recreate a removed task or acknowledge a changed schedule.
-fn acknowledge(board: &mut Board, sent: &[Receipt]) {
+pub(super) fn acknowledge(board: &mut Board, sent: &[Receipt]) {
     let times = sent.iter().copied().collect::<HashMap<_, _>>();
     for task in &mut board.tasks {
         if times.get(&task.id).is_some_and(|&t| task.remind == Some(t)) {
@@ -100,15 +102,22 @@ fn acknowledge(board: &mut Board, sent: &[Receipt]) {
 }
 
 pub(super) fn read(sent: &[Receipt]) -> Result<Plan, ()> {
-    if sent.is_empty() {
-        let board = todo::load().map_err(|_| ())?;
-        return Ok(Plan::inspect(&board, todo::now()));
+    if !sent.is_empty() {
+        let updated = todo::update(|board| {
+            acknowledge(board, sent);
+            Ok(Plan::inspect(board, todo::now()))
+        })
+        .map_err(|_| ())?;
+        if updated.due.is_empty() {
+            return Ok(updated);
+        }
+        // A second batch fell due during the receipt write. It belongs to
+        // the newly committed file, never the version that was just replaced.
     }
-    todo::update(|board| {
-        acknowledge(board, sent);
-        Ok(Plan::inspect(board, todo::now()))
-    })
-    .map_err(|_| ())
+    let (board, publication) = todo::store::reminder_snapshot().map_err(|_| ())?;
+    let mut plan = Plan::inspect(&board, todo::now());
+    plan.publication = publication;
+    Ok(plan)
 }
 
 /// Windows accepts timers of at most USER_TIMER_MAXIMUM milliseconds.
