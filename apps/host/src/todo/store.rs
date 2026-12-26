@@ -448,6 +448,62 @@ mod tests {
     }
 
     #[test]
+    fn saved_date_ranges_and_creation_times_survive_an_encrypted_store_upgrade() {
+        use crate::todo::{DateRange, Filter, Sort, View, day};
+        let sample = Sample::new();
+        let old = sample.seed();
+        let path = sample.0.join(FOLDER).join(FILE);
+        let original = fs::read(&path).unwrap();
+        // The seed has no creation field. Merely opening the old file must
+        // neither rewrite it nor attribute the time of upgrade to an old item.
+        let mut b = load_at(&sample.0).unwrap();
+        assert_eq!(b.get(1).unwrap().created, None);
+        assert_eq!(fs::read(&path).unwrap(), original);
+        let list = b.add_list("SYNTHETIC LIST", 2).unwrap();
+        let due = 30_000_000;
+        let id = b
+            .add(Task {
+                title: "SYNTHETIC NEW ITEM".into(),
+                due: Some(due),
+                list,
+                tags: vec!["A".into()],
+                ..Default::default()
+            })
+            .unwrap();
+        let stamp = b.get(id).unwrap().created.unwrap();
+        b.filters.push(Filter {
+            name: "SYNTHETIC RANGES".into(),
+            tag: "A".into(),
+            query: "new".into(),
+            due_range: Some(DateRange::between(day(due) - 1, day(due))),
+            created_range: Some(DateRange::between(day(stamp), day(stamp))),
+            ..Default::default()
+        });
+        let before = write_at(&sample.0, |cur| apply(cur, Some(&old), &b))
+            .unwrap()
+            .before;
+        assert_eq!(before, old);
+        let restored = load_at(&sample.0).unwrap();
+        assert!(restored.same_content(&b));
+        assert_eq!(restored.get(1).unwrap().created, None);
+        assert_eq!(restored.get(id).unwrap().created, Some(stamp));
+        assert_eq!(restored.lists[0].created, b.lists[0].created);
+        assert_eq!(
+            restored.ids(View::All, Sort::Due, &restored.filters[0], stamp),
+            [id]
+        );
+        assert_eq!(
+            backup_scope(&path).unwrap(),
+            Some(BackupScope {
+                tasks: 2,
+                lists: 1,
+                filters: 1,
+                ..Default::default()
+            })
+        );
+    }
+
+    #[test]
     fn no_create_on_read_account_protection_and_stale_writer() {
         let sample = Sample::new();
         assert_eq!(load_at(&sample.0).unwrap(), Board::default());
