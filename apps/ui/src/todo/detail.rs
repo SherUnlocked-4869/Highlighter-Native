@@ -98,6 +98,15 @@ impl Page {
                 .child(bold(tr("先后关系")).ml(px(7.)))
                 .child(fill())
                 .child(
+                    button("todo-graph", "关系图", "\u{e8f1}")
+                        .px(px(4.))
+                        .text_size(px(12.))
+                        .text_color(rgb(c.link))
+                        .on_click(
+                            cx.listener(move |this, _, w, cx| this.open_graph(Some(id), w, cx)),
+                        ),
+                )
+                .child(
                     button("todo-link", "添加关系", "\u{e710}")
                         .text_color(rgb(c.link))
                         .text_size(px(12.))

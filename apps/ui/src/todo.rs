@@ -24,6 +24,7 @@ mod dialogs;
 mod editor;
 #[cfg(all(test, todo_view_tests))]
 mod fixture;
+mod graph;
 pub(crate) mod import;
 mod menus;
 mod page;
@@ -142,6 +143,7 @@ pub(crate) struct Page {
     smart: Option<u64>,
     rows: Timeline,
     agenda: agenda::Agenda,
+    graph: Option<graph::Graph>,
     selected: Option<u64>,
     multi: bool,
     checked: HashSet<u64>,
@@ -228,6 +230,7 @@ impl Page {
             smart: None,
             rows: Timeline::new(),
             agenda: Default::default(),
+            graph: None,
             selected: None,
             multi: false,
             checked: HashSet::new(),
@@ -397,6 +400,7 @@ impl Page {
             return;
         }
         self.agenda.close();
+        self.graph = None;
         self.smart = None;
         self.view = view;
         self.selected = None;
@@ -456,6 +460,7 @@ impl Page {
             self.fail("找不到此任务", cx);
             return;
         };
+        self.graph = None;
         if !self.rows.ids.contains(&id) {
             self.agenda.close();
             self.view = if task.trash.is_some() {
@@ -606,6 +611,9 @@ impl Page {
             .any(|f| f.focus_handle(cx).is_focused(w) && f.read(cx).composing())
         {
             return false;
+        }
+        if self.graph.is_some() && !self.modal() {
+            return self.graph_key(e, w, cx);
         }
         if key == "escape" {
             if self.menu.take().is_some() {

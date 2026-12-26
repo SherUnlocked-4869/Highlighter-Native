@@ -63,6 +63,7 @@ impl Page {
                             .child(muted(self.rows.smart.count(id).to_string()))
                             .on_click(timeline::click(&weak, move |this, w, cx| {
                                 cx.emit(Event::DismissDrawer);
+                                this.graph = None;
                                 this.selected = None;
                                 this.view = View::All;
                                 this.menu = None;

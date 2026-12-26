@@ -348,6 +348,10 @@ impl Page {
             );
         }
         d = d
+            .child(
+                choice("todo-all-graphs", tr("依赖关系图"), false)
+                    .on_click(cx.listener(|this, _, w, cx| this.open_graph(None, w, cx))),
+            )
             .child(self.menu_dialog("todo-templates", "任务模板", Dialog::Templates, cx))
             .child(self.menu_dialog("todo-review", "回顾与导出", Dialog::Review, cx))
             .child(line());

@@ -244,6 +244,7 @@ impl Page {
         if self.selected.is_some_and(|id| !rows.ids.contains(&id)) {
             self.selected = None;
         }
+        self.sync_graph(false, cx);
         if self.surface == Surface::Main {
             cx.emit(Event::Sidebar);
         }

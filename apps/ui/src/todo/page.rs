@@ -458,6 +458,9 @@ impl Page {
 
     fn main_page(&self, w: &Window, cx: &mut Context<Self>) -> Div {
         let l = layout(w);
+        if let Some(g) = &self.graph {
+            return self.graph_view(g, l, w, cx);
+        }
         let selected = self.selected.and_then(|id| self.rows.task(&self.board, id));
         let tasks = if self.agenda.open {
             self.agenda_view(l, w, cx)

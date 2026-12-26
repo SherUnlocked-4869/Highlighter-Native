@@ -9,6 +9,7 @@ static FAIL: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(
 mod agenda;
 mod alarms;
 mod desktop;
+mod graph;
 mod smart;
 pub(super) fn save_from(base: &Board, b: &mut Board) -> Result<Board, String> {
     if FAIL.load(std::sync::atomic::Ordering::Relaxed) {
