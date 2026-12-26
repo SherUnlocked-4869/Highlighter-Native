@@ -73,7 +73,7 @@
 <a id="todo-enhancements"></a>
 ## 待办增强建议
 
-按后续清单的原顺序，前六项已接入原生界面和本地数据层。0.9.4.3 安装包和上方网页原型仍是首版。入口、限制与测试步骤见[原生验收记录](todo/validation.md#todo-enhancements)。
+前六项已纳入 [Setup 0.9.4.4](progress.md#todo-enhancements-setup-20261226)。0.9.4.3 安装包和上方网页原型仍是首版。入口、限制与测试步骤见[原生验收记录](todo/validation.md#todo-enhancements)。
 
 | 顺序 | 功能 | 已实现的操作 |
 |---|---|---|

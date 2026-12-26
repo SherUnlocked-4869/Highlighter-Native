@@ -1,9 +1,19 @@
 # 开发进度 · Windows 11 x64
 
+<a id="todo-enhancements-setup-20261226"></a>
+## 2026-12-26 23:25 · 待办增强版 Setup 0.9.4.4
+
+[Windows x64 安装包](../dist/history/0.9.4-20261226.2324.00004/Highlighter-Native-Setup-0.9.4-x64.exe) · [SHA-256](../dist/history/0.9.4-20261226.2324.00004/Highlighter-Native-Setup-0.9.4-x64.exe.sha256) · [构建清单](../dist/history/0.9.4-20261226.2324.00004/build.json)。构建号 `20261226.2324.00004`，源码 `89f0d80473a6`，构建输入 `clean`。安装包 37,404,476 字节，SHA-256 为 `1f39fc25fb82a3c6f1eeb51d1063aa03d45500e6557686d1ae961985a83ccaa9`。
+
+- **范围**　包含首版待办 01–19、[六项增强](#todo-enhancements)及相应使用说明。[0.9.4.3 归档](#todo-setup-20261226)保留，已核对旧包和校验文件与原下载件一致。
+- **制包**　构建标识与静态检查通过，29 个模拟退出场景通过，包含未保存待办草稿。`tools/setup/build.ps1 -VerifyPayload` 离线锁定依赖编译，17 项文件哈希校验通过。安装器、主窗和宿主的文件版本、构建号与源码标识一致。
+- **独立核验**　7-Zip 完整性测试和解包通过。5 个 x64 程序与 Release 逐字节一致，主窗和随包使用说明含六项增强文案。核对了 3 个 OCR 模型、运行库、图标、许可、独立生成的第三方声明（294 个第三方 Rust 包、214 份去重文本）和电量读取器源码 ZIP 的 142 个文件。
+- **实机待确认**　安装包未签名，保留手选目录。未安装、启动产品或推送。试用前请在备份中选中「待办清单」，详见[升级兼容性及六项验收](todo/validation.md#todo-enhancements)。
+
 <a id="todo-enhancements"></a>
 ## 2026-12-26 · 待办功能增强 1–6
 
-按[功能清单](todo-feature-list.md#todo-enhancements)中的顺序，六项增强均已在原生程序实现。代码范围 `2480714..36b5fce`，详见[六项使用与实机核验步骤](todo/validation.md#todo-enhancements)。本轮没有制作 Setup、安装、启动正式程序或推送远端。0.9.4.3 安装包仍对应下方首版记录。
+按[功能清单](todo-feature-list.md#todo-enhancements)中的顺序，六项增强均已在原生程序实现。代码范围 `2480714..36b5fce`，详见[六项使用与实机核验步骤](todo/validation.md#todo-enhancements)。开发验证后另行构建 [Setup 0.9.4.4](#todo-enhancements-setup-20261226)。0.9.4.3 安装包仍对应下方首版记录。
 
 | 内容 | 本地提交 | 实现和约束 |
 |---|---|---|

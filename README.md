@@ -24,7 +24,7 @@ Windows 11 x64 桌面应用，使用 Rust、GPUI 和 Win32 重写 Highlighter。
 
 **待办清单已纳入 0.9.4.3。** 在「工作区 → 待办清单」查看下一步可做的任务。用托盘「快记待办」记一句话，或把划词、剪贴板、截图识字和录屏标记转成任务。见[功能清单与原型](docs/todo-feature-list.md)和[原生实现与验收记录](docs/todo/validation.md)。
 
-**待办后续开发**　当前源码增加周历和月历、拖动排期、智能清单、多次提醒、小窗透明度与贴边收起、依赖关系图。已制作的 0.9.4.3 安装包未包含这六项。见[新版使用与核验步骤](docs/todo/validation.md#todo-enhancements)。
+**0.9.4.4 待办增强**　新增周历和月历、拖动排期、智能清单、多次提醒、小窗透明度与贴边收起、依赖关系图。见[新版使用与核验步骤](docs/todo/validation.md#todo-enhancements)。
 
 **12 月 26 日交付**　[GitHub 同类项目调研](docs/experience-20261226/README.md)中的 21 项改进已按[五批计划](docs/experience-20261226/development-plan.md#status)纳入 0.9.4.2。包括长截图遮挡暂停、录音中断保全、截图切屏、选段翻译、按筛选清理剪贴板、历史找不同、仅录目标应用声音和贴图编组。详见[逐项验收与未测边界](docs/experience-20261226/validation.md)。
 
@@ -42,7 +42,7 @@ Windows 11 x64 桌面应用，使用 Rust、GPUI 和 Win32 重写 Highlighter。
 
 ## 现有版本
 
-- [Highlighter Native 0.9.4.3 安装包](dist/Highlighter-Native-Setup-0.9.4-x64.exe) · [SHA-256](dist/Highlighter-Native-Setup-0.9.4-x64.exe.sha256) · [构建记录](docs/progress.md#todo-setup-20261226)。构建号 `20261226.2143.00003`，本地未签名。向导允许手动选择目录。升级前请先保存工作，特别是 0.9.4.1 中的截图标注、白板和长图。
+- [Highlighter Native 0.9.4.4 安装包](dist/Highlighter-Native-Setup-0.9.4-x64.exe) · [SHA-256](dist/Highlighter-Native-Setup-0.9.4-x64.exe.sha256) · [构建记录](docs/progress.md#todo-enhancements-setup-20261226)。构建号 `20261226.2324.00004`，本地未签名。向导允许手动选择目录。升级前请保存工作，在「设置 → 数据与备份」勾选「待办清单」备份。写入智能清单或新提醒后，0.9.4.3 无法读取新增字段，回退时需要升级前的备份。
 - 单文件备份 `.hnbackup` 绑定当前 Windows 账户，可另设密码。密码无法找回，不支持跨账户恢复。可在「设置 → 数据与备份」预览未加密原版 ZIP 中的截图并选择导入。普通目录备份中的截图、缩略图、标签和识别文字均为明文。
 - [0.9.4.3 的主窗导航](apps/ui/src/home/navigation.rs)在「工作区」加入待办清单后，共有 8 个主入口和 16 个设置入口。原有的快捷操作、截图历史、录屏、剪贴板历史、本地搜索、用量统计和设备电量入口保留。独立 AI 对话页和独立翻译页继续排除。
 - 「设置 → 快捷键」增加「快记待办」后共 [28 条](apps/host/src/home.rs)。快记和本地搜索默认不绑定，旧版升级保留已有选择。Ctrl+K 可搜索，Shift+Enter 定位改键。Ctrl+Shift+F10 可退出全部贴图穿透。
@@ -51,6 +51,7 @@ Windows 11 x64 桌面应用，使用 Rust、GPUI 和 Win32 重写 Highlighter。
 
 ### 历史版本
 
+- [Highlighter Native 0.9.4.3 安装包](dist/history/0.9.4-20261226.2143.00003/Highlighter-Native-Setup-0.9.4-x64.exe) · [SHA-256](dist/history/0.9.4-20261226.2143.00003/Highlighter-Native-Setup-0.9.4-x64.exe.sha256) · [构建记录](docs/progress.md#todo-setup-20261226)。构建号 `20261226.2143.00003`，含首版待办，未签名。
 - [Highlighter Native 0.9.4.1 安装包](dist/history/0.9.4-20261225.1806.00001/Highlighter-Native-Setup-0.9.4-x64.exe) · [SHA-256](dist/history/0.9.4-20261225.1806.00001/Highlighter-Native-Setup-0.9.4-x64.exe.sha256) · [构建记录](docs/progress.md#experience-setup-20261225)。构建号 `20261225.1806.00001`，未签名。
 - [Highlighter Native 0.9.3.21 安装包](dist/history/0.9.3-20261225.1435.00021/Highlighter-Native-Setup-0.9.3-x64.exe) · [SHA-256](dist/history/0.9.3-20261225.1435.00021/Highlighter-Native-Setup-0.9.3-x64.exe.sha256)。已核对 17 项包内文件，含 MITNC-1.1 许可及截图、划词工具栏文字优化。未签名。
 
