@@ -51,16 +51,21 @@ fn payload(tag: [u8; 8], bytes: &[u8]) -> Option<&[u8]> {
 struct View {
     address: MEMORY_MAPPED_VIEW_ADDRESS,
     len: usize,
+    writable: bool,
 }
 
 impl View {
     fn new(handle: &OwnedHandle, len: usize, access: u32) -> Option<Self> {
         let address = unsafe { MapViewOfFile(handle.as_raw_handle(), access, 0, 0, len) };
-        (!address.Value.is_null()).then(|| Self { address, len })
+        (!address.Value.is_null()).then(|| Self {
+            address,
+            len,
+            writable: access & FILE_MAP_WRITE != 0,
+        })
     }
 
     fn write(&self, bytes: &[u8]) -> bool {
-        if bytes.len() > self.len {
+        if !self.writable || bytes.len() > self.len {
             return false;
         }
         unsafe {
@@ -121,6 +126,7 @@ fn send(panel: HWND, msg: u32, bytes: &[u8]) -> Option<(View, usize)> {
             || GetWindowThreadProcessId(panel, &mut owner) == 0
             || owner != std::process::id()
             || (msg == REQUEST && GetForegroundWindow() != panel)
+            || !GetPropW(panel, PROPERTY).is_null()
             || SetPropW(panel, PROPERTY, mapping.as_raw_handle()) == 0
         {
             return None;
@@ -359,8 +365,48 @@ mod tests {
         let input = View::new(&mapping, REPLY_LEN, FILE_MAP_READ).unwrap();
         assert!(output.write(&reply));
         assert!(!output.write(&vec![1; REPLY_LEN + 1]));
+        assert!(!input.write(b"rejected"));
         assert!(input.read(REPLY_LEN + 1).is_none());
         assert_eq!(ids(&input.read(REPLY_LEN).unwrap()), Some(all));
+    }
+
+    #[test]
+    fn a_published_section_is_consumed_once_with_only_the_requested_rights() {
+        // Message-only test window. No desktop, product or clipboard access.
+        let panel = unsafe {
+            CreateWindowExW(
+                0,
+                w!("STATIC"),
+                w!(""),
+                0,
+                0,
+                0,
+                0,
+                0,
+                HWND_MESSAGE,
+                null_mut(),
+                null_mut(),
+                null_mut(),
+            )
+        };
+        assert!(!panel.is_null());
+        let map = mapping(REPLY_LEN).unwrap();
+        let sender = View::new(&map, REPLY_LEN, FILE_MAP_WRITE).unwrap();
+        let pid = std::process::id();
+        for writing in [false, true] {
+            let bytes = packet(if writing { EMPTY } else { COMMAND }, &[]);
+            assert!(sender.write(&bytes));
+            assert_ne!(unsafe { SetPropW(panel, PROPERTY, map.as_raw_handle()) }, 0);
+            let peer = copy_section(panel, pid, REPLY_LEN, writing).unwrap();
+            assert!(copy_section(panel, pid, REPLY_LEN, writing).is_none());
+            assert_eq!(peer.read(HEADER).unwrap(), bytes);
+            let answer = id_packet(&[17]).unwrap();
+            assert_eq!(peer.write(&answer), writing);
+            if writing {
+                assert_eq!(ids(&sender.read(answer.len()).unwrap()), Some(vec![17]));
+            }
+        }
+        unsafe { DestroyWindow(panel) };
     }
 
     #[test]
