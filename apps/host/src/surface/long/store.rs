@@ -108,8 +108,8 @@ pub(super) struct Roll {
     thumb_rows: usize,
 }
 
-fn archive_requested(skip_history: bool, global: bool) -> bool {
-    !skip_history && global
+fn archive_requested(skip_history: bool, global: impl FnOnce() -> bool) -> bool {
+    !skip_history && global()
 }
 impl Roll {
     pub(super) fn len(&self) -> usize {
@@ -393,7 +393,7 @@ impl Roll {
         self.source.read(|bytes| {
             // Use the exact trimmed scanlines during the first encode. The
             // live stitch preview has already discarded most of the detail.
-            let history = archive_requested(skip_history, gallery::enabled());
+            let history = archive_requested(skip_history, gallery::enabled);
             let mut thumbnail =
                 (history && w * h <= 33_554_432).then(|| gallery::ThumbnailBuilder::new(w, h));
             let reuse = thumbnail.is_some();
@@ -423,10 +423,11 @@ mod tests {
 
     #[test]
     fn one_capture_can_only_restrict_history() {
-        assert!(archive_requested(false, true));
-        assert!(!archive_requested(true, true));
-        assert!(!archive_requested(false, false));
-        assert!(!archive_requested(true, false));
+        assert!(archive_requested(false, || true));
+        assert!(!archive_requested(false, || false));
+        assert!(!archive_requested(true, || panic!(
+            "skip must not read preferences"
+        )));
     }
 
     #[test]

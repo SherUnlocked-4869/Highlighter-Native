@@ -4,8 +4,8 @@ use super::*;
 use matcher::Frame;
 use std::{
     path::PathBuf,
-    sync::mpsc::{Receiver, SyncSender, channel, sync_channel},
-    time::Instant,
+    sync::mpsc::{Receiver, RecvTimeoutError, Sender, SyncSender, channel, sync_channel},
+    time::{Duration, Instant},
 };
 use store::Roll;
 
@@ -325,31 +325,84 @@ impl Session {
 pub(super) struct Link {
     pub tx: SyncSender<Request>,
     pub rx: Receiver<Reply>,
+    // Disconnect wakes a worker waiting for the panel's queue to recover.
+    _open: Sender<()>,
 }
-pub(super) fn start(hwnd: HWND) -> Option<Link> {
+
+struct Worker {
+    commands: Receiver<Request>,
+    answers: Sender<Reply>,
+    closed: Receiver<()>,
+}
+
+fn pair() -> (Link, Worker) {
     let (tx, commands) = sync_channel(4);
     let (answers, rx) = channel();
+    let (open, closed) = channel();
+    (
+        Link {
+            tx,
+            rx,
+            _open: open,
+        },
+        Worker {
+            commands,
+            answers,
+            closed,
+        },
+    )
+}
+
+impl Worker {
+    fn wake(&self, post: &mut impl FnMut() -> bool) -> bool {
+        // A full Win32 queue can reject PostMessage even when the reply
+        // and the panel are still live. Retry the wake-up only, never the job.
+        let mut delay = 16;
+        while !post() {
+            if !matches!(
+                self.closed.recv_timeout(Duration::from_millis(delay)),
+                Err(RecvTimeoutError::Timeout)
+            ) {
+                return false;
+            }
+            delay = (delay * 2).min(250);
+        }
+        true
+    }
+
+    fn run(self, mut state: Session, mut post: impl FnMut() -> bool) {
+        let mut attached = true;
+        while let Ok(r) = self.commands.recv() {
+            // Closing during a preceding capture or trim must not cancel an
+            // already accepted save. Only a file export owns a saving ticket.
+            if !attached && !matches!(r, Request::Export(_, _, _, _, Some(_))) {
+                continue;
+            }
+            if matches!(r, Request::Release) {
+                state.canvas = None;
+                state.cost = 0.;
+                continue;
+            }
+            let response = state.apply(r).unwrap_or_else(Reply::Error);
+            if attached {
+                attached = self.answers.send(response).is_ok() && self.wake(&mut post);
+            }
+        }
+    }
+}
+
+pub(super) fn start(hwnd: HWND) -> Option<Link> {
+    let (link, worker) = pair();
     let window = hwnd as usize;
     std::thread::Builder::new()
         .name("long-capture".into())
         .spawn(move || {
-            let mut state = Session::default();
-            while let Ok(r) = commands.recv() {
-                if matches!(r, Request::Release) {
-                    state.canvas = None;
-                    state.cost = 0.;
-                    continue;
-                }
-                let response = state.apply(r).unwrap_or_else(Reply::Error);
-                if answers.send(response).is_err()
-                    || unsafe { PostMessageW(window as HWND, READY, 0, 0) } == 0
-                {
-                    break;
-                }
-            }
+            worker.run(Session::default(), || unsafe {
+                PostMessageW(window as HWND, READY, 0, 0) != 0
+            });
         })
         .ok()?;
-    Some(Link { tx, rx })
+    Some(link)
 }
 
 #[cfg(test)]
@@ -371,6 +424,80 @@ mod tests {
             }
         }
         pixels
+    }
+
+    #[test]
+    fn queue_pressure_retries_the_signal_without_repeating_undo_or_losing_the_roll() {
+        let (link, worker) = pair();
+        let mut state = Session::default();
+        for pos in [0, 50] {
+            state
+                .append_frame(W, H, &page(false, pos), false, Instant::now())
+                .unwrap();
+        }
+        link.tx.try_send(Request::Undo).unwrap();
+        link.tx.try_send(Request::Trim([2, 4])).unwrap();
+        drop(link.tx);
+        let mut posts = 0;
+        worker.run(state, || {
+            posts += 1;
+            posts > 2
+        });
+        assert_eq!(posts, 4);
+        assert!(matches!(
+            link.rx.recv(),
+            Ok(Reply::Update {
+                count: 1,
+                restored_trim: Some([0, 0]),
+                ..
+            })
+        ));
+        assert!(matches!(
+            link.rx.recv(),
+            Ok(Reply::Update { count: 1, height, .. }) if height == H - 6
+        ));
+        assert!(link.rx.recv().is_err());
+    }
+
+    #[test]
+    fn closing_with_a_queued_save_finishes_only_the_accepted_file() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../..")
+            .join(format!(".tmp-long-wakeup-{}", std::process::id()));
+        std::fs::create_dir(&root).unwrap();
+        for close_during_post in [false, true] {
+            let (link, worker) = pair();
+            let mut state = Session::default();
+            state
+                .append_frame(W, H, &page(false, 0), false, Instant::now())
+                .unwrap();
+            let path = root.join("confirmed.png");
+            link.tx.try_send(Request::Trim([2, 3])).unwrap();
+            link.tx
+                .try_send(Request::Export(
+                    Button::Save,
+                    [4, 7],
+                    Some(path.clone()),
+                    true,
+                    Some(Saving::start()),
+                ))
+                .unwrap();
+            let mut open = close_during_post.then_some(link);
+            let mut posts = 0;
+            worker.run(state, || {
+                posts += 1;
+                assert!(open.take().is_some());
+                false
+            });
+            assert_eq!(posts, usize::from(close_during_post));
+            let bytes = std::fs::read(&path).unwrap();
+            std::fs::remove_file(&path).unwrap();
+            let image = png::Decoder::new(std::io::Cursor::new(bytes))
+                .read_info()
+                .unwrap();
+            assert_eq!(image.info().size(), (W as u32, (H - 11) as u32));
+        }
+        std::fs::remove_dir(root).unwrap();
     }
 
     #[test]
