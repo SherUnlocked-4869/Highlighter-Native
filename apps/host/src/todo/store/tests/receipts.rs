@@ -176,3 +176,68 @@ fn completion_and_undo_of_repeat_keep_original_receipt_off_new_occurrence() {
     assert_ne!(restored.tasks[0].id, generated);
     assert_eq!(restored.tasks[0].notified, None);
 }
+
+#[test]
+fn v1_tasks_without_snooze_data_round_trip_and_preserve_the_original_alarm() {
+    let (s, base, a, z) = seed();
+    let path = s.0.join(FOLDER).join(FILE);
+    let original = Blob::transform(&fs::read(&path).unwrap(), false).unwrap();
+    let json: serde_json::Value = serde_json::from_slice(original.data()).unwrap();
+    assert_eq!(json["version"], 1);
+    for row in json["board"]["tasks"].as_array().unwrap() {
+        assert!(row.get("snoozed_from").is_none());
+    }
+    let mut draft = load_at(&s.0).unwrap();
+    assert_eq!(base, draft);
+    draft.get_mut(a).unwrap().snooze(100);
+    draft.get_mut(z).unwrap().snooze(101);
+    // The original notification was delivered while the UI was saving.
+    claim(&s, a);
+    let saved = edit(&s, &base, &draft);
+    let sealed = fs::read(&path).unwrap();
+    assert_eq!(verify_sealed(&sealed).unwrap().tasks, 2);
+    let mut reloaded = decode(&sealed).unwrap();
+    assert_eq!(reloaded.get(a).unwrap().snoozed_from, Some(100));
+    assert_eq!(reloaded.get(z).unwrap().snoozed_from, Some(100));
+    assert_eq!(reloaded.due_reminders(110), [a]);
+    reloaded.get_mut(a).unwrap().snooze(110);
+    let delayed = edit(&s, &saved.after, &reloaded);
+    let mut finished = load_at(&s.0).unwrap();
+    assert_eq!(finished.due_reminders(119), [z]);
+    assert_eq!(finished.due_reminders(120), [z, a]);
+    finished.complete(a, 121).unwrap();
+    let completed = edit(&s, &delayed.after, &finished);
+    assert_eq!(completed.after.tasks[0].remind, Some(1540));
+    assert_eq!(completed.after.tasks[0].snoozed_from, None);
+}
+
+#[test]
+fn malformed_snoozes_fail_live_and_backup_validation_without_overwriting_the_file() {
+    let (s, base, _, _) = seed();
+    let path = s.0.join(FOLDER).join(FILE);
+    for (field, bad) in [
+        ("snoozed_from", serde_json::json!("90")),
+        ("snoozed_from", serde_json::json!(i64::MIN)),
+        ("snoozed_from", serde_json::json!(100)),
+        ("snoozed_from", serde_json::json!(95)),
+        ("snoozed_from", serde_json::json!(110)),
+        ("remind", serde_json::Value::Null),
+        ("notified", serde_json::json!(90)),
+        ("unknown_snooze_flag", serde_json::json!(true)),
+    ] {
+        let mut value = serde_json::to_value(Document {
+            version: VERSION,
+            board: &base,
+        })
+        .unwrap();
+        let row = &mut value["board"]["tasks"][0];
+        row["snoozed_from"] = serde_json::json!(90);
+        row[field] = bad;
+        let bytes = Blob::transform(&serde_json::to_vec(&value).unwrap(), true).unwrap();
+        fs::write(&path, bytes.data()).unwrap();
+        assert!(load_at(&s.0).is_err());
+        assert!(verify_sealed(bytes.data()).is_err());
+        assert!(write_at(&s.0, |_| Ok(())).is_err());
+        assert_eq!(fs::read(&path).unwrap(), bytes.data());
+    }
+}
