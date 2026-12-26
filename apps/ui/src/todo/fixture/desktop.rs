@@ -1,6 +1,52 @@
 use super::*;
 
 #[test]
+fn conversion_caption_reaches_windows_only_for_tool_windows() {
+    for surface in [Surface::Import, Surface::Main] {
+        fixture();
+        let mut app = TestAppContext::single();
+        let (page, cx) = panel(&mut app, surface);
+        cx.simulate_resize(if surface == Surface::Main {
+            size(px(1100.), px(740.))
+        } else {
+            size(px(436.), px(360.))
+        });
+        cx.update(|w, cx| {
+            page.update(cx, |p, cx| {
+                p.begin_import(
+                    runtime::Transfer {
+                        source: "划词".into(),
+                        text: "准备样品".into(),
+                        ..Default::default()
+                    },
+                    w,
+                    cx,
+                )
+            })
+        });
+        cx.run_until_parked();
+        let title = cx.debug_bounds("conversion-title").unwrap();
+        assert!(title.size.width > px(240.) && title.size.height >= px(36.));
+        assert!(title.right() <= cx.debug_bounds("关闭").unwrap().left());
+        let result = cx.update(|w, cx| {
+            w.dispatch_event(
+                gpui::PlatformInput::MouseDown(gpui::MouseDownEvent {
+                    button: MouseButton::Left,
+                    position: title.center(),
+                    modifiers: Default::default(),
+                    click_count: 1,
+                    first_mouse: false,
+                }),
+                cx,
+            )
+        });
+        assert_eq!(result.propagate, surface == Surface::Import);
+        cx.simulate_mouse_up(title.center(), MouseButton::Left, Default::default());
+        cx.update(|_, cx| assert!(page.read(cx).editor.is_some()));
+    }
+}
+
+#[test]
 fn widget_handoff_does_not_block_drafting_or_submit_a_duplicate() {
     fixture();
     let mut app = TestAppContext::single();

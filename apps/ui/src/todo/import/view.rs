@@ -408,12 +408,16 @@ impl Render for Import {
             .h(fit.head_height())
             .child(
                 title
+                    .debug_selector(|| "conversion-title".into())
                     .flex()
                     .items_center()
                     .flex_1()
                     .min_w_0()
                     .gap(px(8.))
                     .h_full()
+                    .when(self.standalone, |d| {
+                        d.child(glyph("\u{e7c2}", 14., rgb(c.secondary)))
+                    })
                     .child(glyph("\u{e73a}", 18., rgb(c.link)))
                     .child(bold(tr("转为待办")).text_size(px(16.)).flex_none())
                     .child(muted(tr(&self.source))),
@@ -520,8 +524,12 @@ impl Render for Import {
                 }
             }))
             .on_key_down(cx.listener(Self::key))
-            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
+            // GPUI on Windows dispatches a caption press to the view first.
+            // Consuming it here prevents DefWindowProc from starting the drag.
+            .when(!self.standalone, |d| {
+                d.on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
+            })
             .on_click(|_, _, cx| cx.stop_propagation())
             .on_scroll(|_, _, cx| cx.stop_propagation())
             .child(panel)
