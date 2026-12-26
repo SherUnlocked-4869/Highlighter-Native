@@ -6,11 +6,11 @@
 
 ## 联合验证
 
-在源码 `e6eeef5` 执行，Cargo 锁定依赖并离线运行。工具链和测试所用 FFmpeg 已在本机存在。临时目录与构建目录均隔离在本仓库的 `.tmp*` 下。
+联合检查对应程序源码 `e6eeef5`。补充文档后在 `4cda626` 再跑 Release 回归，两次之间的程序、工具和依赖文件一致。Cargo 锁定依赖并离线运行，使用本机现有工具链和 FFmpeg。临时目录与构建目录均隔离在本仓库的 `.tmp*` 下。
 
 | 检查 | 结果 |
 |---|---|
-| 工作区库与可执行目标的默认单元测试 | **865 通过，0 失败，33 默认忽略**。宿主库 479、主界面 250，其余目标合计 136 |
+| 工作区库与可执行目标的默认单元测试 | **Debug 和 Release 各 865 通过，0 失败**。按用例名逐条比对一致。宿主库 479、主界面 250，其余目标合计 136。Debug 默认忽略 33 项，Release 默认忽略 36 项，多出回执、快速 PNG 和共享贴图 3 项专项计时 |
 | 全部目标检查、测试编译及 Release 构建 | 全部成功。涉及启动正式程序的 [lifecycle](../../apps/host/tests/lifecycle.rs) 和 [version](../../apps/ui/tests/version.rs) 只编译 |
 | Clippy | 退出码 0。原有代码仍有警告。按相对 `7fa5180` 的 Rust 变更行和诊断主位置逐行核对，本轮新写或改写的行没有警告 |
 | 安装脚本 | 版本边界、构建清单、静态检查通过。[退出握手](../../tools/setup/test-host-exit.py)在独立 NSIS 测试进程和隐藏的模拟宿主间执行，28 个场景通过。没有运行安装包 |
@@ -23,6 +23,7 @@ $scratch = (New-Item -ItemType Directory -Path ('.tmp-check-' + [guid]::NewGuid(
 $env:TEMP = $env:TMP = $scratch
 $env:CARGO_TARGET_DIR = Join-Path $scratch 'target'
 cargo test --locked --offline --workspace --lib --bins -j 5 --no-fail-fast -- --test-threads=4
+cargo test --release --locked --offline --workspace --lib --bins -j 5 --no-fail-fast -- --test-threads=4
 cargo check --workspace --all-targets --locked --offline -j 5
 cargo test --workspace --locked --offline --no-run -j 5
 cargo clippy --locked --offline --workspace --all-targets --no-deps --message-format=short -j 5
