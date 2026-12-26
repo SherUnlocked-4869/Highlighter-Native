@@ -78,7 +78,9 @@ impl Board {
         } else {
             None
         };
-        task.month_day = if task.repeat == current.repeat && task.due == current.due {
+        task.month_day = if task.repeat == current.repeat
+            && super::repeat::anchor(&task) == super::repeat::anchor(current)
+        {
             current.month_day
         } else {
             None

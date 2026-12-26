@@ -265,6 +265,59 @@ fn weekday_gap_fixed_weekly_and_after_completion_are_distinct() {
 }
 
 #[test]
+fn repeated_reminders_and_plans_do_not_invent_deadlines() {
+    let mut b = Board::default();
+    let at = minute("2026-12-26 09:30");
+    let id = b
+        .add(Task {
+            repeat: Some(Repeat::Daily),
+            remind: Some(at),
+            ..task("伸展")
+        })
+        .unwrap();
+    b.complete(id, at).unwrap();
+    let next = b.tasks[0].id;
+    assert_eq!(b.tasks[0].due, None);
+    assert_eq!(b.tasks[0].remind, Some(at + 1440));
+    assert!(!b.ready(next, at + 1439));
+    assert!(b.ready(next, at + 1440));
+    assert!(!b.overdue(next, at + 2880));
+    b.complete(next, at + 1440).unwrap();
+    assert_eq!(b.tasks[0].remind, Some(at + 2880));
+    assert_eq!(b.tasks[0].due, None);
+    let plan = b
+        .add(Task {
+            repeat: Some(Repeat::Weekly),
+            plan: Some(day(at)),
+            ..task("周报")
+        })
+        .unwrap();
+    b.complete(plan, at).unwrap();
+    assert_eq!(b.tasks[0].plan, Some(day(at) + 7));
+    assert_eq!(b.tasks[0].due, None);
+    assert_eq!(b.tasks[0].remind, None);
+}
+
+#[test]
+fn skipping_an_upcoming_interval_never_schedules_an_earlier_occurrence() {
+    let mut b = Board::default();
+    let id = b
+        .add(Task {
+            repeat: Some(Repeat::After(2)),
+            start: Some(5000),
+            ..task("检查")
+        })
+        .unwrap();
+    b.skip(id, 1).unwrap();
+    assert_eq!(b.tasks[0].start, Some(5000 + 2880));
+    assert_eq!(b.tasks[0].due, None);
+    b.reopen(id).unwrap();
+    assert_eq!(b.tasks.len(), 1);
+    b.complete(id, 5100).unwrap();
+    assert_eq!(b.tasks[0].start, Some(5100 + 2880));
+}
+
+#[test]
 fn undo_keeps_claim_of_same_reminder_and_rescheduling_clears_it() {
     let mut b = Board::default();
     let id = b

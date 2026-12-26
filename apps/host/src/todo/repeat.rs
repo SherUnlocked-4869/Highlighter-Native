@@ -47,25 +47,36 @@ fn next_due(rule: Repeat, anchor: i64, at: i64, preferred: &mut Option<u8>) -> R
     Ok(next)
 }
 
-fn successor(t: &Task, at: i64, new_id: u64) -> Result<Task, String> {
-    let rule = t.repeat.ok_or("这项任务没有设置重复。")?;
-    // Keep the time of day for an existing reminder or start if no deadline was supplied.
-    let anchor = t
-        .due
+pub(super) fn anchor(t: &Task) -> Option<i64> {
+    t.due
         .or(t.start)
         .or(t.remind)
-        .unwrap_or(day(at) * DAY + DAY - 1);
+        .or_else(|| t.plan.map(|p| p * DAY))
+}
+
+fn successor(t: &Task, at: i64, new_id: u64, skip: bool) -> Result<Task, String> {
+    let rule = t.repeat.ok_or("这项任务没有设置重复。")?;
+    let anchor = anchor(t).unwrap_or(day(at) * DAY);
     let mut next = t.clone();
-    let due = next_due(rule, anchor, at, &mut next.month_day)?;
-    let delta = due - anchor;
+    // Skipping a future occurrence must never bring it forward. Completing
+    // early may still start an explicit "N days after completion" interval.
+    let base = if skip { at.max(anchor) } else { at };
+    let occurrence = next_due(rule, anchor, base, &mut next.month_day)?;
+    let delta = occurrence - anchor;
     next.id = new_id;
     next.previous = Some(t.id);
     next.done = None;
     next.skipped = false;
     next.notified = None;
-    next.plan = None;
-    next.due = Some(due);
-    next.start = Some(t.start.map_or(day(due) * DAY, |m| m + delta));
+    // A recurrence without a deadline becomes available at its next
+    // occurrence. It must never acquire an overdue flag from a reminder.
+    next.plan = (t.due.is_none() && t.plan.is_some()).then(|| day(occurrence));
+    next.due = t.due.map(|_| occurrence);
+    next.start = Some(match (t.start, t.due) {
+        (Some(start), _) => start + delta,
+        (None, Some(_)) => day(occurrence) * DAY,
+        (None, None) => occurrence,
+    });
     next.remind = t.remind.map(|m| m + delta);
     for s in &mut next.steps {
         s.done = false;
@@ -89,7 +100,7 @@ impl Board {
         let unlocked = self.unlocks(id, at);
         let create = t.repeat.is_some() && !self.tasks.iter().any(|n| n.previous == Some(id));
         if create {
-            let next = successor(t, at, self.next_id()?)?;
+            let next = successor(t, at, self.next_id()?, skip)?;
             self.append_tasks(vec![next])?;
         }
         let done = self.live_mut(id)?;
@@ -109,7 +120,7 @@ impl Board {
         // Undo a generated instance only when untouched and not a prerequisite.
         if let Some(child) = self.tasks.iter().find(|n| n.previous == Some(id))
             && child.active()
-            && successor(t, at, child.id).is_ok_and(|expected| expected == *child)
+            && successor(t, at, child.id, t.skipped).is_ok_and(|expected| expected == *child)
             && !self
                 .tasks
                 .iter()
