@@ -20,7 +20,7 @@ pub(crate) enum ImportEvent {
     Submit {
         text: String,
         mode: ImportMode,
-        base: Task,
+        base: Box<Task>,
     },
 }
 
@@ -119,6 +119,21 @@ impl Import {
         self
     }
 
+    /// Keep unfinished date input visible and validate it only at submission.
+    pub(crate) fn with_defaults(
+        mut self,
+        plan: bool,
+        star: bool,
+        due: &str,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        self.plan = plan;
+        self.star = star;
+        input::sync_text(&self.date, due, w, cx);
+        self
+    }
+
     pub(crate) fn focus(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         w.focus(&self.editor.focus_handle(cx), cx);
     }
@@ -181,7 +196,7 @@ impl Import {
         cx.emit(ImportEvent::Submit {
             text,
             mode: self.mode,
-            base,
+            base: Box::new(base),
         });
         cx.notify();
     }
