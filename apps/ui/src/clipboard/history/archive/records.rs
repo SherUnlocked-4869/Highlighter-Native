@@ -30,7 +30,7 @@ pub(in crate::clipboard::history) fn fingerprint(content: &Content) -> Option<[u
     digest(bytes)
 }
 
-fn digest(bytes: &[u8]) -> Option<[u8; 32]> {
+pub(super) fn digest(bytes: &[u8]) -> Option<[u8; 32]> {
     let mut digest = [0; 32];
     let ok = unsafe {
         BCryptHash(

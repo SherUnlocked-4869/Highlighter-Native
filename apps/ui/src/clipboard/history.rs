@@ -4,7 +4,7 @@ pub(super) mod cleanup;
 use super::formats::{Bitmap, Content};
 use platform_win::{locale::tr, tr_format};
 use gpui::{AppContext, RenderImage};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, OnceLock};
 
 use highlighter_host::home::{ClipboardLimits, ClipboardStorage};
@@ -460,6 +460,9 @@ pub(super) struct History {
     limits: ClipboardLimits,
     pub(super) storage: ClipboardStorage,
     pub(super) disk: Arc<AtomicUsize>,
+    // An unreadable optional source table must not turn known applications
+    // into eligible "unknown" records. The archive worker can invalidate it.
+    sources_unavailable: Arc<AtomicBool>,
     next_expiration: u64,
     next: usize,
     pub(super) saved_revision: u64,
@@ -692,6 +695,9 @@ impl History {
             .iter()
             .filter_map(|i| i.source.as_deref())
             .collect()
+    }
+    pub(super) fn sources_unavailable(&self) -> bool {
+        self.sources_unavailable.load(Ordering::Acquire)
     }
     #[cfg(test)]
     pub(super) fn records(

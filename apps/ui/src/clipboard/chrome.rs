@@ -62,7 +62,11 @@ impl Panel {
         let write_failed =
             self.history.disk.load(std::sync::atomic::Ordering::Relaxed) == usize::MAX;
         let retry = self.archive_unavailable || write_failed || anomalies != 0;
-        let status = if let Some(review) = self.cleanup.status() {
+        let status = if self.history.source_cleanup_blocked(&self.scope)
+            && (self.status == cleanup::source_warning() || self.cleanup.reviewing())
+        {
+            cleanup::source_warning().to_owned()
+        } else if let Some(review) = self.cleanup.status() {
             review
         } else if self.confirming {
             locale::pick(
@@ -122,7 +126,13 @@ impl Panel {
                 parts.push(tr_format!("置顶 {pins}", "{pins} pinned", "置頂 {pins}"));
             }
             let disk = self.history.disk.load(std::sync::atomic::Ordering::Relaxed);
-            if disk != usize::MAX {
+            if self.history.sources_unavailable() {
+                parts.push(locale::pick(
+                    "来源异常，已暂停保存来源",
+                    "Source details not saved",
+                    "來源異常，已暫停儲存來源",
+                ).to_owned());
+            } else if disk != usize::MAX {
                 parts.push(format!("{:.1} MiB", disk as f64 / 1048576.));
             }
             parts.join(" · ")

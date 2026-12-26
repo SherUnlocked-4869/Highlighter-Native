@@ -62,13 +62,20 @@ impl Scope {
     #[cfg(test)]
     pub(super) fn for_source(name: &str) -> Self {
         Self {
-            source: Source::Application(name.into()),
+            source: if name.is_empty() {
+                Source::Unknown
+            } else {
+                Source::Application(name.into())
+            },
             ..Default::default()
         }
     }
 
     pub(super) fn active(&self) -> bool {
-        self.source != Source::All || self.period != Period::All
+        self.by_source() || self.period != Period::All
+    }
+    pub(super) fn by_source(&self) -> bool {
+        self.source != Source::All
     }
     pub(super) fn refresh(&mut self) -> bool {
         let previous = self.days;

@@ -1,5 +1,6 @@
 use super::*;
 mod measure;
+mod source_cleanup;
 
 struct Sample(PathBuf);
 impl Sample {
@@ -248,6 +249,7 @@ fn cleanup_refuses_a_new_directory_even_if_its_index_bytes_match() {
         root: replacement.0.clone(),
         root_id: Some(original),
         generation: Some(index),
+        sources: sources::State::default(),
         held: HashSet::new(),
         files: HashMap::new(),
         cache: photos::Cache::default(),

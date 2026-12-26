@@ -244,6 +244,7 @@ struct Archive {
     root: PathBuf,
     root_id: Option<records::watch::Root>,
     generation: Option<Vec<u8>>,
+    sources: sources::State,
     held: HashSet<usize>,
     files: HashMap<usize, usize>,
     cache: photos::Cache,
@@ -338,7 +339,7 @@ impl Archive {
         self.check_generation()?;
         let committed = write(&self.root.join(INDEX), &index, &[])?;
         self.generation = Some(committed.data().to_vec());
-        let source_bytes = sources.save(&self.root, committed.data());
+        let source_bytes = self.sources.save(sources, &self.root, committed.data());
         let record_bytes = records.save(&self.root, committed.data());
         let mut failed = false;
         self.files.retain(|id, _| {
@@ -478,6 +479,7 @@ fn open(root: PathBuf, limits: ClipboardLimits, storage: ClipboardStorage) -> io
         root: root.clone(),
         root_id: records::watch::identity(&root),
         generation: None,
+        sources: sources::State::new(h.sources_unavailable.clone()),
         held: HashSet::new(),
         files: HashMap::new(),
         cache: photos::Cache::default(),
@@ -507,7 +509,7 @@ fn open(root: PathBuf, limits: ClipboardLimits, storage: ClipboardStorage) -> io
             }
         }
         let now = now();
-        let (mut names, source_bytes) = sources::load(&root, &encrypted).unwrap_or_default();
+        let (mut names, source_bytes) = archive.sources.load(&root, &encrypted);
         let (cache, mut table) = photos::Cache::load(&root, &encrypted).unwrap_or_default();
         let (mut summaries, mut summary_bytes) =
             records::load(&root, &encrypted, &notify, rows.len()).unwrap_or_default();
@@ -592,6 +594,10 @@ fn open(root: PathBuf, limits: ClipboardLimits, storage: ClipboardStorage) -> io
             ordinary += usize::from(!meta.pinned);
             h.items.push(item);
         }
+        if !names.is_empty() {
+            // Every stored name must identify a row in this generation.
+            archive.sources.invalidate();
+        }
         archive.generation = Some(encrypted.clone());
         if h.isolated != isolated {
             archive.check_generation()?;
@@ -639,7 +645,13 @@ fn open(root: PathBuf, limits: ClipboardLimits, storage: ClipboardStorage) -> io
                 let mut batch = match op {
                     Operation::Write(batch) => batch,
                     Operation::Verify(reply) => {
-                        let _ = reply.try_send(archive.root_id.is_some() && archive.check_generation().is_ok());
+                        let valid = archive.root_id.is_some() && archive.check_generation().is_ok();
+                        if valid {
+                            // Only source-scoped cleanup needs this companion.
+                            // Publish a fault before the UI rechecks its scope.
+                            archive.sources.check(&archive.root);
+                        }
+                        let _ = reply.try_send(valid);
                         continue;
                     }
                 };

@@ -49,6 +49,7 @@ impl Entry {
 
 pub(in crate::clipboard) struct Plan {
     archive: Weak<AtomicUsize>,
+    scope: Scope,
     revision: u64,
     last_id: usize,
     total: usize,
@@ -81,6 +82,10 @@ impl Plan {
 }
 
 impl History {
+    pub(in crate::clipboard) fn source_cleanup_blocked(&self, scope: &Scope) -> bool {
+        scope.by_source() && self.sources_unavailable()
+    }
+
     pub(in crate::clipboard) fn removal_plan(
         &self,
         scope: &Scope,
@@ -106,6 +111,7 @@ impl History {
         }
         Plan {
             archive: Arc::downgrade(&self.disk),
+            scope: scope.clone(),
             revision: self.saved_revision,
             last_id: self.next,
             total,
@@ -124,6 +130,8 @@ impl History {
     ) -> bool {
         let current = self.removal_plan(scope, query, category, pinned_only, saved_match);
         if plan.rows.is_empty()
+            || plan.scope != *scope
+            || self.source_cleanup_blocked(scope)
             || !plan.archive.ptr_eq(&current.archive)
             || plan.revision != self.saved_revision
             || plan.last_id != self.next

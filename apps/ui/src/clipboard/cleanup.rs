@@ -7,6 +7,14 @@ use history::{
 };
 use std::sync::atomic::{AtomicBool, Ordering};
 
+pub(super) fn source_warning() -> &'static str {
+    locale::pick(
+        "来源信息无法核对，已停用按来源清理",
+        "Sources unavailable. Cleanup by source is disabled.",
+        "來源資訊無法核對，已停用依來源清理",
+    )
+}
+
 struct Review {
     plan: Plan,
     shown: Rc<Cell<bool>>,
@@ -115,6 +123,7 @@ impl Panel {
     fn ready_to_clear(&self, cx: &App) -> bool {
         self.filtered()
             && self.search_ready(cx)
+            && !self.history.source_cleanup_blocked(&self.scope)
             && !self.scope_picker.is_open()
             && !self.parked
             && !self.publishing
@@ -136,6 +145,12 @@ impl Panel {
     }
 
     pub(super) fn clear_filtered(&mut self, cx: &mut Context<Self>) {
+        if self.history.source_cleanup_blocked(&self.scope) {
+            self.invalidate_intent();
+            self.status = source_warning();
+            cx.notify();
+            return;
+        }
         let stale = !self.scan.incomplete()
             && !self.scan.failed()
             && !self.scan.settled(&self.history, &self.query, &self.scope);
@@ -234,11 +249,15 @@ impl Panel {
                         |id| this.scan.matches(id),
                     )
                 {
-                    this.status = locale::pick(
-                        "记录或目录无法核对，未删除",
-                        "Could not verify results or folder. Nothing deleted.",
-                        "記錄或目錄無法核對，未刪除",
-                    );
+                    this.status = if this.history.source_cleanup_blocked(&this.scope) {
+                        source_warning()
+                    } else {
+                        locale::pick(
+                            "记录或目录无法核对，未删除",
+                            "Could not verify results or folder. Nothing deleted.",
+                            "記錄或目錄無法核對，未刪除",
+                        )
+                    };
                     this.rebuild(Change::Filter, cx);
                     return None;
                 }
