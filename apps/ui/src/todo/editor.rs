@@ -97,8 +97,20 @@ impl Form {
                     | Dialog::SaveFilter
                     | Dialog::Template
             )
-        ) && (self.inputs().iter().any(|f| f.read(cx).composing())
-            || self.values(cx) != self.initial)
+        ) && (self.list != self.initial.list
+            || self.star != self.initial.star
+            || self.plan != self.initial.plan
+            || self.color != self.initial.color
+            || self.repeat != self.initial.repeat
+            || self.related != self.initial.related
+            || self
+                .inputs()
+                .into_iter()
+                .zip(&self.initial.text)
+                .any(|(f, old)| {
+                    let field = f.read(cx);
+                    field.composing() || field.query() != old
+                }))
     }
     pub fn next_capture(&self, cx: &App) -> CaptureOptions {
         CaptureOptions(self.list, self.plan, self.date.read(cx).query().into())
@@ -289,7 +301,7 @@ impl Page {
         cx.notify();
     }
 
-    fn from_title(&self, raw: &str, ignore: &Option<String>) -> Task {
+    fn parse_title(&self, raw: &str, ignore: &Option<String>) -> Task {
         let mut task = suggestion(raw, ignore, self.at).unwrap_or_else(|| Task {
             title: raw.trim().into(),
             ..Task::default()
@@ -306,7 +318,7 @@ impl Page {
         if field.composing() {
             return;
         }
-        let task = self.from_title(field.query(), &self.inline_ignore);
+        let task = self.parse_title(field.query(), &self.inline_ignore);
         if task.title.trim().is_empty() {
             self.fail("请填写任务标题", cx);
             return;
@@ -318,13 +330,9 @@ impl Page {
         let current = action::item(&self.board, id)?;
         if let Some(orig) = &self.form.original
             && orig.id == id
-            && orig != current
+            && !orig.same_content(current)
         {
-            let mut expected = orig.clone();
-            expected.notified = current.notified;
-            if expected != *current {
-                return Err("这项任务已在别处修改。请保留需要的文字，取消后重新打开核对。".into());
-            }
+            return Err("这项任务已在别处修改。请保留需要的文字，取消后重新打开核对。".into());
         }
         Ok(current.clone())
     }
@@ -342,7 +350,7 @@ impl Page {
                     t.title = title;
                     t
                 } else {
-                    self.from_title(raw, &f.ignore)
+                    self.parse_title(raw, &f.ignore)
                 };
                 if task.title.trim().is_empty() {
                     return Err("请填写任务标题".into());

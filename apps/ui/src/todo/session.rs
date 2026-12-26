@@ -86,6 +86,7 @@ impl Page {
         }
         self.loading = true;
         self.reload_pending = false;
+        let requested = Arc::clone(&self.board);
         cx.spawn_in(w, async move |owner, cx| {
             let result = cx.background_spawn(async { model::load() }).await;
             let _ = owner.update_in(cx, |this, w, cx| {
@@ -94,18 +95,49 @@ impl Page {
                     this.reload_pending = true;
                     return;
                 }
+                // A save may have finished after this read started. Its
+                // acknowledgement is authoritative, even for older backups
+                // whose revision counters do not form an increasing series.
+                if !Arc::ptr_eq(&requested, &this.board) {
+                    this.load(w, cx);
+                    return;
+                }
                 match result {
                     Err(e) => this.fail(e, cx),
                     Ok(board) => {
                         if !this.loaded || *this.board != board {
-                            if this.loaded {
+                            if this.loaded && !this.board.same_content(&board) {
                                 this.undo = None;
-                                if this.dialog.is_some() && this.form.changed(this.dialog, cx) {
+                                if this.board.lists != board.lists {
+                                    if let Some(editor) = &this.editor {
+                                        editor.update(cx, |editor, cx| {
+                                            editor.set_lists(board.lists.clone(), cx)
+                                        });
+                                    }
+                                    if this.form.list != 0
+                                        && !board.lists.iter().any(|l| l.id == this.form.list)
+                                    {
+                                        this.form.list = 0;
+                                        if matches!(
+                                            this.dialog,
+                                            Some(Dialog::Compose | Dialog::Edit(_))
+                                        ) {
+                                            this.error =
+                                                Some("该清单已被移除，请重新选择。".into());
+                                        }
+                                    }
+                                }
+                                if this.filter.list.is_some_and(|id| {
+                                    id != 0 && !board.lists.iter().any(|l| l.id == id)
+                                }) {
+                                    this.filter.list = None;
+                                }
+                                if this.error.is_none() && this.form.changed(this.dialog, cx) {
                                     this.error = Some(
                                         "其他窗口已更新清单，当前输入已保留，请核对后再保存".into(),
                                     );
                                 }
-                            } else {
+                            } else if !this.loaded {
                                 this.error = None;
                             }
                             this.loaded = true;
@@ -274,8 +306,8 @@ impl Page {
             let result = cx
                 .background_spawn(async move {
                     let (mut changed, receipt) = change.apply(&base, now())?;
-                    model::save(&mut changed)?;
-                    Ok::<_, String>((Arc::new(changed), receipt))
+                    let previous = model::save_from(&base, &mut changed)?;
+                    Ok::<_, String>((Arc::new(changed), receipt, Arc::new(previous)))
                 })
                 .await;
             let _ = owner.update_in(cx, |this, w, cx| {
@@ -286,8 +318,8 @@ impl Page {
                         // A conflicting revision cannot be blindly replayed over a newer task.
                         this.reload_pending = true;
                     }
-                    Ok((board, r)) => {
-                        this.undo = undoable.then(|| this.board.clone());
+                    Ok((board, r, previous)) => {
+                        this.undo = undoable.then_some(previous);
                         this.board = board;
                         this.dialog = None;
                         this.editor = None;
