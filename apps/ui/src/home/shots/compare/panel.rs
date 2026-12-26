@@ -5,12 +5,18 @@ impl Gallery {
         let Some(pair) = &mut self.comparison else {
             return;
         };
+        let m = e.keystroke.modifiers;
         match e.keystroke.key.as_str() {
             "escape" => self.release_comparison(cx),
             "space" if pair.overlay => pair.space = true,
             "=" | "+" => pair.view.step(1),
             "-" => pair.view.step(-1),
             "0" => pair.view.step(0),
+            "f3" if !m.control
+                && !m.alt
+                && !m.platform
+                && !e.is_held
+                && pair.next_difference(m.shift) => {}
             _ => return,
         }
         cx.stop_propagation();
@@ -26,7 +32,8 @@ impl Gallery {
         let view = pair.view;
         let dims = photo.size();
         let overview = photo.source.overview;
-        let span = photo.span.clone();
+        let metrics = photo.metrics.clone();
+        let marker = pair.differences.current();
         let weak = cx.weak_entity();
         let canvas = gpui::canvas(
             |_, _, _| (),
@@ -36,7 +43,7 @@ impl Gallery {
                 }
                 let dpi = w.scale_factor();
                 let layout = view.layout(bounds, dpi, dims);
-                span.set(layout.span);
+                metrics.set(layout.metrics);
                 let id = image.id;
                 let mut failed = w
                     .paint_image(
@@ -63,6 +70,9 @@ impl Gallery {
                     failed |= w
                         .paint_image(dest, dest, Default::default(), tile, 0, false)
                         .is_err();
+                }
+                if let Some(change) = marker {
+                    difference::paint(w, &layout, change);
                 }
                 if failed || desired != requested {
                     cx.defer(move |cx| {
@@ -121,7 +131,7 @@ impl Gallery {
                             && let Some(photos) = &p.photos
                         {
                             p.mouse = p.overlay;
-                            p.drag = Some((e.position, photos[side].span.get()));
+                            p.drag = Some((e.position, photos[side].metrics.get()));
                             w.focus(&this.focus, cx);
                             cx.notify();
                         }
@@ -226,7 +236,7 @@ impl Gallery {
             )
             .child(div().flex_1().min_w_0().child(tr("双图对比")))
             .when(pair.same_size(), |d| {
-                d.child(
+                d.child(self.difference_button(cx)).child(
                     action_button(
                         "compare-flip",
                         tr(if pair.overlay {
@@ -298,11 +308,11 @@ impl Gallery {
             }))
             .on_mouse_move(cx.listener(|this, e: &MouseMoveEvent, _, cx| {
                 if let Some(p) = &mut this.comparison
-                    && let Some((origin, span)) = p.drag
+                    && let Some((origin, metrics)) = p.drag
                 {
                     if e.dragging() {
-                        p.view.pan(e.position - origin, span);
-                        p.drag = Some((e.position, span));
+                        p.view.pan(e.position - origin, metrics);
+                        p.drag = Some((e.position, metrics));
                     } else {
                         p.drag = None;
                         p.mouse = false;
@@ -319,6 +329,7 @@ impl Gallery {
                 cx.listener(|this, _, _, cx| this.compare_up(cx)),
             )
             .child(controls)
+            .children(self.difference_status(cx))
             .child(
                 div()
                     .flex()

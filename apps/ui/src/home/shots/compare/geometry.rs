@@ -18,6 +18,14 @@ impl Crop {
 pub(super) struct View {
     pub zoom: f32,
     travel: [f32; 2],
+    target: Option<[u32; 2]>,
+}
+
+#[derive(Clone, Copy, Default)]
+pub(super) struct Metrics {
+    span: [f32; 2],
+    travel: [f32; 2],
+    fit: f32,
 }
 
 impl Default for View {
@@ -25,13 +33,38 @@ impl Default for View {
         Self {
             zoom: 1.,
             travel: [0.5, 0.5],
+            target: None,
         }
     }
 }
 
 impl View {
-    pub(super) fn pan(&mut self, delta: Point<Pixels>, span: [f32; 2]) {
-        for ((v, d), length) in self.travel.iter_mut().zip([delta.x, delta.y]).zip(span) {
+    pub(super) fn reveal(&mut self, pixel: [u32; 2], metrics: Metrics, first: bool) {
+        if first || self.zoom == 1. {
+            // Aim for four physical display pixels per source pixel. Keep a
+            // user's own zoom while stepping through subsequent changes.
+            self.zoom = self.zoom.max((4. / metrics.fit.max(0.001)).clamp(1., 256.));
+        }
+        self.target = Some(pixel);
+    }
+
+    pub(super) fn release_target(&mut self, metrics: Metrics) {
+        if self.target.take().is_some() {
+            self.travel = metrics.travel;
+        }
+    }
+
+    pub(super) fn pan(&mut self, delta: Point<Pixels>, metrics: Metrics) {
+        if delta.x == px(0.) && delta.y == px(0.) {
+            return;
+        }
+        self.release_target(metrics);
+        for ((v, d), length) in self
+            .travel
+            .iter_mut()
+            .zip([delta.x, delta.y])
+            .zip(metrics.span)
+        {
             if length > 0. {
                 *v = (*v - f32::from(d) / length).clamp(0., 1.);
             }
@@ -45,20 +78,40 @@ impl View {
     }
     pub(super) fn layout(&self, port: Bounds<Pixels>, dpi: f32, (w, h): (u32, u32)) -> Layout {
         let (pw, ph) = (f32::from(port.size.width), f32::from(port.size.height));
-        let scale = (pw / w as f32).min(ph / h as f32).min(1. / dpi) * self.zoom;
+        let fit = (pw / w as f32).min(ph / h as f32).min(1. / dpi);
+        let scale = fit * self.zoom;
         let span = [w as f32 * scale - pw, h as f32 * scale - ph];
-        let offset = |i: usize| -span[i] * if span[i] > 0. { self.travel[i] } else { 0.5 };
+        // Resolve the target against the current viewport on every layout.
+        // Switching modes, resizing and DPI changes keep the same pixel visible.
+        let mut travel = self.travel;
+        if let Some(pixel) = self.target {
+            for i in 0..2 {
+                if span[i] > 0. {
+                    let center = (pixel[i] as f32 + 0.5) * scale;
+                    travel[i] = ((center - [pw, ph][i] / 2.) / span[i]).clamp(0., 1.);
+                }
+            }
+        }
+        let offset = |i: usize| -span[i] * if span[i] > 0. { travel[i] } else { 0.5 };
         let rect = Bounds::new(
             port.origin + point(px(offset(0)), px(offset(1))),
             size(px(w as f32 * scale), px(h as f32 * scale)),
         );
-        Layout { rect, span, scale }
+        Layout {
+            rect,
+            scale,
+            metrics: Metrics {
+                span,
+                travel,
+                fit: fit * dpi,
+            },
+        }
     }
 }
 
 pub(super) struct Layout {
     pub rect: Bounds<Pixels>,
-    pub span: [f32; 2],
+    pub metrics: Metrics,
     pub scale: f32,
 }
 
@@ -107,7 +160,7 @@ mod tests {
         let mut v = View::default();
         v.step(4);
         let left = v.layout(port(), 1.5, (3840, 2160));
-        v.pan(point(px(-10000.), px(-10000.)), left.span);
+        v.pan(point(px(-10000.), px(-10000.)), left.metrics);
         for (w, h) in [(3840, 2160), (1800, 2000)] {
             let l = v.layout(port(), 1.5, (w, h));
             assert!(
@@ -143,5 +196,44 @@ mod tests {
                 v.step(1);
             }
         }
+    }
+
+    #[test]
+    fn locating_a_change_shows_its_pixel_across_resize_overlay_and_dpi() {
+        let wide = Bounds::new(point(px(15.), px(30.)), size(px(960.), px(480.)));
+        for dims in [(32767, 512), (512, 32767), (4096, 4096), (96, 80)] {
+            let mut view = View::default();
+            let metrics = view.layout(port(), 1.25, dims).metrics;
+            for [x, y] in [[0, 0], [dims.0 - 1, dims.1 - 1], [dims.0 / 2, dims.1 / 3]] {
+                view.reveal([x, y], metrics, true);
+                assert!((1.0..=256.).contains(&view.zoom));
+                for (bounds, dpi) in [(port(), 1.25), (wide, 2.), (port(), 1.)] {
+                    let layout = view.layout(bounds, dpi, dims);
+                    let marker = Crop(x, y, 1, 1);
+                    assert!(bounds.contains(&layout.crop(marker).center()));
+                    assert!(layout.visible(bounds, dims).unwrap().contains(marker));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn dragging_after_navigation_continues_from_target_and_preserves_manual_zoom() {
+        let dims = (4096, 4096);
+        let mut view = View::default();
+        let metrics = view.layout(port(), 1., dims).metrics;
+        view.reveal([3110, 2010], metrics, true);
+        view.step(-1);
+        let zoom = view.zoom;
+        view.reveal([510, 680], metrics, false);
+        assert_eq!(view.zoom, zoom);
+        let before = view.layout(port(), 1., dims);
+        view.pan(point(px(-20.), px(10.)), before.metrics);
+        let after = view.layout(port(), 1., dims);
+        assert!((after.rect.left() - before.rect.left() + px(20.)).abs() < px(0.01));
+        assert!((after.rect.top() - before.rect.top() - px(10.)).abs() < px(0.01));
+        assert!(view.target.is_none());
+        view.step(0);
+        assert_eq!(view.zoom, 1.);
     }
 }

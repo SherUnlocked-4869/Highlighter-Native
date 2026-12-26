@@ -8,7 +8,8 @@ use std::{
     sync::atomic::{AtomicBool, Ordering},
 };
 mod geometry;
-use geometry::{Crop, View};
+use geometry::{Crop, Metrics, View};
+mod difference;
 mod panel;
 
 const STALE: &str = "对比图片已变更或无法读取，请重新选择";
@@ -20,12 +21,12 @@ fn cancel(token: &mut Option<Cancel>) {
 }
 
 struct Photo {
-    source: gallery::ComparisonImage,
+    source: Arc<gallery::ComparisonImage>,
     image: Tile,
     visible: Option<(Crop, Tile)>,
     request: Option<Crop>,
     reading: Option<Cancel>,
-    span: Rc<Cell<[f32; 2]>>,
+    metrics: Rc<Cell<Metrics>>,
 }
 
 impl Photo {
@@ -33,12 +34,12 @@ impl Photo {
         let (w, h) = source.overview;
         let data = image::RgbaImage::from_raw(w, h, std::mem::take(&mut source.pixels))?;
         Some(Self {
-            source,
+            source: Arc::new(source),
             image: tile(data),
             visible: None,
             request: None,
             reading: None,
-            span: Default::default(),
+            metrics: Default::default(),
         })
     }
     fn size(&self) -> (u32, u32) {
@@ -60,7 +61,8 @@ pub(super) struct Pair {
     photos: Option<[Photo; 2]>,
     opening: Option<Cancel>,
     view: View,
-    drag: Option<(Point<Pixels>, [f32; 2])>,
+    drag: Option<(Point<Pixels>, Metrics)>,
+    differences: difference::State,
     overlay: bool,
     mouse: bool,
     space: bool,
@@ -77,6 +79,7 @@ impl Pair {
     }
     fn release(&mut self, cx: &mut App) {
         cancel(&mut self.opening);
+        self.clear_differences();
         if let Some(photos) = self.photos.take() {
             for photo in photos {
                 photo.release(cx);
@@ -112,6 +115,7 @@ impl Gallery {
             opening: None,
             view: Default::default(),
             drag: None,
+            differences: Default::default(),
             overlay: false,
             mouse: false,
             space: false,
