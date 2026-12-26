@@ -423,7 +423,7 @@ impl Page {
             .px_0()
             .gap(px(6.))
             .child(center)
-            .when(t.remind.is_some() && open, |d| {
+            .when(t.reminders().next().is_some() && open, |d| {
                 d.child(glyph("\u{ea8f}", 12., rgb(c.secondary)))
             })
             .when(!due.is_empty(), |d| {

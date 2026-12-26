@@ -6,6 +6,7 @@ use session::Then;
 #[derive(Default, PartialEq)]
 struct Values {
     text: [String; 5],
+    alarm_unit: u32,
     smart: model::SmartList,
     all_lists: bool,
     list: u64,
@@ -38,6 +39,8 @@ pub(super) struct Form {
     pub review: Option<report::Preview>,
     pub all_lists: bool,
     pub original: Option<Task>,
+    pub alarm_unit: u32,
+    pub alarm_parent: Option<u64>,
     pub smart: model::SmartList,
     initial: Values,
 }
@@ -64,6 +67,8 @@ impl Form {
             review: None,
             all_lists: true,
             original: None,
+            alarm_unit: 1,
+            alarm_parent: None,
             smart: Default::default(),
             initial: Values::default(),
         }
@@ -80,6 +85,7 @@ impl Form {
     fn values(&self, cx: &App) -> Values {
         Values {
             text: self.inputs().map(|input| input.read(cx).query().into()),
+            alarm_unit: self.alarm_unit,
             smart: self.smart.clone(),
             all_lists: self.all_lists,
             list: self.list,
@@ -98,6 +104,7 @@ impl Form {
                     | Dialog::Edit(_)
                     | Dialog::List(_)
                     | Dialog::When(_)
+                    | Dialog::Advance(..)
                     | Dialog::Tags(_)
                     | Dialog::Relation(_)
                     | Dialog::Repeat(_)
@@ -111,6 +118,7 @@ impl Form {
             || self.smart != self.initial.smart
             || (matches!(dialog, Some(Dialog::Smart(_) | Dialog::DeleteSmart(_)))
                 && self.all_lists != self.initial.all_lists)
+            || self.alarm_unit != self.initial.alarm_unit
             || self.star != self.initial.star
             || self.plan != self.initial.plan
             || self.color != self.initial.color
@@ -248,6 +256,8 @@ impl Page {
         f.related.clear();
         f.repeat = None;
         f.original = None;
+        f.alarm_unit = 1;
+        f.alarm_parent = None;
         f.smart = Default::default();
         let smart = matches!(dialog, Dialog::Smart(_));
         f.date.update(cx, |field, _| {
@@ -260,6 +270,8 @@ impl Page {
         f.extra.update(cx, |field, _| {
             if smart {
                 field.describe("标签", "完整标签名")
+            } else if matches!(dialog, Dialog::Advance(..)) {
+                field.describe("提前时间", "")
             } else {
                 field.describe("标签或间隔", "")
             }
@@ -329,17 +341,39 @@ impl Page {
                     }
                 }
             }
+            Dialog::Alarms(id) => {
+                f.original = self.board.get(id).cloned();
+                focus = None;
+            }
+            Dialog::Advance(id, index) => {
+                f.original = self.board.get(id).cloned();
+                let minutes = index
+                    .and_then(|i| f.original.as_ref()?.alarms.get(i))
+                    .and_then(|a| match a.when {
+                        model::AlarmTime::BeforeDue(n) => Some(n),
+                        _ => None,
+                    })
+                    .unwrap_or(15);
+                let (m, unit) = alarms::duration_parts(minutes);
+                f.alarm_unit = unit;
+                values[4] = m.to_string();
+                focus = Some(4);
+            }
             Dialog::When(slot) => {
                 let existing = match slot {
                     DateSlot::Plan(id)
                     | DateSlot::Start(id)
                     | DateSlot::Due(id)
-                    | DateSlot::Reminder(id) => {
+                    | DateSlot::Reminder(id)
+                    | DateSlot::Extra(id, _) => {
                         f.original = self.board.get(id).cloned();
                         f.original.as_ref().and_then(|t| match slot {
                             DateSlot::Plan(_) => t.plan.map(|d| d * 1440),
                             DateSlot::Start(_) => t.start,
                             DateSlot::Due(_) => t.due,
+                            DateSlot::Extra(_, i) => i
+                                .and_then(|i| t.alarms.get(i))
+                                .and_then(|a| a.when.scheduled(t.due)),
                             _ => t.remind,
                         })
                     }
@@ -399,6 +433,10 @@ impl Page {
             cx.notify();
             return;
         }
+        if let Some(id) = self.form.alarm_parent.take() {
+            self.open_dialog(Dialog::Alarms(id), w, cx);
+            return;
+        }
         if matches!(self.surface, Surface::Quick(_)) {
             self.close_tool(w);
             return;
@@ -444,7 +482,7 @@ impl Page {
         self.save(Change::Create(task), Then::Inline, w, cx);
     }
 
-    fn form_task(&self, id: u64) -> Result<Task, String> {
+    pub(super) fn form_task(&self, id: u64) -> Result<Task, String> {
         let current = action::item(&self.board, id)?;
         if let Some(orig) = &self.form.original
             && orig.id == id
@@ -459,7 +497,9 @@ impl Page {
         let f = &self.form;
         let raw = f.title.read(cx).query();
         let title = raw.trim().to_owned();
-        let mut then = Then::Stay;
+        let mut then = f
+            .alarm_parent
+            .map_or(Then::Stay, |id| Then::Reopen(Dialog::Alarms(id)));
         let change = match dialog {
             Dialog::Compose | Dialog::Edit(_) => {
                 let editing = matches!(dialog, Dialog::Edit(_));
@@ -494,13 +534,25 @@ impl Page {
             Dialog::DeleteList(id) => Change::RemoveList(id),
             Dialog::Trash(id) => Change::Trash(id, true),
             Dialog::Erase(id) => Change::Erase(id),
+            Dialog::Advance(id, index) => {
+                let mut task = self.form_task(id)?;
+                alarms::update(
+                    &mut task,
+                    index,
+                    model::AlarmTime::BeforeDue(alarms::offset(f, cx)?),
+                )?;
+                Change::Edit(task)
+            }
             Dialog::When(slot) => {
                 let d = f.date.read(cx).query().trim();
                 let h = f.time.read(cx).query().trim();
                 if d.is_empty() && !h.is_empty() {
                     return Err("请同时选择日期".into());
                 }
-                if !d.is_empty() && h.is_empty() && matches!(slot, DateSlot::Reminder(_)) {
+                if !d.is_empty()
+                    && h.is_empty()
+                    && matches!(slot, DateSlot::Reminder(_) | DateSlot::Extra(..))
+                {
                     return Err("提醒需要具体时间，例如 09:30".into());
                 }
                 let value = parse_time(
@@ -511,7 +563,8 @@ impl Page {
                     DateSlot::Plan(id)
                     | DateSlot::Start(id)
                     | DateSlot::Due(id)
-                    | DateSlot::Reminder(id) => id,
+                    | DateSlot::Reminder(id)
+                    | DateSlot::Extra(id, _) => id,
                     DateSlot::Batch => return Err("请先确认批量改期范围".into()),
                 };
                 let mut task = self.form_task(id)?;
@@ -520,6 +573,10 @@ impl Page {
                     DateSlot::Start(_) => task.start = value,
                     DateSlot::Due(_) => task.due = value,
                     DateSlot::Reminder(_) => task.set_reminder(value),
+                    DateSlot::Extra(_, index) => {
+                        let m = value.ok_or("请选择提醒日期和时间。")?;
+                        alarms::update(&mut task, index, model::AlarmTime::Fixed(m))?;
+                    }
                     _ => unreachable!(),
                 }
                 Change::Edit(task)

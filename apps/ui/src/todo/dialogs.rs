@@ -16,6 +16,9 @@ fn caption(dialog: Dialog) -> (&'static str, &'static str) {
         Dialog::When(DateSlot::Start(_)) => ("可做时间", "确定"),
         Dialog::When(DateSlot::Due(_)) => ("截止时间", "确定"),
         Dialog::When(DateSlot::Reminder(_)) => ("设置提醒", "确定"),
+        Dialog::When(DateSlot::Extra(..)) => ("定时提醒", "保存"),
+        Dialog::Advance(..) => ("提前提醒", "保存"),
+        Dialog::Alarms(_) => ("多次提醒", ""),
         Dialog::When(DateSlot::Batch) => ("批量改期", "预览改动"),
         Dialog::Repeat(_) => ("设置重复", "保存"),
         Dialog::Steps(_) => ("添加子步骤", "添加"),
@@ -564,6 +567,8 @@ impl Page {
                 .child(div().child(tr("永久删除后不能撤销。")))
                 .child(self.task_preview(vec![id])),
             Dialog::Relation(id) => self.relation_picker(id, cx),
+            Dialog::Alarms(_) => self.alarms(cx),
+            Dialog::Advance(..) => self.advance_picker(cx),
             Dialog::When(slot) => self.calendar(slot, cx),
             Dialog::Repeat(_) => self.repeat_picker(cx),
             Dialog::Tags(_) => tag("标签，用空格分隔", &self.form.title),

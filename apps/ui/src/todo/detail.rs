@@ -554,6 +554,28 @@ impl Page {
                     .child(self.time_setting(DateSlot::Start(id), t.start, cx))
                     .child(self.time_setting(DateSlot::Due(id), t.due, cx))
                     .child(self.time_setting(DateSlot::Reminder(id), t.remind, cx))
+                    .child(
+                        setting(
+                            "todo-alarms",
+                            "多次提醒",
+                            "\u{e823}",
+                            text(if t.alarm_count() == 0 {
+                                tr("添加提醒").into()
+                            } else {
+                                platform_win::tr_format!(
+                                    "{} 个提醒",
+                                    "{} reminders",
+                                    "{} 個提醒",
+                                    t.alarm_count()
+                                )
+                            })
+                            .text_color(rgb(colors().link)),
+                        )
+                        .child(glyph("\u{e76c}", 10., rgb(colors().outline)))
+                        .on_click(cx.listener(move |this, _, w, cx| {
+                            this.open_dialog(Dialog::Alarms(id), w, cx)
+                        })),
+                    )
                     .when(t.repeat.is_some(), |d| {
                         d.child(
                             setting(

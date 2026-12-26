@@ -32,8 +32,10 @@ impl Page {
     fn choose_day(&mut self, date: i64, w: &mut Window, cx: &mut Context<Self>) {
         self.form.month = first_of_month(date);
         input::sync_text(&self.form.date, &format_day(date), w, cx);
-        if matches!(self.dialog, Some(Dialog::When(DateSlot::Reminder(_))))
-            && self.form.time.read(cx).query().is_empty()
+        if matches!(
+            self.dialog,
+            Some(Dialog::When(DateSlot::Reminder(_) | DateSlot::Extra(..)))
+        ) && self.form.time.read(cx).query().is_empty()
         {
             input::sync_text(&self.form.time, "09:00", w, cx);
         }
@@ -68,7 +70,7 @@ impl Page {
                     .on_click(cx.listener(move |this, _, w, cx| this.choose_day(date, w, cx))),
             );
         }
-        if matches!(slot, DateSlot::Reminder(_)) {
+        if matches!(slot, DateSlot::Reminder(_) | DateSlot::Extra(..)) {
             shortcuts = shortcuts.child(
                 button("in-ten", "10 分钟后", "")
                     .bg(rgb(c.raised))
@@ -182,7 +184,8 @@ impl Page {
             .child(muted(tr(match slot {
                 DateSlot::Plan(_) => "计划日期用来安排工作，不改变截止时间。",
                 DateSlot::Start(_) => "可做时间控制何时出现在「接下来」。",
-                DateSlot::Reminder(_) => "提醒独立于截止时间，清除后不再提醒。",
+                DateSlot::Reminder(_) => "此处只设置单次提醒，其他提醒可在多次提醒中管理。",
+                DateSlot::Extra(..) => "固定时间不会随截止时间改变。",
                 _ => "只选日期时，当天结束后才会逾期。",
             })))
     }

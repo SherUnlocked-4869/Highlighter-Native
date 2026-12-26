@@ -16,6 +16,7 @@ use windows_sys::Win32::Foundation::HWND;
 
 mod action;
 mod agenda;
+mod alarms;
 mod controls;
 mod desktop;
 mod detail;
@@ -89,6 +90,7 @@ enum DateSlot {
     Start(u64),
     Due(u64),
     Reminder(u64),
+    Extra(u64, Option<usize>),
     Batch,
 }
 
@@ -114,6 +116,8 @@ enum Dialog {
     Templates,
     Review,
     Alerts,
+    Alarms(u64),
+    Advance(u64, Option<usize>),
 }
 
 pub(crate) struct Page {

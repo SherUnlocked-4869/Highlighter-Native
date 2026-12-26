@@ -4,7 +4,7 @@ use super::*;
 /// A delayed click must not present a task that was already completed,
 /// rescheduled or snoozed in another window.
 pub(super) fn relevant_alert(t: &Task, at: i64) -> bool {
-    t.active() && t.remind.is_some_and(|minute| minute <= at)
+    t.active() && t.reminders().any(|(minute, _)| minute <= at)
 }
 
 /// A tool or a shell notification can request navigation during an editor.
