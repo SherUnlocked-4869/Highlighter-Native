@@ -54,6 +54,8 @@ impl Board {
         task.id = self.next_id()?;
         task.done = None;
         task.trash = None;
+        task.remind = task.scheduled_reminder();
+        task.snoozed_from = None;
         task.notified = None;
         task.previous = None;
         task.skipped = false;

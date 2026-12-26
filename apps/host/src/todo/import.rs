@@ -32,6 +32,8 @@ impl Board {
         let retain_excerpt = !base.original.is_empty();
         base.original.clear();
         base.title.clear();
+        base.remind = base.scheduled_reminder();
+        base.snoozed_from = None;
         let first = self.next_id()?;
         let mut tasks = Vec::with_capacity(lines.len());
         for (i, part) in lines.into_iter().enumerate() {

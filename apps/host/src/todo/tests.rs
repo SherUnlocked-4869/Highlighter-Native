@@ -179,6 +179,25 @@ fn import_never_silently_discards_body_or_keeps_other_lines() {
 }
 
 #[test]
+fn new_records_never_inherit_another_occurrences_snooze_or_receipt() {
+    let mut b = Board::default();
+    let mut draft = Task {
+        remind: Some(100),
+        ..task("开始")
+    };
+    draft.snooze(101);
+    draft.notified = draft.remind;
+    b.add(draft.clone()).unwrap();
+    b.import("一\n二", ImportMode::Split, draft).unwrap();
+    assert_eq!(b.tasks.len(), 3);
+    for task in b.tasks {
+        assert_eq!(task.remind, Some(100));
+        assert_eq!(task.snoozed_from, None);
+        assert_eq!(task.notified, None);
+    }
+}
+
+#[test]
 fn template_detaches_old_times_claims_and_external_dependencies() {
     let mut b = Board::default();
     let [a, c, d] = chain(&mut b);
