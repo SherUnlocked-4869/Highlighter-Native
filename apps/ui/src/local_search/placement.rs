@@ -107,16 +107,21 @@ pub(super) fn fit_on_open(hwnd: HWND) {
         }
         let (mut dpi, mut dy) = (96, 96);
         GetDpiForMonitor(monitor, MDT_EFFECTIVE_DPI, &mut dpi, &mut dy);
-        let Some((x, y, w, h)) = layout(info.rcWork, dpi, PREFERRED.get()) else {
-            return;
-        };
+        if let Some(rect) = layout(info.rcWork, dpi, PREFERRED.get()) {
+            place(hwnd, info.rcWork, rect);
+        }
+    }
+}
+
+fn place(hwnd: HWND, work: RECT, (x, y, w, h): (i32, i32, i32, i32)) {
+    unsafe {
         let flags = SWP_NOZORDER | SWP_NOOWNERZORDER | SWP_NOACTIVATE;
         SetWindowPos(hwnd, std::ptr::null_mut(), x, y, w, h, flags);
         // A WM_DPICHANGED handler can replace our target with the suggested
         // rectangle on a different scale. Correct it at most once.
         let mut actual = RECT::default();
         if GetWindowRect(hwnd, &mut actual) != 0
-            && let Some(extra) = correction(info.rcWork, actual, (x, y, w, h))
+            && let Some(extra) = correction(work, actual, (x, y, w, h))
         {
             SetWindowPos(hwnd, std::ptr::null_mut(), x, y, w, h, flags | extra);
         }
@@ -126,6 +131,86 @@ pub(super) fn fit_on_open(hwnd: HWND) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn hidden_win32_panel_fits_below_gpui_minimum_without_changing_later_resize_rules() {
+        use std::ptr::null_mut;
+        use windows_sys::Win32::UI::Shell::{
+            DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass,
+        };
+        use windows_sys::core::w;
+
+        // Simulate GPUI's 620 x 420 minimum at 150% without opening the
+        // product, enumerating displays, reading the cursor or showing a window.
+        unsafe extern "system" fn minimum(
+            hwnd: HWND,
+            msg: u32,
+            w: usize,
+            l: isize,
+            _: usize,
+            _: usize,
+        ) -> isize {
+            if msg == WM_GETMINMAXINFO && l != 0 {
+                unsafe { (*(l as *mut MINMAXINFO)).ptMinTrackSize = POINT { x: 930, y: 630 } };
+                return 0;
+            }
+            unsafe { DefSubclassProc(hwnd, msg, w, l) }
+        }
+        let work = RECT {
+            left: -700,
+            top: 36,
+            right: -20,
+            bottom: 510,
+        };
+        unsafe {
+            let hwnd = CreateWindowExW(
+                WS_EX_TOOLWINDOW,
+                w!("STATIC"),
+                w!(""),
+                WS_POPUP | WS_THICKFRAME,
+                0,
+                0,
+                1100,
+                900,
+                null_mut(),
+                null_mut(),
+                null_mut(),
+                null_mut(),
+            );
+            assert!(!hwnd.is_null());
+            let installed = SetWindowSubclass(hwnd, Some(minimum), 1, 0);
+            let normal_resize = || {
+                SetWindowPos(
+                    hwnd,
+                    null_mut(),
+                    -700,
+                    36,
+                    680,
+                    474,
+                    SWP_NOZORDER | SWP_NOACTIVATE,
+                );
+                let mut r = RECT::default();
+                GetWindowRect(hwnd, &mut r);
+                (r.right - r.left, r.bottom - r.top)
+            };
+            let before = normal_resize();
+            place(hwnd, work, layout(work, 144, DEFAULT).unwrap());
+            let mut actual = RECT::default();
+            GetWindowRect(hwnd, &mut actual);
+            let hidden = IsWindowVisible(hwnd) == 0;
+            let after = normal_resize();
+            RemoveWindowSubclass(hwnd, Some(minimum), 1);
+            DestroyWindow(hwnd);
+            assert_ne!(installed, 0);
+            assert!(hidden);
+            assert_eq!(before, (930, 630));
+            assert_eq!(
+                (actual.left, actual.top, actual.right, actual.bottom),
+                (-700, 36, -20, 510)
+            );
+            assert_eq!(after, before);
+        }
+    }
 
     #[test]
     fn cold_and_warm_place_the_same_logical_size_on_the_target_display() {
