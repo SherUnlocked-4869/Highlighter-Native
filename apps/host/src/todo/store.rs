@@ -19,7 +19,8 @@ use zeroize::Zeroizing;
 
 pub(crate) const FOLDER: &str = "Todo-v1";
 pub(crate) const FILE: &str = "tasks.bin";
-const MAX_BYTES: u64 = 32 * 1024 * 1024;
+pub(crate) const WRITER: &str = "writer.lock";
+pub(crate) const MAX_BYTES: u64 = 32 * 1024 * 1024;
 const VERSION: u32 = 1;
 const INVALID: &str = "待办文件损坏或当前 Windows 账户无法读取，原文件已保留。";
 const DIRECTORY: &str = "待办数据目录不可用。请检查目录权限，不能使用链接或网络位置。";
@@ -102,10 +103,17 @@ fn read_file(path: &Path) -> Result<Board, String> {
     file.take(len + 1)
         .read_to_end(&mut bytes)
         .map_err(|_| INVALID)?;
-    if bytes.len() as u64 != len || bytes.is_empty() {
+    if bytes.len() as u64 != len {
         return Err(INVALID.into());
     }
-    let decoded = Blob::transform(&bytes, false).map_err(|_| INVALID)?;
+    decode(&bytes)
+}
+
+fn decode(bytes: &[u8]) -> Result<Board, String> {
+    if bytes.is_empty() || bytes.len() as u64 > MAX_BYTES {
+        return Err(INVALID.into());
+    }
+    let decoded = Blob::transform(bytes, false).map_err(|_| INVALID)?;
     let doc: Document<Board> = serde_json::from_slice(decoded.data()).map_err(|_| INVALID)?;
     if doc.version != VERSION {
         return Err("此版本不支持该待办数据格式，原文件已保留。".into());
@@ -117,11 +125,26 @@ fn read_file(path: &Path) -> Result<Board, String> {
     Ok(doc.board)
 }
 
-/// A manifest that claims to contain tasks must have an actual readable board.
-pub(crate) fn verify_file(file: &Path) -> Result<(), &'static str> {
+const BACKUP_ERROR: &str = "待办文件缺失、版本不兼容或无法校验，未更改原目录。";
+
+// A revision number and notification preference alone must never replace
+// existing tasks. A library of just lists, filters or templates is meaningful.
+fn nonempty(b: &Board) -> bool {
+    !b.tasks.is_empty() || !b.lists.is_empty() || !b.templates.is_empty() || !b.filters.is_empty()
+}
+
+pub(crate) fn backup_has_content(file: &Path) -> Result<bool, &'static str> {
     match read_file(file) {
-        Ok(b) if b.revision != 0 => Ok(()),
-        _ => Err("待办文件缺失、版本不兼容或无法校验，未更改原目录。"),
+        Ok(b) if b.revision != 0 => Ok(nonempty(&b)),
+        _ => Err(BACKUP_ERROR),
+    }
+}
+
+pub(crate) fn verify_sealed(bytes: &[u8]) -> Result<(), &'static str> {
+    if decode(bytes).is_ok_and(|b| nonempty(&b)) {
+        Ok(())
+    } else {
+        Err(BACKUP_ERROR)
     }
 }
 
@@ -199,7 +222,7 @@ fn write_at<T>(
         .truncate(false)
         .share_mode(0)
         .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
-        .open(dir.join("writer.lock"))
+        .open(dir.join(WRITER))
         .map_err(|_| "待办正在保存，请稍后重试。")?;
     Identity::read(&_writer, false).map_err(|_| DIRECTORY)?;
     let path = dir.join(FILE);
@@ -295,7 +318,7 @@ mod tests {
         assert!(!dir.exists());
         let old = sample.seed();
         let file = dir.join(FILE);
-        assert!(verify_file(&file).is_ok());
+        assert!(backup_has_content(&file).unwrap());
         let bytes = fs::read(&file).unwrap();
         assert!(!bytes.windows(9).any(|s| s == b"SYNTHETIC"));
         assert_eq!(

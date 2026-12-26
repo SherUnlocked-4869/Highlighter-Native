@@ -288,6 +288,9 @@ impl Reader {
                 .map(|stage| stage.file(entry.module.folder(), &entry.name))
                 .transpose()?;
             let mut remaining = entry.meta.bytes;
+            // Manifest::validate bounds this to the size of one local board.
+            let mut todo = (entry.module == Module::Todo)
+                .then(|| Vec::with_capacity(remaining as usize));
             let mut hash = files::Sha256::new()?;
             while remaining != 0 {
                 checkpoint(cancel)?;
@@ -301,6 +304,9 @@ impl Reader {
                 let data = &self.clear.as_ref().ok_or(DAMAGED)?.data()[self.offset..];
                 let n = remaining.min(data.len() as u64) as usize;
                 hash.update(&data[..n])?;
+                if let Some(bytes) = &mut todo {
+                    bytes.extend_from_slice(&data[..n]);
+                }
                 if let Some(file) = &mut output {
                     file.write_all(&data[..n]).map_err(|_| OUTPUT)?;
                 }
@@ -309,6 +315,9 @@ impl Reader {
             }
             if hash.finish()? != entry.hash {
                 return Err(DAMAGED);
+            }
+            if let Some(bytes) = todo {
+                crate::todo::verify_sealed(&bytes)?;
             }
             if let Some(file) = output {
                 file.set_modified(entry.meta.modified)

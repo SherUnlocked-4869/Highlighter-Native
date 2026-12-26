@@ -10,6 +10,8 @@ mod archive;
 mod files;
 pub mod legacy;
 mod pending;
+#[cfg(test)]
+mod todo_tests;
 pub(crate) use files::Stage;
 use files::{Library, Stamp};
 pub use pending::Interrupted;
@@ -38,14 +40,16 @@ pub enum Module {
     Conversations,
     Settings,
     Usage,
+    Todo,
 }
 impl Module {
-    pub const ALL: [Self; 5] = [
+    pub const ALL: [Self; 6] = [
         Self::Captures,
         Self::Clipboard,
         Self::Conversations,
         Self::Settings,
         Self::Usage,
+        Self::Todo,
     ];
     pub fn label(self) -> &'static str {
         match self {
@@ -54,6 +58,7 @@ impl Module {
             Self::Conversations => "划词对话",
             Self::Settings => "设置",
             Self::Usage => "用量统计",
+            Self::Todo => "待办清单",
         }
     }
     fn folder(self) -> &'static str {
@@ -63,6 +68,7 @@ impl Module {
             Self::Conversations => "Conversations-v1",
             Self::Settings => "",
             Self::Usage => "usage",
+            Self::Todo => crate::todo::FOLDER,
         }
     }
 }
@@ -111,6 +117,8 @@ impl Manifest {
             if item.module == Module::Settings
                 || !modules.contains(&item.module)
                 || !keep(item.module.folder(), &item.name)
+                || (item.module == Module::Todo
+                    && !(1..=crate::todo::MAX_BYTES).contains(&item.meta.bytes))
                 || !names.insert((item.module, item.name.to_ascii_lowercase()))
             {
                 return Err(DAMAGED);
@@ -138,12 +146,24 @@ impl Manifest {
                 stage.folder(*module)?;
             }
             for file in self.files.iter().filter(|f| f.module == *module) {
+                let path = dir.join(&file.name);
+                // Keep the verified file open through the copy. An encrypted
+                // but empty or unsupported board may not replace local data.
+                let _todo = if *module == Module::Todo {
+                    let guard = files::open(&path).map_err(|_| DAMAGED)?;
+                    if !crate::todo::backup_has_content(&path)? {
+                        return Err(DAMAGED);
+                    }
+                    Some(guard)
+                } else {
+                    None
+                };
                 let mut output = dest
                     .as_mut()
                     .map(|s| s.file(module.folder(), &file.name))
                     .transpose()?;
                 files::stream(
-                    &dir.join(&file.name),
+                    &path,
                     &file.meta,
                     output.as_mut(),
                     Some(file.hash),
@@ -315,11 +335,21 @@ fn create_backup(
     if modules.is_empty() {
         return Err("请至少选择一个备份模块。");
     }
+    create_backup_at(&local_root()?, target, modules, external, archive_password, cancel)
+}
+
+fn create_backup_at(
+    root: &Path,
+    target: &Path,
+    modules: Vec<Module>,
+    external: Option<&Path>,
+    archive_password: Option<&str>,
+    cancel: &AtomicBool,
+) -> Result<Preview, &'static str> {
     let target = gallery::checked_local(target).map_err(|_| LOCAL)?;
     let _guard = files::lock(&target).map_err(|_| LOCAL)?;
-    let root = local_root()?;
     let parent = key(&target)?;
-    if root.try_exists().map_err(|_| LOCAL)? && parent.starts_with(key(&root)?) {
+    if root.try_exists().map_err(|_| LOCAL)? && parent.starts_with(key(root)?) {
         return Err(SEPARATE);
     }
     let settings = modules
@@ -475,8 +505,11 @@ pub fn request_restore(preview: &Preview, dest: Option<PathBuf>) -> Result<(), &
 
 // Unselected modules stay local. Preserve them byte-for-byte, even if an
 // index is from an older version or exceeds the limit for a new backup.
-fn preserve(stage: &mut Stage, replacing: Option<&Manifest>) -> Result<(), &'static str> {
-    let root = local_root()?;
+fn preserve_modules(
+    root: &Path,
+    stage: &mut Stage,
+    replacing: Option<&Manifest>,
+) -> Result<(), &'static str> {
     for module in Module::ALL {
         if module == Module::Settings || replacing.is_some_and(|info| info.contains(module)) {
             continue;
@@ -486,6 +519,7 @@ fn preserve(stage: &mut Stage, replacing: Option<&Manifest>) -> Result<(), &'sta
             continue;
         }
         let _guard = files::lock(&dir).map_err(|_| BROKEN)?;
+        let _todo = files::hold_todo(module, &dir)?;
         stage.folder(module)?;
         for item in fs::read_dir(&dir).map_err(|_| BROKEN)? {
             let item = item.map_err(|_| BROKEN)?;
@@ -496,6 +530,12 @@ fn preserve(stage: &mut Stage, replacing: Option<&Manifest>) -> Result<(), &'sta
             stage.preserve(&item.path(), module.folder(), name)?;
         }
     }
+    Ok(())
+}
+
+fn preserve(stage: &mut Stage, replacing: Option<&Manifest>) -> Result<(), &'static str> {
+    let root = local_root()?;
+    preserve_modules(&root, stage, replacing)?;
     let log = root.join("run.log");
     if log.try_exists().map_err(|_| BROKEN)? {
         stage.preserve(&log, "", "run.log")?;

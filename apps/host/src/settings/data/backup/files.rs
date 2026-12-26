@@ -152,12 +152,33 @@ fn list(module: Module, dir: &Path, prefix: &str, cancel: &AtomicBool) -> io::Re
     Ok(result)
 }
 
+// The named operation gate excludes ordinary writes across the UI and host.
+// Also guard the actual files against concurrent replacement by a different
+// session. A freshly restored directory need not have a writer lock yet.
+pub(super) fn hold_todo(
+    module: Module,
+    dir: &Path,
+) -> Result<[Option<File>; 2], &'static str> {
+    let mut holds = [None, None];
+    if module == Module::Todo {
+        for (slot, name) in holds.iter_mut().zip([crate::todo::WRITER, crate::todo::FILE]) {
+            match open(&dir.join(name)) {
+                Ok(file) => *slot = Some(file),
+                Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+                Err(_) => return Err("待办文件正在使用或无法读取，请稍后重试。"),
+            }
+        }
+    }
+    Ok(holds)
+}
+
 pub(super) struct Library {
     pub module: Module,
     dir: PathBuf,
     prefix: String,
     files: List,
     _hold: File,
+    _todo: [Option<File>; 2],
 }
 impl Library {
     pub fn collect(
@@ -175,6 +196,12 @@ impl Library {
         }
         crate::gallery::checked_local(&dir).map_err(|_| SOURCE)?;
         let hold = lock(&dir).map_err(|_| SOURCE)?;
+        let todo = hold_todo(module, &dir)?;
+        if module == Module::Todo
+            && (todo[1].is_none() || !crate::todo::backup_has_content(&dir.join(crate::todo::FILE))?)
+        {
+            return Ok(None);
+        }
         let files = list(module, &dir, &prefix, cancel);
         checkpoint(cancel)?;
         let files = files.map_err(|_| {
@@ -190,6 +217,7 @@ impl Library {
             prefix,
             files,
             _hold: hold,
+            _todo: todo,
         }))
     }
 
