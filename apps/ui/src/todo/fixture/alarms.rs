@@ -101,3 +101,37 @@ fn advance_waits_for_deadline_and_invalid_duration_does_not_commit() {
         );
     });
 }
+
+#[test]
+fn editing_and_clearing_one_fixed_reminder_leaves_the_others_untouched() {
+    fixture();
+    let t = parse_time("2030-04-02 14:30", false).unwrap().unwrap();
+    {
+        let mut board = LOCAL.lock().unwrap();
+        let task = board.get_mut(2).unwrap();
+        task.remind = Some(t - 100);
+        task.alarms = vec![
+            model::Alarm::new(AlarmTime::Fixed(t)),
+            model::Alarm::new(AlarmTime::BeforeDue(30)),
+        ];
+    }
+    let mut app = TestAppContext::single();
+    let (page, cx) = panel(&mut app, Surface::Main);
+    cx.simulate_resize(size(px(1280.), px(900.)));
+    click(cx, "准备材料");
+    click(cx, "多次提醒");
+    click(cx, "定时提醒 2030-04-02 14:30");
+    click(cx, "清除");
+    click(cx, "保存");
+    cx.update(|_, cx| {
+        let p = page.read(cx);
+        assert_eq!(p.dialog, Some(Dialog::Alarms(2)));
+        let task = p.board.get(2).unwrap();
+        assert_eq!(task.remind, Some(t - 100));
+        assert_eq!(task.alarms.len(), 1);
+        assert_eq!(task.alarms[0].when, AlarmTime::BeforeDue(30));
+    });
+    cx.simulate_keystrokes("escape ctrl-z");
+    cx.run_until_parked();
+    cx.update(|_, cx| assert_eq!(page.read(cx).board.get(2).unwrap().alarm_count(), 3));
+}

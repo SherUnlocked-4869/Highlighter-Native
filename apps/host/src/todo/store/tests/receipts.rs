@@ -313,3 +313,45 @@ fn shutdown_never_redirects_receipts_to_a_restored_moved_or_missing_library() {
     );
     assert_eq!(fs::read(&path).unwrap(), replacement);
 }
+
+#[test]
+fn multiple_receipts_merge_at_the_encrypted_commit_boundary() {
+    use crate::todo::{Alarm, AlarmTime};
+    let (s, base, id, _) = seed();
+    let mut extra = base.clone();
+    extra.get_mut(id).unwrap().alarms = vec![
+        Alarm::new(AlarmTime::BeforeDue(90)),
+        Alarm::new(AlarmTime::Fixed(175)),
+    ];
+    let saved = edit(&s, &base, &extra).after;
+    write_at(&s.0, |board| {
+        board
+            .get_mut(id)
+            .unwrap()
+            .acknowledge(&std::collections::HashSet::from([(id, 110), (id, 175)]));
+        Ok(())
+    })
+    .unwrap();
+    let mut stale = saved.clone();
+    stale.get_mut(id).unwrap().title = "updated elsewhere".into();
+    let written = edit(&s, &saved, &stale);
+    let t = written.after.get(id).unwrap();
+    assert_eq!(t.pending_reminders().collect::<Vec<_>>(), [100]);
+    let current = undo(&s, &written);
+    let mut rescheduled = current.clone();
+    let mut t = rescheduled.get(id).unwrap().clone();
+    t.due = Some(250);
+    rescheduled.replace(t).unwrap();
+    let moved = edit(&s, &current, &rescheduled);
+    let t = moved.after.get(id).unwrap();
+    assert_eq!(t.pending_reminders().collect::<Vec<_>>(), [100, 160]);
+    assert_eq!(t.alarms[1].delivered(), Some(175));
+    assert_eq!(
+        undo(&s, &moved)
+            .get(id)
+            .unwrap()
+            .pending_reminders()
+            .collect::<Vec<_>>(),
+        [100]
+    );
+}

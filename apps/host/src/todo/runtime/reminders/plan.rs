@@ -28,20 +28,19 @@ impl Plan {
         let mut next: Option<i64> = None;
         let mut task_count = 0;
         for task in board.tasks.iter().filter(|task| task.active()) {
-            let mut latest = None;
+            let seen = all.len();
             let start = due.len();
             for (time, delivered) in task.reminders() {
                 if time <= now {
-                    latest = Some(latest.map_or(time, |v: i64| v.max(time)));
+                    if !all[seen..].contains(&(task.id, time)) {
+                        all.push((task.id, time));
+                    }
                     if !delivered && !due[start..].contains(&(task.id, time)) {
                         due.push((task.id, time));
                     }
                 } else if !delivered {
                     next = Some(next.map_or(time, |n| n.min(time)));
                 }
-            }
-            if let Some(m) = latest {
-                all.push((task.id, m));
             }
             if due.len() > start {
                 first.get_or_insert(task);
@@ -190,7 +189,7 @@ mod tests {
         ];
         b.tasks.push(t);
         let plan = Plan::inspect(&b, 120);
-        assert_eq!(plan.all, [(1, 100)]);
+        assert_eq!(plan.all, [(1, 100), (1, 90)]);
         assert_eq!(plan.due, [(1, 90), (1, 100)]);
         assert_eq!(plan.next, Some(150));
         assert_eq!(plan.task_count, 1);

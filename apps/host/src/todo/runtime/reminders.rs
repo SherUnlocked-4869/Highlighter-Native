@@ -163,6 +163,10 @@ impl Owner {
             let outstanding = self.outstanding.iter().copied().collect::<HashSet<_>>();
             self.latest.retain(|item| outstanding.contains(item));
         }
+        // A newly delivered, backdated alarm can precede an older receipt.
+        // Validate the full (id, minute) set above before counting tasks.
+        let mut seen = HashSet::new();
+        self.outstanding.retain(|&(id, _)| seen.insert(id));
         (!plan.due.is_empty()).then_some(plan)
     }
 
@@ -417,6 +421,35 @@ mod tests {
         assert!(owner.targets(true).is_empty());
         assert_eq!(owner.targets(false), [7, 8]);
         assert_eq!(owner.targets(false), [7, 8]);
+    }
+
+    #[test]
+    fn a_backdated_alert_remains_clickable_until_its_own_schedule_is_removed() {
+        use crate::todo::{Alarm, AlarmTime, Board, Task};
+        let mut board = Board {
+            tasks: vec![Task {
+                id: 7,
+                title: "sample".into(),
+                remind: Some(90),
+                notified: Some(90),
+                alarms: vec![Alarm::new(AlarmTime::Fixed(80))],
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let mut owner = Owner::default();
+        let sent = owner.replace(Plan::inspect(&board, 100)).unwrap().due;
+        assert_eq!(sent, [(7, 80)]);
+        owner.delivered(sent.clone(), Instant::now());
+        plan::acknowledge(&mut board, &sent);
+        assert!(owner.replace(Plan::inspect(&board, 100)).is_none());
+        assert_eq!(owner.outstanding, [(7, 90)]);
+        assert_eq!(owner.targets(true), [7]);
+        owner.delivered(sent, Instant::now());
+        board.tasks[0].alarms.clear();
+        assert!(owner.replace(Plan::inspect(&board, 100)).is_none());
+        assert!(owner.targets(true).is_empty());
+        assert_eq!(owner.targets(false), [7]);
     }
 
     #[test]

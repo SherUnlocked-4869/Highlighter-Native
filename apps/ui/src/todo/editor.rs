@@ -573,6 +573,12 @@ impl Page {
                     DateSlot::Start(_) => task.start = value,
                     DateSlot::Due(_) => task.due = value,
                     DateSlot::Reminder(_) => task.set_reminder(value),
+                    DateSlot::Extra(_, Some(i)) if value.is_none() => {
+                        if i >= task.alarms.len() {
+                            return Err("提醒已更改，请重新打开。".into());
+                        }
+                        task.alarms.remove(i);
+                    }
                     DateSlot::Extra(_, index) => {
                         let m = value.ok_or("请选择提醒日期和时间。")?;
                         alarms::update(&mut task, index, model::AlarmTime::Fixed(m))?;
