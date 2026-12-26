@@ -65,6 +65,7 @@ impl Page {
                         cx.listener(|this, _, _, cx| {
                             this.form.all_lists = true;
                             this.form.list_open = false;
+                            this.mark(cx);
                             cx.notify();
                         }),
                     ));

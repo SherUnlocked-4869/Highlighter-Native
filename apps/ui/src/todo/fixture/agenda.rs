@@ -163,3 +163,35 @@ fn drag_across_month_boundary_undo_and_drop_on_backlog() {
         );
     });
 }
+
+#[test]
+fn invalid_drop_does_not_move_the_deadline_or_the_selection() {
+    fixture();
+    let start = parse_time("2030-04-10 11:00", false).unwrap().unwrap();
+    {
+        let mut b = LOCAL.lock().unwrap();
+        let t = b.get_mut(2).unwrap();
+        t.start = Some(start);
+        t.due = Some(start + 90);
+    }
+    let mut app = TestAppContext::single();
+    let (page, cx) = panel(&mut app, Surface::Main);
+    cx.simulate_resize(size(px(1150.), px(830.)));
+    click(cx, "日历");
+    click(cx, "按截止");
+    cx.update(|_, cx| {
+        page.update(cx, |p, cx| {
+            p.agenda.reveal(p.board.get(2).unwrap());
+            cx.notify();
+        })
+    });
+    drag(cx, "准备材料", "2030-04-09");
+    cx.update(|_, cx| {
+        let p = page.read(cx);
+        assert_eq!(p.agenda.default_due(), "2030-04-10");
+        assert_eq!(p.board.get(2).unwrap().due, Some(start + 90));
+        assert!(p.error.is_some() && !p.saving);
+        assert_eq!(p.board.revision, 0);
+        assert!(p.undo.is_none());
+    });
+}

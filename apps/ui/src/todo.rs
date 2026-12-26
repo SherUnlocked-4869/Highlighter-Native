@@ -564,7 +564,7 @@ impl Page {
             self.reveal_widget(cx);
             return true;
         }
-        if self.widget.settings {
+        if self.widget.settings && !self.modal() && !self.saving {
             if key == "escape" {
                 self.toggle_widget_options(w, cx);
                 return true;

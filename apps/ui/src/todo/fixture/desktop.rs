@@ -53,6 +53,22 @@ fn desktop_settings_are_independent_of_tasks_and_guard_unsaved_text() {
     cx.update(|_, cx| assert!(!page.read(cx).widget.folded()));
     click(cx, "小窗设置");
     click(cx, "恢复默认");
+    cx.update(|w, cx| {
+        page.update(cx, |p, cx| {
+            input::sync_text(&p.inline, "仍在输入", w, cx);
+            assert!(!p.can_leave(Leave::Close, w, cx));
+            assert_eq!(p.discard, Some(Leave::Close));
+        })
+    });
+    cx.run_until_parked();
+    cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
+    cx.update(|_, cx| {
+        let p = page.read(cx);
+        assert!(p.discard.is_none());
+        assert!(p.widget.settings);
+        assert_eq!(p.inline.read(cx).query(), "仍在输入");
+    });
     cx.simulate_keystrokes("escape");
     cx.run_until_parked();
     cx.update(|_, cx| {
