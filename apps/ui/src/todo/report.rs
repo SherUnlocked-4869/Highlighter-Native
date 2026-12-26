@@ -1,4 +1,5 @@
 use super::*;
+use crate::clipboard::outgoing;
 use platform_win::locale::tr;
 use std::{
     fs::File,
@@ -55,6 +56,11 @@ impl Page {
     }
 
     fn export(&mut self, csv: bool, w: &mut Window, cx: &mut Context<Self>) {
+        if self.saving {
+            return;
+        }
+        let panel = self.hwnd;
+        let sequence = (!csv).then(outgoing::sequence);
         let (from, to, list) = match self.report_range(cx) {
             Ok(values) => values,
             Err(e) => return self.fail(e, cx),
@@ -70,7 +76,7 @@ impl Page {
                 files: false,
                 directories: true,
                 multiple: false,
-                prompt: Some("选择待办回顾保存目录".into()),
+                prompt: Some(tr("选择待办回顾保存目录").into()),
             })
         });
         self.saving = true;
@@ -98,7 +104,13 @@ impl Page {
                                 );
                                 write_csv(&dir, &format_day(day(at)), &data).map_err(Some)
                             }
-                            None => Ok(board.review_list(from, to, at, list)),
+                            None => {
+                                let Some(seq) = sequence.filter(|s| *s != 0 && panel != 0) else {
+                                    return Err(Some("窗口或剪贴板已变化，未复制".into()));
+                                };
+                                let value = board.review_list(from, to, at, list);
+                                outgoing::copy_text_at(panel as HWND, seq, &value).map_err(Some)
+                            }
                         }
                     })
                     .await
@@ -114,10 +126,10 @@ impl Page {
                         if csv {
                             this.toast(format!("已导出 {value}"), cx);
                         } else {
-                            cx.write_to_clipboard(gpui::ClipboardItem::new_string(value));
                             this.toast("已复制 Markdown 回顾", cx);
                         }
                         w.focus(&this.focus, cx);
+                        this.show_request(w, cx);
                     }
                     Err(Some(e)) => this.fail(e, cx),
                     Err(None) => {}

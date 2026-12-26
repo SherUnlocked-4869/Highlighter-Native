@@ -18,6 +18,7 @@ pub(crate) use capacity::{Capacity, REASONS, read as read_capacity};
 pub(crate) use native::{ReplyWindow, request_clear};
 mod navigation;
 mod ocr;
+pub(crate) mod outgoing;
 #[cfg(feature = "input-probe")]
 mod overlap;
 mod paste;

@@ -1,5 +1,7 @@
 //! Export in edited block order, even when it interleaves several sources.
 //! Model text never supplies a file name, an image URL or the source index.
+use crate::clipboard::outgoing;
+pub(super) use outgoing::copy_text;
 use highlighter_host::ai::vision::{self, Block, Kind};
 use platform_win::{locale::tr, tr_format, wide};
 use std::{
@@ -15,7 +17,7 @@ use windows_sys::Win32::{
     Graphics::Gdi::{BI_RGB, BITMAPINFOHEADER},
     Security::Cryptography::{BCRYPT_USE_SYSTEM_PREFERRED_RNG, BCryptGenRandom},
     Storage::FileSystem::MoveFileW,
-    System::{DataExchange::*, Memory::*, SystemInformation::GetLocalTime},
+    System::SystemInformation::GetLocalTime,
     UI::{Controls::Dialogs::*, WindowsAndMessaging::*},
 };
 
@@ -78,7 +80,8 @@ impl<'a> Figure<'a> {
             biSizeImage: width * height * 4,
             ..Default::default()
         };
-        clipboard(
+        outgoing::clipboard(
+            outgoing::sequence(),
             owner,
             8,
             header.biSize as usize + header.biSizeImage as usize,
@@ -101,71 +104,6 @@ impl<'a> Figure<'a> {
             },
         )
     }
-}
-
-fn clipboard(
-    owner: HWND,
-    format: u32,
-    size: usize,
-    fill: impl FnOnce(&mut [u8]),
-) -> Result<String, String> {
-    struct Memory(HGLOBAL);
-    impl Drop for Memory {
-        fn drop(&mut self) {
-            unsafe {
-                GlobalFree(self.0);
-            }
-        }
-    }
-    unsafe {
-        let prior = GetClipboardSequenceNumber();
-        let handle = GlobalAlloc(GMEM_MOVEABLE | GMEM_ZEROINIT, size);
-        if handle.is_null() {
-            return Err("无法准备复制内容".into());
-        }
-        let memory = Memory(handle);
-        let ptr = GlobalLock(handle);
-        if ptr.is_null() {
-            return Err("无法锁定复制内容".into());
-        }
-        fill(std::slice::from_raw_parts_mut(ptr.cast(), size));
-        SetLastError(0);
-        if GlobalUnlock(handle) != 0 || GetLastError() != 0 {
-            return Err("无法准备复制内容".into());
-        }
-        if OpenClipboard(owner) == 0 {
-            return Err("无法打开剪贴板".into());
-        }
-        let valid = GetForegroundWindow() == owner
-            && GetOpenClipboardWindow() == owner
-            && prior == GetClipboardSequenceNumber();
-        let copied = valid && EmptyClipboard() != 0 && !SetClipboardData(format, handle).is_null();
-        if copied {
-            std::mem::forget(memory);
-        }
-        let closed = CloseClipboard() != 0;
-        if !valid {
-            return Err("窗口或剪贴板已变化，未复制".into());
-        }
-        if !closed || !copied {
-            return Err("复制失败".into());
-        }
-        Ok("已复制".into())
-    }
-}
-
-pub(super) fn copy_text(owner: HWND, text: &str) -> Result<String, String> {
-    if text.is_empty() || text.contains('\0') {
-        return Err("没有可复制的内容".into());
-    }
-    // Encode directly into the final CF_UNICODETEXT allocation.
-    let bytes = (text.encode_utf16().count() + 1) * 2;
-    clipboard(owner, 13, bytes, |dst| {
-        let units = text.encode_utf16().chain([0]);
-        for (pair, unit) in dst.chunks_exact_mut(2).zip(units) {
-            pair.copy_from_slice(&unit.to_le_bytes());
-        }
-    })
 }
 
 fn figure(index: usize) -> String {
