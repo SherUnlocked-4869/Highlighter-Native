@@ -31,7 +31,7 @@ impl Drop for Saving {
 }
 
 pub(super) enum Request {
-    Capture(Area, bool),
+    Capture(Arc<source::Permit>, bool),
     Release,
     Undo,
     Trim([usize; 2]),
@@ -52,6 +52,7 @@ pub(super) enum Reply {
     Output(Button, usize, usize, Vec<u8>, bool),
     Saved(Option<&'static str>),
     TrimError(&'static str),
+    Blocked(&'static str),
     Error(&'static str),
 }
 
@@ -77,13 +78,11 @@ struct Session {
     cost: f64,
 }
 impl Session {
-    fn tick(&mut self, area: Area, horizontal: bool) -> Result<Reply, &'static str> {
-        let since = Instant::now();
+    fn read(&mut self, area: Area) -> Result<(), &'static str> {
         let error = "无法读取选区，请检查显示器和截图范围";
         if !placement::on_display(area) || area.w < 80 || area.h < 80 {
             return Err(error);
         }
-        let (w, h) = (area.w as usize, area.h as usize);
         if let Some(c) = self.canvas.as_ref().filter(|c| c.screen == area) {
             unsafe {
                 let dc = GetDC(null_mut());
@@ -109,6 +108,23 @@ impl Session {
         } else {
             self.canvas = Some(Canvas::allocate(area, None).ok_or(error)?);
         }
+        Ok(())
+    }
+
+    fn tick(&mut self, permit: &source::Permit, horizontal: bool) -> Result<Reply, &'static str> {
+        let since = Instant::now();
+        let area = permit.area();
+        let error = "无法读取选区，请检查显示器和截图范围";
+        // Let the compositor retire the source prompt or an obstruction
+        // before the first read of a run. Never stall the window thread.
+        if self.canvas.is_none() && unsafe { windows_sys::Win32::Graphics::Dwm::DwmFlush() } < 0 {
+            return Ok(Reply::Blocked(error));
+        }
+        if let Err(e) = source::checked(|| permit.current(), || self.read(area)) {
+            self.canvas = None;
+            return Ok(Reply::Blocked(e));
+        }
+        let (w, h) = (area.w as usize, area.h as usize);
         let canvas = self.canvas.as_ref().ok_or(error)?;
         let mut dib = DIBSECTION::default();
         let pixels = unsafe {
@@ -236,7 +252,7 @@ impl Session {
 
     fn apply(&mut self, r: Request) -> Result<Reply, &'static str> {
         match r {
-            Request::Capture(a, horizontal) => self.tick(a, horizontal),
+            Request::Capture(permit, horizontal) => self.tick(&permit, horizontal),
             Request::Release => unreachable!(),
             Request::Undo => {
                 let Some(last) = &self.undo else {
@@ -400,6 +416,75 @@ mod tests {
                 assert_eq!(state.position, i64::from(sign * 50));
                 assert_eq!(state.roll.pixels().unwrap(), enlarged);
                 assert!(state.apply(Request::Undo).is_err());
+            }
+        }
+    }
+
+    #[test]
+    fn guard_rejects_a_new_edge_occluder_before_matching_in_all_four_directions() {
+        let mut seed = 350_u32;
+        let rows: Vec<_> = (0..450)
+            .map(|_| {
+                seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+                (seed >> 24) as u8
+            })
+            .collect();
+        for horizontal in [true, false] {
+            let (w, h) = if horizontal { (360, 240) } else { (240, 360) };
+            for reverse in [true, false] {
+                let mut session = Session::default();
+                let image = |n: usize, cover: bool| {
+                    let mut pixels = Vec::with_capacity(w * h * 4);
+                    for y in 0..h {
+                        for x in 0..w {
+                            let line = if horizontal { x } else { y };
+                            let band = if reverse { 20..50 } else { 310..340 };
+                            let v = if cover && band.contains(&line) {
+                                238
+                            } else {
+                                rows[line + n]
+                            };
+                            pixels.extend_from_slice(&[v, v, v, 255]);
+                        }
+                    }
+                    pixels
+                };
+                let (start, next) = if reverse { (90, 0) } else { (0, 90) };
+                let base = image(start, false);
+                let clean = image(next, false);
+                let covered = image(next, true);
+                let sample = |pixels: &[u8]| Frame::new(w, h, pixels, horizontal);
+                assert_eq!(sample(&base).compare(&sample(&covered)).unwrap().3, 100);
+                assert_eq!(
+                    covered
+                        .chunks_exact(4)
+                        .zip(clean.chunks_exact(4))
+                        .filter(|(a, b)| a != b)
+                        .count(),
+                    7200
+                );
+                let feed = |s: &mut Session, input: &[u8], after| {
+                    let mut checks = [true, after].into_iter();
+                    let bytes = source::checked(|| checks.next().unwrap(), || Ok(input))?;
+                    s.append_frame(w, h, bytes, horizontal, Instant::now())
+                };
+                feed(&mut session, &base, true).unwrap();
+                session.roll.trim([4, 8]).unwrap();
+                let before = session.roll.pixels().unwrap();
+                assert!(feed(&mut session, &covered, false).is_err());
+                assert_eq!(session.roll.pixels().unwrap(), before);
+                assert_eq!(
+                    (session.position, session.first, session.seam()),
+                    (0, 0, None)
+                );
+                feed(&mut session, &clean, true).unwrap();
+                assert_eq!(session.roll.len(), 450);
+                let seam = session.seam();
+                assert!(feed(&mut session, &covered, false).is_err());
+                assert_eq!(session.seam(), seam);
+                session.apply(Request::Undo).unwrap();
+                assert_eq!(session.roll.margins(), [4, 8]);
+                assert_eq!(session.roll.pixels().unwrap(), before);
             }
         }
     }

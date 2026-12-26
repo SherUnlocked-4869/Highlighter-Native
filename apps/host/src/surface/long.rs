@@ -1,6 +1,7 @@
 //! User-controlled scrolling capture. No window, desktop DC, worker or
 //! sampling timer exists until the user enters this mode.
 use super::*;
+use std::sync::Arc;
 use windows_sys::Win32::UI::HiDpi::GetDpiForWindow;
 use worker::{Reply, Request};
 pub(super) use worker::saving;
@@ -8,6 +9,7 @@ pub(super) use worker::saving;
 mod matcher;
 mod overlay;
 mod panel;
+mod source;
 mod store;
 mod worker;
 
@@ -41,6 +43,9 @@ struct State {
     hidden_home: Option<crate::home::HiddenHome>,
     overlay: HWND,
     link: worker::Link,
+    source: Option<Arc<source::Permit>>,
+    preparing: Option<Arc<()>>,
+    adjusted: bool,
     running: bool,
     horizontal: bool,
     skip_history: bool,
@@ -67,7 +72,7 @@ impl State {
     fn enabled(&self, b: Button) -> bool {
         match b {
             Button::Drag | Button::Close => true,
-            _ if self.busy => false,
+            _ if self.busy || self.preparing.is_some() => false,
             Button::SkipHistory => true,
             Button::Vertical | Button::Horizontal => {
                 self.count == 0 && !self.running && !self.sampling
@@ -92,6 +97,10 @@ impl State {
         false
     }
     fn pause(&mut self) {
+        self.preparing = None;
+        if let Some(source) = &self.source {
+            source.stop();
+        }
         if self.running {
             self.running = false;
             unsafe {
@@ -154,8 +163,8 @@ fn capture(hwnd: HWND) {
             s.status = "主界面已重新显示，长截图已暂停".into();
             return false;
         }
-        if let Some(area) = area {
-            s.sampling = s.request(Request::Capture(area, s.horizontal));
+        if let Some(source) = s.source.as_ref().filter(|p| area == Some(p.area())) {
+            s.sampling = s.request(Request::Capture(source.clone(), s.horizontal));
             s.sampling
         } else {
             s.pause();
@@ -222,6 +231,7 @@ fn act(hwnd: HWND, b: Button) {
         Button::Adjust => {
             change(hwnd, |s| {
                 s.adjusting = !s.adjusting;
+                s.adjusted |= s.adjusting;
                 s.status = if !s.adjusting {
                     "选区调整完成"
                 } else if s.count == 0 {
@@ -241,25 +251,11 @@ fn act(hwnd: HWND, b: Button) {
             });
         }
         Button::Toggle => {
-            let run = change(hwnd, |s| {
-                s.adjusting = false;
-                if s.running {
-                    s.pause();
-                    false
-                } else {
-                    s.running = true;
-                    s.status = if s.count == 0 {
-                        "正在记录起始画面"
-                    } else {
-                        "继续捕获"
-                    }
-                    .into();
-                    true
-                }
-            });
-            refresh(hwnd);
-            if run == Some(true) {
-                capture(hwnd);
+            if change(hwnd, |s| s.running) == Some(true) {
+                change(hwnd, State::pause);
+                refresh(hwnd);
+            } else {
+                source::start(hwnd);
             }
             return;
         }
@@ -376,6 +372,17 @@ fn ready(hwnd: HWND) {
         Reply::TrimError(message) => {
             change(hwnd,|s| {
                 if !s.busy && !s.running { s.status = message.into(); }
+            });
+        }
+        Reply::Blocked(message) => {
+            change(hwnd, |s| {
+                s.sampling = false;
+                // A cancelled read may drain before a queued export.
+                if s.running {
+                    s.pause();
+                    s.confidence = 0;
+                    s.status = message.into();
+                }
             });
         }
         Reply::Error(message) => {
@@ -570,10 +577,11 @@ unsafe extern "system" fn callback(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM)
                 KillTimer(hwnd, FRAME);
                 panel::release_inputs(hwnd);
                 let state = ACTIVE.with_borrow_mut(|slot| slot.take_if(|s| s.hwnd == hwnd));
-                if let Some(s) = state
-                    && IsWindow(s.overlay) != 0
-                {
-                    DestroyWindow(s.overlay);
+                if let Some(mut s) = state {
+                    s.pause();
+                    if IsWindow(s.overlay) != 0 {
+                        DestroyWindow(s.overlay);
+                    }
                 }
             }
             _ => return DefWindowProcW(hwnd, msg, wp, lp),
@@ -665,6 +673,9 @@ fn open(area: Area, source: HWND, skip_history: bool) -> Result<(), &'static str
                 }),
                 overlay,
                 link,
+                source: None,
+                preparing: None,
+                adjusted: false,
                 running: false,
                 skip_history,
                 horizontal: crate::preferences::get("LongCaptureHorizontal") == Some(1),

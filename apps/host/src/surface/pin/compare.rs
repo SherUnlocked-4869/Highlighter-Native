@@ -1,7 +1,7 @@
 //! Compare a flattened pin with a single, explicitly confirmed screen crop.
 //! The pin and the capture editor never own the comparison window's pixels.
 use super::*;
-mod identity;
+pub(in crate::surface) mod identity;
 mod picker;
 use identity::{Display, Watch, Window};
 use windows_sys::Win32::Graphics::Dwm::DwmFlush;

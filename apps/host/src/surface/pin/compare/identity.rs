@@ -7,15 +7,15 @@ use windows_sys::Win32::{
 };
 
 #[derive(Clone, Debug, PartialEq)]
-pub(super) struct Display {
+pub(in crate::surface) struct Display {
     handle: usize,
     name: [u16; 32],
-    pub(super) screen: Area,
+    pub(in crate::surface) screen: Area,
     primary: bool,
     dpi: (u32, u32),
 }
 
-pub(super) fn layout() -> Option<Vec<Display>> {
+pub(in crate::surface) fn layout() -> Option<Vec<Display>> {
     unsafe extern "system" fn visit(m: HMONITOR, _: HDC, _: *mut RECT, lp: LPARAM) -> i32 {
         let items = unsafe { &mut *(lp as *mut Vec<Display>) };
         let mut info = MONITORINFOEXW::default();
@@ -77,7 +77,7 @@ pub(super) fn overlaps(a: Area, b: Area) -> bool {
         && b.y < a.y.saturating_add(a.h)
 }
 
-pub(super) fn contains(a: Area, b: Area) -> bool {
+pub(in crate::surface) fn contains(a: Area, b: Area) -> bool {
     b.w > 0
         && b.h > 0
         && a.x <= b.x
@@ -91,21 +91,27 @@ pub(super) fn contains(a: Area, b: Area) -> bool {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub(super) struct Window {
-    pub(super) handle: usize,
-    pub(super) pid: u32,
-    pub(super) thread: u32,
-    pub(super) frame: Area,
+pub(in crate::surface) struct Window {
+    pub(in crate::surface) handle: usize,
+    pub(in crate::surface) pid: u32,
+    pub(in crate::surface) thread: u32,
+    pub(in crate::surface) frame: Area,
 }
 
-pub(super) type Watch = Vec<Window>;
+pub(in crate::surface) type Watch = Vec<Window>;
 
 // The prompt obscures WindowFromPoint. Walk Z order, stopping at the first
 // complete cover. A partial occluder invalidates automatic preselection.
 pub(super) fn watch(crop: Area, ignore: HWND) -> Option<Watch> {
+    watch_except(crop, [ignore, null_mut()])
+}
+
+// The long capture controller and its outline are both excluded from capture.
+// Other windows owned by the same host (including pins) must remain observable.
+pub(in crate::surface) fn watch_except(crop: Area, ignore: [HWND; 2]) -> Option<Watch> {
     struct Scan {
         crop: Area,
-        ignore: HWND,
+        ignore: [HWND; 2],
         windows: Watch,
         done: bool,
     }
@@ -114,7 +120,7 @@ pub(super) fn watch(crop: Area, ignore: HWND) -> Option<Watch> {
             let scan = &mut *(lp as *mut Scan);
             let mut r = RECT::default();
             let mut cloaked = 0u32;
-            if hwnd == scan.ignore
+            if scan.ignore.contains(&hwnd)
                 || IsWindowVisible(hwnd) == 0
                 || IsIconic(hwnd) != 0
                 || GetWindowRect(hwnd, &mut r) == 0
@@ -159,7 +165,7 @@ pub(super) fn watch(crop: Area, ignore: HWND) -> Option<Watch> {
 }
 
 #[cfg(test)]
-pub(super) fn sample_layout() -> Vec<Display> {
+pub(in crate::surface) fn sample_layout() -> Vec<Display> {
     [(-1920, 144), (0, 96)]
         .into_iter()
         .enumerate()
