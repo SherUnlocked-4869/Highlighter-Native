@@ -753,6 +753,7 @@ impl Home {
                     | REGION_LONG
                     | REGION_FULL
                     | REGION_FOCUS
+                    | REGION_TODO
                     | LOCAL_SEARCH
                     | TODO_QUICK
             ) || (cmd & 0xff == REGION_DELAY && cmd >> 8 <= u16::MAX as usize)

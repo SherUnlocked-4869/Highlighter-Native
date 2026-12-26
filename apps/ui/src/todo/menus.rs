@@ -1,7 +1,7 @@
 //! Compact floating menus stay inside the workspace so they do not move
 //! either the list or the selected task's scroll position.
 use super::*;
-use highlighter_host::home::{CLIPBOARD, REGION_OCR};
+use highlighter_host::home::{CLIPBOARD, REGION_TODO};
 use platform_win::locale::tr;
 use session::Then;
 
@@ -59,7 +59,9 @@ impl Page {
             .flat_map(|t| &t.tags)
             .collect::<std::collections::BTreeSet<_>>();
         if !tags.is_empty() {
-            d = d.child(line()).child(muted("标签").mx(px(8.)).my(px(5.)));
+            d = d
+                .child(line())
+                .child(muted(tr("标签")).mx(px(8.)).my(px(5.)));
         }
         for (i, tag) in tags.into_iter().enumerate() {
             let tag = tag.to_string();
@@ -139,7 +141,7 @@ impl Page {
     fn saved_menu(&self, cx: &Context<Self>) -> Div {
         let mut d = column();
         if self.board.filters.is_empty() {
-            d = d.child(muted("还没有保存的筛选").p(px(8.)));
+            d = d.child(muted(tr("还没有保存的筛选")).p(px(8.)));
         }
         for (i, filter) in self.board.filters.iter().enumerate() {
             let filter = filter.clone();
@@ -237,7 +239,7 @@ impl Page {
         let mut d = column().child(choice("paste-to-todo", tr("粘贴文本"), false).on_click(
             cx.listener(|this, _, w, cx| this.begin_import(runtime::Transfer::default(), w, cx)),
         ));
-        for (i, (label, cmd)) in [("剪贴板历史", CLIPBOARD), ("截图识字", REGION_OCR)]
+        for (i, (label, cmd)) in [("剪贴板历史", CLIPBOARD), ("截图识字", REGION_TODO)]
             .into_iter()
             .enumerate()
         {

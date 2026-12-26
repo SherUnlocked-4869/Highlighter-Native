@@ -1,4 +1,5 @@
 use super::*;
+use platform_win::locale::tr;
 use windows_sys::Win32::{
     Foundation::{POINT, RECT},
     Graphics::Gdi::*,
@@ -38,7 +39,7 @@ pub(crate) fn launch() {
             palette::Palette::load(w);
             Page::create(surface, incoming, w, cx)
         },
-        || Ok(()),
+        runtime::ready,
     );
 }
 
@@ -125,19 +126,10 @@ impl Page {
         if self.saving || self.surface == Surface::Main {
             return;
         }
-        if let Surface::Quick(previous) = self.surface
-            && previous != 0
+        if matches!(self.surface, Surface::Quick(_))
+            && let Some(panel) = self.handle()
         {
-            let hwnd = previous as HWND;
-            unsafe {
-                // Never steal focus from an application the user switched to during a write.
-                if Some(GetForegroundWindow()) == self.handle()
-                    && IsWindow(hwnd) != 0
-                    && IsWindowVisible(hwnd) != 0
-                {
-                    SetForegroundWindow(hwnd);
-                }
-            }
+            runtime::restore_previous(panel);
         }
         w.remove_window();
     }
@@ -274,13 +266,13 @@ impl Page {
                     28.,
                     rgb(c.success),
                 ))
-                .child(bold(if !saved {
+                .child(bold(tr(if !saved {
                     "正在读取待办…"
                 } else if self.undo.is_some() {
                     "待办已保存"
                 } else {
                     "操作已完成"
-                }))
+                })))
                 .when(saved, |d| {
                     d.child(
                         row()
