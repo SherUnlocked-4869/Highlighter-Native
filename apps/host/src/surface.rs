@@ -1642,6 +1642,9 @@ unsafe extern "system" fn callback(hwnd: HWND, msg: u32, wp: usize, lp: isize) -
                 execute(hwnd, Action::Pick(Tool::Text))
             }
             WM_KEYDOWN
+                if matches!(wp as u16, VK_LEFT | VK_RIGHT | VK_UP | VK_DOWN)
+                    && pin::motion::nudge(hwnd, wp as u16) => {}
+            WM_KEYDOWN
                 if matches!(
                     wp as u16,
                     VK_F6 | VK_F7 | VK_LEFT | VK_RIGHT | VK_UP | VK_DOWN
@@ -1763,8 +1766,8 @@ unsafe extern "system" fn callback(hwnd: HWND, msg: u32, wp: usize, lp: isize) -
                 }
             }
             WM_DPICHANGED | WM_DISPLAYCHANGE => {
-                if msg == WM_DPICHANGED && zoom::sizing(hwnd) {
-                    // The explicit anchored resize already chose physical bounds.
+                if msg == WM_DPICHANGED && (zoom::sizing(hwnd) || pin::motion::active(hwnd)) {
+                    // Explicit zoom and pin nudges already chose physical bounds.
                     return 0;
                 }
                 session::changed(hwnd);

@@ -4,6 +4,7 @@ mod badge;
 pub(super) mod compare;
 mod frame;
 pub(crate) mod locate;
+pub(super) mod motion;
 pub(super) mod recovery;
 pub(super) use badge::move_badge;
 pub(super) use frame::{paint_frame, shape};

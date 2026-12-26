@@ -102,6 +102,18 @@ impl View {
     pub(super) fn ready(&self) -> bool {
         self.result.is_some()
     }
+
+    // Hiding OCR keeps the result for later, but returns the pin to ordinary
+    // interaction. Active readers and pending recognition still own input.
+    pub(super) fn occupies_pin(&self) -> bool {
+        self.visible
+            || self.loading
+            || self.translating
+            || !self.plain.is_null()
+            || self.reader.is_some()
+            || self.scan.is_some()
+            || self.marks.active()
+    }
     fn displayed(&self) -> Option<&str> {
         if let Some(translation) = &self.translated {
             return Some(
@@ -431,6 +443,25 @@ impl View {
             RestoreDC(dc, saved);
         }
     }
+}
+
+#[test]
+fn hidden_ocr_returns_movement_to_the_pin_but_loading_and_visible_ocr_do_not() {
+    let mut view = View::default();
+    assert!(!view.occupies_pin());
+    view.loading = true;
+    assert!(view.occupies_pin());
+    view.loading = false;
+    view.result = Some(ResultText {
+        text: "sample".into(),
+        lines: Vec::new(),
+    });
+    view.visible = true;
+    assert!(view.occupies_pin());
+    view.visible = false;
+    assert!(view.ready() && !view.occupies_pin());
+    view.marks.enable();
+    assert!(view.occupies_pin());
 }
 
 // History has no overlay and its search index has a separate UTF-16 limit.
