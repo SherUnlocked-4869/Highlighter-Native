@@ -38,6 +38,7 @@ def compile_fixture(work, name, case=None):
         "partial drafts": "0.9.4.1",
         "partial recording": "0.9.4.1",
         "drafts": "0.9.4.2",
+        "task draft": "0.9.5.0",
         "pending write": "0.9.4.2",
         "current accept": "0.9.4.2",
         "later accept": "0.9.5.0",
@@ -181,8 +182,9 @@ def run(work, name):
             "legacy recording": "录屏", "new zero": "无法确认退出状态",
             "old first": "旧版无法检查", "old cancel": "旧版无法检查",
             "partial first": "无法完整检查", "partial cancel": "无法完整检查",
-            "partial drafts": "文档与录屏编辑 2，译文草稿 3", "partial recording": "录屏",
-            "drafts": "截图、白板、贴图与长图 1，文档与录屏编辑 2，译文草稿 3",
+            "partial drafts": "文档、录屏与待办 2，译文草稿 3", "partial recording": "录屏",
+            "drafts": "截图、白板、贴图与长图 1，文档、录屏与待办 2，译文草稿 3",
+            "task draft": "截图、白板、贴图与长图 0，文档、录屏与待办 1，译文草稿 0",
             "pending write": "尚有未保存或正在处理",
         }.get(case, "")
         assert result.returncode == expected and fragment in reason, (case, result.returncode, reason)
@@ -198,10 +200,11 @@ def run(work, name):
         ("old first", 1), ("old cancel", 1), ("old accept", 1),
         ("partial first", 1), ("partial cancel", 1), ("partial accept", 1),
         ("partial drafts", 0x03020105), ("partial recording", 2),
+        ("task draft", 0x00010005),
         ("drafts", 0x03020105), ("pending write", 5), ("current accept", 1), ("later accept", 1),
     ]:
         if reply == 0 or case.startswith(("old ", "partial ")) or case in {
-            "drafts", "pending write", "current accept", "later accept"
+            "drafts", "task draft", "pending write", "current accept", "later accept"
         }:
             compile_fixture(work, name, case)
         pipe, child = mp.Pipe()
