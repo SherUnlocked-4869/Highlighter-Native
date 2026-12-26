@@ -1281,27 +1281,46 @@ fn run_recording(
         });
     let clock = rec.clock.clone();
     *rec.stop_writer.lock().unwrap_or_else(|e| e.into_inner()) = Some(signal);
-    if let Ok(mut status) = rec.status.lock()
-        && status.phase == PHASE_STARTING
-    {
-        if watchdog.is_err() {
-            stop.store(true, Ordering::Release);
-        } else {
-            *rec.markers.lock().unwrap_or_else(|e| e.into_inner()) =
-                Some(markers::Track::new(&session_dir));
-            clock.reset();
-            status.phase = PHASE_RECORDING;
-            status.elapsed_secs = 0;
-            status.error_code = 0;
-        }
+    if watchdog.is_err() {
+        stop.store(true, Ordering::Release);
     }
     let paused = rec.paused.clone();
     let requested = audio_requests.iter().fold(0u8, |mask, (route, _)| mask | route.source().bit());
     let audio_inputs = inputs::Group::start(&session_dir, audio_requests, rec);
+    // Keep the UI in preparation until every selected source has started,
+    // failed or timed out. Waiting never holds the status or capture mutex.
+    let live = audio_inputs.prepare(requested, &stop);
+    // A slow activation may outlive the original target. Do not release any
+    // buffered audio (including an independent mic) if WGC has already failed.
+    let startup_error = if stop.load(Ordering::Acquire) {
+        None
+    } else {
+        window_target.as_ref().and_then(|window| window_problem(window, window_baseline))
+            .or_else(|| slot.0.lock().unwrap_or_else(|e| e.into_inner()).error)
+    };
+    if startup_error.is_some() {
+        stop.store(true, Ordering::Release);
+    }
+    if let Ok(mut status) = rec.status.lock()
+        && status.phase == PHASE_STARTING
+        && !stop.load(Ordering::Acquire)
+    {
+        *rec.markers.lock().unwrap_or_else(|e| e.into_inner()) =
+            Some(markers::Track::new(&session_dir));
+        clock.reset();
+        status.phase = PHASE_RECORDING;
+        status.audio_tracks = audio_inputs.release(live, timestamp());
+        status.capture_failed = requested & !status.audio_tracks;
+        status.elapsed_secs = 0;
+        status.error_code = 0;
+    } else {
+        stop.store(true, Ordering::Release);
+        audio_inputs.release(0, 0);
+    }
     let storage = space::Watch::start(rec, &session_dir, requested);
     let mut writer = WriterFrame::new(width, height, frame_bytes);
     let mut last_report = Instant::now();
-    let mut failure = watchdog.is_err().then_some(ERROR_ENCODER);
+    let mut failure = watchdog.is_err().then_some(ERROR_ENCODER).or(startup_error);
     let mut interrupt = None;
     let mut frames_written = 0u64;
     loop {

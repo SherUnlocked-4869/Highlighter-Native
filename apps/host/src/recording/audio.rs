@@ -100,12 +100,13 @@ pub(super) fn capture(
     stop: Arc<AtomicBool>,
     paused: Arc<AtomicBool>,
     clock: Arc<ActiveClock>,
+    startup: &super::inputs::WorkerStart,
 ) -> Result<(), String> {
     let initialized = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED).is_ok() };
     if !initialized {
         return Err("CoInitializeEx failed".to_owned());
     }
-    let result = capture_endpoint(file, route, stop, paused, clock);
+    let result = capture_endpoint(file, route, stop, paused, clock, startup);
     unsafe { CoUninitialize() };
     result
 }
@@ -116,6 +117,7 @@ fn capture_endpoint(
     stop: Arc<AtomicBool>,
     paused: Arc<AtomicBool>,
     clock: Arc<ActiveClock>,
+    startup: &super::inputs::WorkerStart,
 ) -> Result<(), String> {
     let source = route.source();
     let name = source.debug_name();
@@ -157,6 +159,7 @@ fn capture_endpoint(
         .map_err(|e| format!("{name} wav header: {e}"))?;
     let data_size_pos = 24u64 + format_bytes.len() as u64;
     let mut data_len = WaveData::new(header.len());
+    startup.prepared(&stop)?;
     route.check()?;
     if stop.load(Ordering::Acquire) {
         return Err("audio start cancelled".into());
@@ -169,13 +172,14 @@ fn capture_endpoint(
         }
     }
     let running = Running(&client);
-    super::inputs::report(source, true);
+    let start_stamp = startup.started(&stop)?;
+    let stream = Stream { block_align, average_rate, start_stamp };
     loop {
         route.check()?;
         if stop.load(Ordering::Acquire) {
             break;
         }
-        drain(&capture, &mut data_len, file, block_align, route, name)?;
+        drain(&capture, &mut data_len, file, &stream, route, name)?;
         if paused.load(Ordering::Acquire) {
             thread::sleep(Duration::from_millis(10));
             continue;
@@ -491,6 +495,7 @@ fn at_or_after(stamp: u64, flags: u32, threshold: i64) -> bool {
 fn take_packet(
     stamp: u64,
     flags: u32,
+    start_stamp: i64,
     paused: &AtomicBool,
     stop: &AtomicBool,
     resume_after: &std::sync::atomic::AtomicI64,
@@ -499,14 +504,27 @@ fn take_packet(
     // it only after the acquire on paused to reject buffered pause audio.
     !paused.load(Ordering::Acquire)
         && !stop.load(Ordering::Acquire)
-        && at_or_after(stamp, flags, resume_after.load(Ordering::Acquire))
+        && at_or_after(stamp, flags, start_stamp.max(resume_after.load(Ordering::Acquire)))
+}
+
+struct Stream {
+    block_align: usize,
+    average_rate: u32,
+    start_stamp: i64,
+}
+
+impl Stream {
+    fn leading_gap(&self, stamp: u64, active: Duration) -> Duration {
+        let ticks = stamp.saturating_sub(self.start_stamp as u64);
+        Duration::from_nanos(ticks.saturating_mul(100)).min(active)
+    }
 }
 
 fn drain(
     capture: &IAudioCaptureClient,
     data_len: &mut WaveData,
     file: &mut File,
-    block_align: usize,
+    stream: &Stream,
     route: &Route,
     name: &str,
 ) -> Result<(), String> {
@@ -532,8 +550,15 @@ fn drain(
         };
         let write = (|| -> Result<(), String> {
             route.check()?;
-            if frames > 0 && take_packet(stamp, flags, &rec.paused, &rec.stop, &rec.resume_after)
+            if frames > 0 && take_packet(stamp, flags, stream.start_stamp, &rec.paused, &rec.stop, &rec.resume_after)
             {
+                let block_align = stream.block_align;
+                if data_len.bytes == 0 {
+                    // A late first packet belongs after the startup gap.
+                    // Never append the missing silence after that sample.
+                    let gap = stream.leading_gap(stamp, rec.clock.elapsed());
+                    pad_silence(file, data_len, block_align, stream.average_rate, gap)?;
+                }
                 let muted = mute.load(Ordering::Acquire)
                     || !at_or_after(stamp, flags, resume.load(Ordering::Acquire));
                 let bytes = (frames as usize).checked_mul(block_align)
@@ -664,13 +689,23 @@ mod tests {
     use super::*;
 
     #[test]
+    fn delayed_first_sample_has_leading_silence_bounded_by_active_time() {
+        let stream = Stream { block_align: 4, average_rate: 192_000, start_stamp: 50 };
+        assert_eq!(stream.leading_gap(50, Duration::from_secs(5)), Duration::ZERO);
+        assert_eq!(stream.leading_gap(20_000_050, Duration::from_secs(5)), Duration::from_secs(2));
+        assert_eq!(stream.leading_gap(20_000_050, Duration::from_millis(80)), Duration::from_millis(80));
+    }
+
+    #[test]
     fn delayed_playback_packets_cannot_cross_pause_resume_or_stop() {
         let paused = AtomicBool::new(false);
         let stopped = AtomicBool::new(false);
         let after = std::sync::atomic::AtomicI64::new(0);
-        let takes = |stamp| take_packet(stamp, 0, &paused, &stopped, &after);
+        let takes = |stamp| take_packet(stamp, 0, 10, &paused, &stopped, &after);
         let uncertain = AUDCLNT_BUFFERFLAGS_TIMESTAMP_ERROR.0 as u32;
         assert!(at_or_after(0, uncertain, 0));
+        assert!(!takes(9));
+        assert!(!take_packet(11, uncertain, 10, &paused, &stopped, &after));
         assert!(takes(11));
         paused.store(true, Ordering::Release);
         assert!(!takes(12));
@@ -678,7 +713,7 @@ mod tests {
         paused.store(false, Ordering::Release);
         assert!(!takes(12));
         assert!(takes(20));
-        assert!(!take_packet(30, uncertain, &paused, &stopped, &after));
+        assert!(!take_packet(30, uncertain, 10, &paused, &stopped, &after));
         stopped.store(true, Ordering::Release);
         assert!(!takes(21));
     }

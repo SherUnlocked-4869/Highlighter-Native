@@ -6,6 +6,8 @@ use super::{
     audio::{MixTrack, Source},
     *,
 };
+mod start;
+pub(super) use start::WorkerStart;
 
 type Worker = (Source, u32, thread::JoinHandle<Option<partials::Input>>);
 
@@ -79,6 +81,7 @@ pub(super) fn capture_one(
 pub(super) struct Group {
     workers: Vec<Worker>,
     failed: u8,
+    startup: Arc<start::Gate>,
 }
 
 impl Group {
@@ -99,6 +102,7 @@ impl Group {
                 Source::Application => "highlighter-wasapi-application",
                 Source::Microphone => "highlighter-wasapi-mic",
             };
+            let startup = group.startup.worker(source);
             let result = thread::Builder::new().name(name.into()).spawn(move || {
                 capture_one(&session, source, &rec.status, |file| {
                     audio::capture(
@@ -107,6 +111,7 @@ impl Group {
                         rec.stop.clone(),
                         rec.paused.clone(),
                         rec.clock.clone(),
+                        &startup,
                     )
                 })
             });
@@ -121,6 +126,14 @@ impl Group {
         group
     }
 
+    pub fn prepare(&self, requested: u8, stop: &AtomicBool) -> u8 {
+        self.startup.synchronize(requested & !self.failed, stop)
+    }
+
+    pub fn release(&self, active: u8, stamp: i64) -> u8 {
+        self.startup.release(active, stamp)
+    }
+
     #[cfg(test)]
     pub fn synthetic(inputs: Vec<(Source, Option<partials::Input>)>) -> Self {
         Self {
@@ -128,7 +141,7 @@ impl Group {
                 .into_iter()
                 .map(|(s, input)| (s, 100, thread::spawn(move || input)))
                 .collect(),
-            failed: 0,
+            ..Self::default()
         }
     }
 
