@@ -212,7 +212,7 @@ impl Page {
                 }
                 ImportEvent::Submit { text, mode, base } => {
                     this.save(
-                        Change::Import(text.clone(), *mode, base.clone()),
+                        Change::Import(text.clone(), *mode, base.as_ref().clone()),
                         Then::Imported,
                         w,
                         cx,

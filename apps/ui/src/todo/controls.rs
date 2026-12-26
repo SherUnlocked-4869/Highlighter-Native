@@ -106,8 +106,7 @@ pub(super) fn card() -> Div {
         .overflow_hidden()
 }
 
-pub(super) fn tap(id: impl Into<gpui::ElementId>, label: impl Into<String>) -> Button {
-    let c = colors();
+fn tap_base(id: impl Into<gpui::ElementId>, label: impl Into<String>) -> Button {
     row()
         .id(id)
         .role(Role::Button)
@@ -120,9 +119,40 @@ pub(super) fn tap(id: impl Into<gpui::ElementId>, label: impl Into<String>) -> B
         .border_1()
         .border_color(gpui::transparent_black())
         .cursor_pointer()
+}
+
+pub(super) fn tap(id: impl Into<gpui::ElementId>, label: impl Into<String>) -> Button {
+    let c = colors();
+    tap_base(id, label)
         .hover(move |d| d.bg(rgb(c.hover)))
         .active(move |d| d.bg(rgb(c.pressed)))
         .focus_visible(move |d| d.border_color(rgb(c.link)))
+}
+
+pub(super) fn accent(
+    id: impl Into<gpui::ElementId>,
+    label: impl Into<String>,
+    danger: bool,
+) -> Button {
+    let c = colors();
+    tap_base(id, label)
+        .bg(rgb(if danger { c.danger } else { c.primary }))
+        .text_color(rgb(c.on_primary))
+        .hover(move |d| {
+            if danger {
+                d.opacity(0.92)
+            } else {
+                d.bg(rgb(c.emphasis(false)))
+            }
+        })
+        .active(move |d| {
+            if danger {
+                d.opacity(0.8)
+            } else {
+                d.bg(rgb(c.emphasis(true)))
+            }
+        })
+        .focus_visible(move |d| d.border_color(rgb(c.on_primary)))
 }
 
 pub(super) fn button(
@@ -145,23 +175,27 @@ pub(super) fn primary(
     label: impl Into<String>,
     mark: &'static str,
 ) -> Button {
+    action_button(id, label, mark, false)
+}
+
+pub(super) fn action_button(
+    id: impl Into<gpui::ElementId>,
+    label: impl Into<String>,
+    mark: &'static str,
+    danger: bool,
+) -> Button {
     let c = colors();
     let label = label.into();
     let translated = tr(&label).to_owned();
-    tap(id, translated.clone())
+    accent(id, translated.clone(), danger)
         .flex_none()
         .justify_center()
         .px(px(11.))
-        .bg(rgb(c.primary))
-        .text_color(rgb(c.on_primary))
         .font_weight(gpui::FontWeight::SEMIBOLD)
         .when(!mark.is_empty(), |d| {
             d.child(glyph(mark, 14., rgb(c.on_primary)))
         })
         .child(text(translated))
-        .hover(move |d| d.bg(rgb(c.emphasis(false))))
-        .active(move |d| d.bg(rgb(c.emphasis(true))))
-        .focus_visible(move |d| d.border_color(rgb(c.on_primary)))
 }
 
 pub(super) fn small(
@@ -211,11 +245,16 @@ pub(super) fn choice(
 }
 
 pub(super) fn tag(label: &'static str, input: &Input) -> Div {
-    column()
-        .flex_1()
-        .gap(px(5.))
-        .child(muted(tr(label)))
-        .child(input.clone())
+    column().flex_1().gap(px(5.)).child(muted(tr(label))).child(
+        div()
+            .w_full()
+            .min_w_0()
+            .overflow_hidden()
+            .rounded(edge(6.))
+            .border_1()
+            .border_color(rgb(colors().divider))
+            .child(input.clone()),
+    )
 }
 
 pub(super) fn list_label(board: &Board, id: u64) -> (&str, u8) {

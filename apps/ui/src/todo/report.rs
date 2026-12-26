@@ -1,4 +1,5 @@
 use super::*;
+use platform_win::locale::tr;
 use std::{
     fs::File,
     io::{ErrorKind, Write},
@@ -90,8 +91,11 @@ impl Page {
                     cx.background_spawn(async move {
                         match path {
                             Some(dir) => {
-                                let data =
-                                    board.export(&board.review_ids(from, to, at, list), true);
+                                let data = board.export_at(
+                                    &board.review_ids(from, to, at, list),
+                                    true,
+                                    at,
+                                );
                                 write_csv(&dir, &format_day(day(at)), &data).map_err(Some)
                             }
                             None => Ok(board.review_list(from, to, at, list)),
@@ -166,12 +170,17 @@ impl Page {
             )
             .child(self.form_lists(true, cx));
         let (from, to, list) = match self.report_range(cx) {
-            Err(e) => return d.child(muted(e).text_color(rgb(c.danger))),
+            Err(e) => {
+                return d
+                    .child(muted(platform_win::locale::tr_error(&e)).text_color(rgb(c.danger)));
+            }
             Ok(range) => range,
         };
         let ids = self.board.review_ids(from, to, self.at, list);
-        d = d.child(muted(format!(
+        d = d.child(muted(platform_win::tr_format!(
             "共 {} 项 · 含当前仍在等待或逾期的任务",
+            "{} tasks · Includes all waiting and overdue tasks",
+            "共 {} 項 · 含目前仍在等待或逾期的任務",
             ids.len()
         )));
         let mut preview = column()
@@ -180,7 +189,7 @@ impl Page {
             .rounded(edge(8.))
             .bg(rgb(c.canvas));
         for &id in ids.iter().take(60) {
-            let Some(t) = self.board.get(id) else {
+            let Some(t) = self.rows.task(&self.board, id) else {
                 continue;
             };
             let (status, ink) = if t.skipped {
@@ -191,9 +200,9 @@ impl Page {
                 } else {
                     ("已完成", c.success)
                 }
-            } else if self.board.overdue(id, self.at) {
+            } else if t.active() && t.due.is_some_and(|d| d < self.at) {
                 ("已逾期", c.danger)
-            } else if !self.board.ready(id, self.at) {
+            } else if !self.rows.status(id).ready {
                 ("等待中", c.warning)
             } else {
                 ("未完成", c.link)
@@ -208,14 +217,14 @@ impl Page {
                             .map(|n| format_day(day(n)))
                             .unwrap_or_default(),
                     ))
-                    .child(muted(status).text_color(rgb(ink))),
+                    .child(muted(tr(status)).text_color(rgb(ink))),
             );
         }
         if ids.len() > 60 {
-            preview = preview.child(muted("预览前 60 项，导出包含全部结果。"));
+            preview = preview.child(muted(tr("预览前 60 项，导出包含全部结果。")));
         }
         if ids.is_empty() {
-            preview = preview.child(muted("当前范围暂无任务"));
+            preview = preview.child(muted(tr("当前范围暂无任务")));
         }
         d.child(
             div()
@@ -224,7 +233,7 @@ impl Page {
                 .overflow_y_scroll()
                 .child(preview),
         )
-        .child(muted("不导出备注、关联文件和来源信息。"))
+        .child(muted(tr("不导出备注、关联文件和来源信息。")))
     }
 
     pub(super) fn report_buttons(&self, cx: &Context<Self>) -> Div {

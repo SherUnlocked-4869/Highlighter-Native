@@ -131,6 +131,9 @@ pub(crate) struct Page {
     editor: Option<Entity<Import>>,
     source_preview: Option<Entity<source::Preview>>,
     discard: Option<Leave>,
+    keep_focus: FocusHandle,
+    drop_focus: FocusHandle,
+    return_focus: Option<FocusHandle>,
     detail_scroll: ScrollHandle,
     undo: Option<Arc<Board>>,
     error: Option<String>,
@@ -195,6 +198,9 @@ impl Page {
             editor: None,
             source_preview: None,
             discard: None,
+            keep_focus: cx.focus_handle(),
+            drop_focus: cx.focus_handle(),
+            return_focus: None,
             detail_scroll: ScrollHandle::default(),
             undo: None,
             error: None,
@@ -249,22 +255,36 @@ impl Page {
         platform_win::draft::mark(self.handle(), self.dirty(cx), self.saving);
     }
 
-    pub(crate) fn can_leave(&mut self, to: Leave, _w: &mut Window, cx: &mut Context<Self>) -> bool {
-        if self.saving {
+    pub(crate) fn can_leave(&mut self, to: Leave, w: &mut Window, cx: &mut Context<Self>) -> bool {
+        if self.saving || self.discard.is_some() {
             return false;
         }
         if self.dirty(cx) {
             self.discard = Some(to);
+            self.return_focus = w.focused(cx);
+            w.focus(&self.keep_focus, cx);
             cx.notify();
             return false;
         }
         true
     }
 
+    fn keep_draft(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        self.discard = None;
+        if let Some(editor) = &self.editor {
+            editor.update(cx, |editor, cx| editor.focus(w, cx));
+            self.return_focus = None;
+        } else {
+            w.focus(self.return_focus.take().as_ref().unwrap_or(&self.focus), cx);
+        }
+        cx.notify();
+    }
+
     fn discard_changes(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         let Some(to) = self.discard.take() else {
             return;
         };
+        self.return_focus = None;
         self.editor = None;
         self.dialog = None;
         self.form.incoming = None;
@@ -369,6 +389,13 @@ impl Page {
                 View::All
             };
             self.reset_filters(cx);
+        } else if !self.rows.folded.is_empty()
+            && self
+                .rows
+                .folded
+                .remove(&self.board.group(id, self.view, self.sort, self.at))
+        {
+            self.refresh(true, cx);
         }
         self.selected = Some(id);
         self.menu = None;
@@ -430,7 +457,9 @@ impl Page {
             || self.discard.is_some()
     }
     pub(crate) fn child_keys(&self) -> bool {
-        self.editor.is_some() || self.source_preview.is_some()
+        !self.saving
+            && self.discard.is_none()
+            && (self.editor.is_some() || self.source_preview.is_some())
     }
 
     fn menu(&mut self, m: Menu, cx: &mut Context<Self>) {
@@ -451,11 +480,28 @@ impl Page {
             return true;
         }
         if self.discard.is_some() {
-            if key == "escape" {
-                self.discard = None;
-                cx.notify();
+            if !e.is_held {
+                match key {
+                    "escape" => self.keep_draft(w, cx),
+                    "tab" => {
+                        let focus = if self.keep_focus.is_focused(w) {
+                            &self.drop_focus
+                        } else {
+                            &self.keep_focus
+                        };
+                        w.focus(focus, cx);
+                    }
+                    "enter" | "space" if !m.control && !m.alt && !m.platform => {
+                        if self.drop_focus.is_focused(w) {
+                            self.discard_changes(w, cx);
+                        } else {
+                            self.keep_draft(w, cx);
+                        }
+                    }
+                    _ => {}
+                }
             }
-            return !matches!(key, "tab");
+            return true;
         }
         if self.child_keys() {
             return false;
@@ -491,6 +537,9 @@ impl Page {
             return true;
         }
         if self.dialog.is_some() {
+            if m.control && key == "k" {
+                return true;
+            }
             if key == "enter"
                 && !e.is_held
                 && !m.alt
@@ -531,7 +580,7 @@ impl Page {
             .is_some_and(|f| f.focus_handle(cx).is_focused(w))
         {
             if key == "enter"
-                && let Some(&id) = self.rows.ids.first()
+                && let Some(id) = self.rows.next(None, true)
             {
                 self.open_task(id, w, cx);
                 return true;
@@ -550,9 +599,10 @@ impl Page {
                     self.open_dialog(Dialog::Compose, w, cx);
                 }
             }
-            "up" | "down" if self.focus.is_focused(w) && !self.rows.ids.is_empty() => {
-                let i = self.rows.next(self.selected, key == "down");
-                self.open_task(i, w, cx);
+            "up" | "down" if self.surface == Surface::Main && self.focus.is_focused(w) => {
+                if let Some(i) = self.rows.next(self.selected, key == "down") {
+                    self.open_task(i, w, cx);
+                }
             }
             "space" if self.focus.is_focused(w) && self.selected.is_some() => {
                 self.check(self.selected.unwrap(), w, cx)

@@ -110,7 +110,7 @@ impl Page {
             .when_some(preview, |d, p| {
                 let mut label = editor::suggestion_label(&p, self.at);
                 if !f.date.read(cx).query().trim().is_empty() && p.due.is_some() {
-                    label.push_str(" · 以手填截止为准");
+                    label.push_str(tr(" · 以手填截止为准"));
                 }
                 d.child(
                     row()
@@ -134,7 +134,7 @@ impl Page {
                         column()
                             .flex_1()
                             .gap(px(5.))
-                            .child(muted("所属清单"))
+                            .child(muted(tr("所属清单")))
                             .child(self.form_lists(false, cx)),
                     )
                     .child(tag("截止日期", &f.date)),
@@ -192,7 +192,7 @@ impl Page {
                 "已选 {} 项 · 全部完成后才可开始",
                 selected.len()
             )))
-            .when(n == 0, |d| d.child(muted("没有匹配的任务")))
+            .when(n == 0, |d| d.child(muted(tr("没有匹配的任务"))))
             .when(n > 0, |d| {
                 d.child(
                     gpui::uniform_list("todo-relations", n, move |range, _, _| {
@@ -205,7 +205,7 @@ impl Page {
                                 choice(("todo-precursor", i), t.title.clone(), active)
                                     .h(px(33.))
                                     .when(t.done.is_some(), |d| {
-                                        d.child(muted("已完成").text_color(rgb(c.success)))
+                                        d.child(muted(tr("已完成")).text_color(rgb(c.success)))
                                     })
                                     .on_click(move |_, _, cx| {
                                         let _ = owner.update(cx, |this, cx| {
@@ -296,14 +296,17 @@ impl Page {
         column()
             .gap(px(10.))
             .child(tag("清单名称", &self.form.title))
-            .child(muted("清单颜色"))
+            .child(muted(tr("清单颜色")))
             .child(palette)
     }
 
     fn batch_actions(&self, cx: &Context<Self>) -> Div {
-        let mut d = column()
-            .gap(px(4.))
-            .child(muted(format!("对所选 {} 项执行操作", self.checked.len())));
+        let mut d = column().gap(px(4.)).child(muted(platform_win::tr_format!(
+            "对所选 {} 项执行操作",
+            "Apply to {} selected",
+            "對所選 {} 項執行操作",
+            self.checked.len()
+        )));
         for (name, dialog) in [
             ("修改截止时间", Dialog::When(DateSlot::Batch)),
             ("加入今天", Dialog::ConfirmBatch(Bulk::Plan)),
@@ -326,7 +329,11 @@ impl Page {
         let board = self.board.clone();
         column()
             .gap(px(6.))
-            .child(muted(format!("涉及 {n} 项任务")))
+            .child(muted(platform_win::tr_format!(
+                "涉及 {n} 项任务",
+                "{n} tasks affected",
+                "涉及 {n} 項任務"
+            )))
             .when(n > 0, |d| {
                 d.child(
                     gpui::uniform_list("todo-targets", n, move |range, _, _| {
@@ -351,9 +358,9 @@ impl Page {
     fn templates(&self, cx: &Context<Self>) -> Div {
         let mut d = column().gap(px(5.));
         if self.board.templates.is_empty() {
-            d = d.child(
-                div().child("在任务详情或批量整理中选择「存为模板」，下次即可重用步骤和先后关系。"),
-            );
+            d = d.child(div().child(tr(
+                "在任务详情或批量整理中选择「存为模板」，下次即可重用步骤和先后关系。",
+            )));
         }
         for (i, t) in self.board.templates.iter().enumerate() {
             let id = t.id;
@@ -361,7 +368,12 @@ impl Page {
                 row()
                     .gap(px(5.))
                     .child(text(t.name.clone()).flex_1())
-                    .child(muted(format!("{} 项", t.tasks.len())))
+                    .child(muted(platform_win::tr_format!(
+                        "{} 项",
+                        "{} tasks",
+                        "{} 項",
+                        t.tasks.len()
+                    )))
                     .child(
                         button(("from-template", i), "创建待办", "")
                             .text_color(rgb(colors().link))
@@ -423,19 +435,14 @@ impl Page {
                     ),
             );
         }
-        for (i, &id) in self
-            .alert_ids
-            .iter()
-            .enumerate()
-            .skip(offset)
-            .take(PAGE_SIZE)
-        {
+        for &id in self.alert_ids.iter().skip(offset).take(PAGE_SIZE) {
+            let i = id as usize;
             let Some(t) = self.rows.task(&self.board, id).filter(|t| t.active()) else {
                 continue;
             };
-            let waiting = self.board.waiting(id, self.at);
+            let waiting = self.rows.waiting(&self.board, t);
             let blocked = !waiting.is_empty();
-            let target = self.board.blocked_by(id).first().copied().unwrap_or(id);
+            let target = self.rows.status(id).first.unwrap_or(id);
             items = items.child(
                 column()
                     .gap(px(4.))
@@ -541,7 +548,12 @@ impl Page {
             Dialog::Batch => self.batch_actions(cx),
             Dialog::ConfirmBatch(action) => {
                 let summary = match action {
-                    Bulk::Move(id) => format!("移动到「{}」", list_label(&self.board, id).0),
+                    Bulk::Move(id) => platform_win::tr_format!(
+                        "移动到「{}」",
+                        "Move to “{}”",
+                        "移動到「{}」",
+                        list_label(&self.board, id).0
+                    ),
                     Bulk::Plan => "加入今天，保留原截止时间".into(),
                     Bulk::Finish => "标记为已完成".into(),
                     Bulk::Due(None) => "清除截止时间".into(),
@@ -630,10 +642,7 @@ impl Page {
         }
         if !submit.is_empty() {
             buttons = buttons.child(
-                primary("todo-confirm", submit, "")
-                    .when(destructive, |d| {
-                        d.bg(rgb(c.danger)).hover(move |d| d.bg(rgb(c.danger)))
-                    })
+                action_button("todo-confirm", submit, "", destructive)
                     .on_click(cx.listener(|this, _, w, cx| this.submit(false, w, cx))),
             );
         }

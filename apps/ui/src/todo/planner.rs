@@ -1,6 +1,7 @@
 //! Calendar days are local civil days, the same unit used by task plans.
 //! A date-only due date ends at 23:59, never at the beginning of the day.
 use super::*;
+use platform_win::locale::tr;
 
 pub(super) fn first_of_month(d: i64) -> i64 {
     let date = format_day(d);
@@ -124,21 +125,21 @@ impl Page {
                     .unwrap_or("")
                     .trim_start_matches('0')
                     .to_owned();
+                let key = ("todo-day", index as usize);
+                let cell = if active {
+                    accent(key, label, false)
+                } else {
+                    tap(key, label)
+                };
                 dates = dates.child(
-                    tap(("todo-day", index as usize), label)
-                        .flex_1()
+                    cell.flex_1()
                         .px_0()
                         .justify_center()
                         .h(px(27.))
                         .child(text(caption))
-                        .when(!same, |d| d.text_color(rgb(c.secondary)))
+                        .when(!same && !active, |d| d.text_color(rgb(c.secondary)))
                         .when(!selectable, |d| d.opacity(0.25))
                         .when(date == today, |d| d.border_color(rgb(c.link)))
-                        .when(active, |d| {
-                            d.bg(rgb(c.primary))
-                                .text_color(rgb(c.on_primary))
-                                .hover(move |d| d.bg(rgb(c.emphasis(false))))
-                        })
                         .on_click(cx.listener(move |this, _, w, cx| {
                             if selectable {
                                 this.choose_day(date, w, cx);
@@ -165,11 +166,11 @@ impl Page {
                             })),
                     ),
             )
-            .child(muted(match slot {
+            .child(muted(tr(match slot {
                 DateSlot::Start(_) => "可做时间控制何时出现在「接下来」。",
                 DateSlot::Reminder(_) => "提醒独立于截止时间，清除后不再提醒。",
                 _ => "只选日期时，当天结束后才会逾期。",
-            }))
+            })))
     }
 }
 

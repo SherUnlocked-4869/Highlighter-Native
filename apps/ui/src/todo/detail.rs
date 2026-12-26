@@ -1,14 +1,19 @@
 use super::*;
+use platform_win::locale::tr;
 use session::Then;
 
 pub(super) fn repeat_label(value: Option<Repeat>) -> String {
     match value {
-        None => "不重复".into(),
-        Some(Repeat::Daily) => "每天".into(),
-        Some(Repeat::Weekdays) => "周一至周五".into(),
-        Some(Repeat::Weekly) => "每周".into(),
-        Some(Repeat::Monthly) => "每月".into(),
-        Some(Repeat::After(days)) => format!("完成 {days} 天后"),
+        None => tr("不重复").into(),
+        Some(Repeat::Daily) => tr("每天").into(),
+        Some(Repeat::Weekdays) => tr("周一至周五").into(),
+        Some(Repeat::Weekly) => tr("每周").into(),
+        Some(Repeat::Monthly) => tr("每月").into(),
+        Some(Repeat::After(days)) => platform_win::tr_format!(
+            "完成 {days} 天后",
+            "{days} days after completion",
+            "完成 {days} 天後"
+        ),
     }
 }
 
@@ -45,7 +50,7 @@ impl Page {
         } else {
             c.link
         };
-        let title = value.map_or_else(|| empty.into(), |t| time_label(t, self.at));
+        let title = value.map_or_else(|| tr(empty).into(), |t| time_label(t, self.at));
         setting(key, label, g, text(title).text_color(rgb(ink)))
             .child(glyph("\u{e76c}", 10., rgb(c.outline)))
             .on_click(
@@ -56,16 +61,29 @@ impl Page {
     fn relation_rows(&self, t: &Task, cx: &Context<Self>) -> Div {
         let id = t.id;
         let c = colors();
-        let prev = self.board.before(id);
+        let prev = t
+            .deps
+            .iter()
+            .copied()
+            .filter(|&id| {
+                self.rows
+                    .task(&self.board, id)
+                    .is_some_and(|p| p.trash.is_none())
+            })
+            .collect::<Vec<_>>();
         let after = self.board.after(id);
         let done = prev
             .iter()
-            .filter(|&&p| self.board.get(p).is_some_and(|t| t.done.is_some()))
+            .filter(|&&p| {
+                self.rows
+                    .task(&self.board, p)
+                    .is_some_and(|t| t.done.is_some())
+            })
             .count();
         let mut links = column().gap(px(4.)).child(
             row()
                 .child(glyph("\u{e8f1}", 14., rgb(c.secondary)))
-                .child(bold("先后关系").ml(px(7.)))
+                .child(bold(tr("先后关系")).ml(px(7.)))
                 .child(fill())
                 .child(
                     button("todo-link", "添加关系", "\u{e710}")
@@ -78,16 +96,26 @@ impl Page {
                 ),
         );
         if prev.is_empty() && after.is_empty() {
-            return links.child(muted("可直接开始，或为任务指定前置").pl(px(3.)));
+            return links.child(muted(tr("可直接开始，或为任务指定前置")).pl(px(3.)));
         }
         for (pre, ids) in [(true, prev), (false, after)] {
             if ids.is_empty() {
                 continue;
             }
             let label = if pre {
-                format!("前置任务 · 已完成 {done}/{}", ids.len())
+                platform_win::tr_format!(
+                    "前置任务 · 已完成 {done}/{}",
+                    "Prerequisites · {done}/{} done",
+                    "前置任務 · 已完成 {done}/{}",
+                    ids.len()
+                )
             } else {
-                format!("后续任务 · {} 项", ids.len())
+                platform_win::tr_format!(
+                    "后续任务 · {} 项",
+                    "Following tasks · {}",
+                    "後續任務 · {} 項",
+                    ids.len()
+                )
             };
             links = links.child(muted(label).mt(px(3.)));
             let mut list = column()
@@ -96,13 +124,13 @@ impl Page {
                 .border_l_1()
                 .border_color(rgb(c.divider));
             for (index, other) in ids.into_iter().enumerate() {
-                let Some(target) = self.board.get(other) else {
+                let Some(target) = self.rows.task(&self.board, other) else {
                     continue;
                 };
                 let finished = target.done.is_some();
                 let mark = if finished {
                     "\u{e930}"
-                } else if self.board.ready(other, self.at) {
+                } else if self.rows.status(other).ready {
                     "\u{ea3b}"
                 } else {
                     "\u{e72e}"
@@ -163,7 +191,7 @@ impl Page {
         let id = t.id;
         let mut steps = column().gap(px(4.)).child(
             row()
-                .child(bold("子步骤"))
+                .child(bold(tr("子步骤")))
                 .child(
                     muted(format!(
                         "{}/{}",
@@ -281,12 +309,17 @@ impl Page {
         }
         if let Some(r) = &t.reference {
             bar = bar.child(
-                tap("todo-source", "回到来源")
+                tap("todo-source", tr("回到来源"))
                     .flex_1()
                     .px(px(4.))
                     .text_color(rgb(c.link))
                     .child(glyph("\u{e71b}", 13., rgb(c.link)))
-                    .child(text(format!("打开{}", r.kind)))
+                    .child(text(platform_win::tr_format!(
+                        "打开{}",
+                        "Open {}",
+                        "開啟{}",
+                        tr(&r.kind)
+                    )))
                     .on_click(cx.listener(move |this, _, w, cx| this.locate_source(id, w, cx))),
             );
         } else if !t.original.is_empty() {
@@ -296,7 +329,15 @@ impl Page {
                     .on_click(cx.listener(move |this, _, w, cx| this.locate_source(id, w, cx))),
             );
         } else if !t.source.is_empty() {
-            bar = bar.child(muted(format!("来自{}", t.source)).flex_1());
+            bar = bar.child(
+                muted(platform_win::tr_format!(
+                    "来自{}",
+                    "From {}",
+                    "來自{}",
+                    tr(&t.source)
+                ))
+                .flex_1(),
+            );
         } else {
             bar = bar.child(
                 button("todo-attach", "关联文件", "\u{e723}")
@@ -339,7 +380,7 @@ impl Page {
         let c = colors();
         let editable = t.trash.is_none();
         let plan = t.plan == Some(day(self.at));
-        let ready = self.board.ready(id, self.at);
+        let ready = self.rows.status(id).ready;
         let header = row()
             .flex_none()
             .h(px(44.))
@@ -347,7 +388,7 @@ impl Page {
             .border_color(rgb(c.divider))
             .px(px(12.))
             .gap(px(4.))
-            .child(bold("任务详情"))
+            .child(bold(tr("任务详情")))
             .child(fill())
             .when(editable, |d| {
                 d.child(
@@ -390,7 +431,7 @@ impl Page {
                             .when(editable, |d| {
                                 d.role(Role::Button)
                                     .tab_index(0)
-                                    .aria_label("编辑标题和备注")
+                                    .aria_label(tr("编辑标题和备注"))
                                     .cursor_pointer()
                                     .hover(move |d| d.text_color(rgb(c.link)))
                                     .on_click(cx.listener(move |this, _, w, cx| {
@@ -413,7 +454,7 @@ impl Page {
                     .py(px(5.))
                     .text_color(rgb(c.secondary))
                     .child(if t.notes.is_empty() {
-                        "添加备注…".to_owned()
+                        tr("添加备注…").to_owned()
                     } else {
                         t.notes.clone()
                     })
@@ -434,7 +475,7 @@ impl Page {
                         .text_color(rgb(c.warning))
                         .p(px(8.))
                         .rounded(edge(6.))
-                        .child(self.board.waiting(id, self.at)),
+                        .child(self.rows.waiting(&self.board, t)),
                 );
             }
             let mut fields = column().flex_none().child(
@@ -488,7 +529,7 @@ impl Page {
                 fields = fields.child(
                     muted(format!(
                         "{} · {}",
-                        if t.skipped { "已跳过" } else { "已完成" },
+                        tr(if t.skipped { "已跳过" } else { "已完成" }),
                         format_time(done)
                     ))
                     .px(px(6.))
@@ -517,11 +558,16 @@ impl Page {
             if !t.original.is_empty() {
                 body = body
                     .child(line())
-                    .child(muted("原链接"))
+                    .child(muted(tr("原链接")))
                     .child(text(t.original.clone()));
             }
             if let Some(r) = &t.reference {
-                body = body.child(muted(format!("已关联 · {}", r.kind)));
+                body = body.child(muted(platform_win::tr_format!(
+                    "已关联 · {}",
+                    "Linked · {}",
+                    "已關聯 · {}",
+                    tr(&r.kind)
+                )));
                 if let Some(ms) = r.offset_ms {
                     body = body.child(muted(format!(
                         "标记位置  {:02}:{:02}:{:02}",

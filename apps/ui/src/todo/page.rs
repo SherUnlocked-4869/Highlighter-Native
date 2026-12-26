@@ -86,7 +86,9 @@ impl Page {
         let date = format_day(day(self.at));
         let weekday =
             ["四", "五", "六", "日", "一", "二", "三"][day(self.at).rem_euclid(7) as usize];
-        let date = format!(
+        let date = platform_win::tr_format!(
+            "{}月{}日 星期{weekday}",
+            "{}/{}",
             "{}月{}日 星期{weekday}",
             date[5..7].trim_start_matches('0'),
             date[8..].trim_start_matches('0')
@@ -227,16 +229,21 @@ impl Page {
             terms.push(list_label(&self.board, id).0.to_owned());
         }
         if f.star {
-            terms.push("星标".to_owned());
+            terms.push(tr("星标").to_owned());
         }
         if f.week {
-            terms.push("近 7 天".to_owned());
+            terms.push(platform_win::locale::pick("近 7 天", "Next 7 days", "近 7 天").to_owned());
         }
         if !f.tag.is_empty() {
             terms.push(format!("#{}", f.tag));
         }
         if self.search.is_none() && !f.query.is_empty() {
-            terms.push(format!("搜索「{}」", f.query));
+            terms.push(platform_win::tr_format!(
+                "搜索「{}」",
+                "Search “{}”",
+                "搜尋「{}」",
+                f.query
+            ));
         }
         if !terms.is_empty() {
             bar = bar.child(
@@ -317,7 +324,11 @@ impl Page {
                         cx.notify();
                     })),
             )
-            .child(muted(format!("已选 {n} 项")))
+            .child(muted(platform_win::tr_format!(
+                "已选 {n} 项",
+                "{n} selected",
+                "已選 {n} 項"
+            )))
             .child(fill())
             .child(
                 button("todo-multi-cancel", "取消", "").on_click(cx.listener(|this, _, _, cx| {
@@ -367,7 +378,12 @@ impl Page {
                 button("daily-review", "今日完成", "\u{e73e}")
                     .h(px(27.))
                     .text_color(rgb(c.success))
-                    .child(text(format!("{} 项", self.rows.today_done)))
+                    .child(text(platform_win::tr_format!(
+                        "{} 项",
+                        "{}",
+                        "{} 項",
+                        self.rows.today_done
+                    )))
                     .on_click(
                         cx.listener(|this, _, w, cx| this.open_dialog(Dialog::Review, w, cx)),
                     ),
@@ -471,6 +487,7 @@ impl Page {
             card()
                 .occlude()
                 .w(px(332.))
+                .max_w_full()
                 .p(px(16.))
                 .gap(px(12.))
                 .child(bold(tr("放弃未保存的内容？")).text_size(px(16.)))
@@ -481,17 +498,17 @@ impl Page {
                         .gap(px(8.))
                         .child(
                             button("discard-todo", "放弃草稿", "")
+                                .track_focus(&self.drop_focus)
                                 .text_color(rgb(colors().danger))
                                 .on_click(
                                     cx.listener(|this, _, w, cx| this.discard_changes(w, cx)),
                                 ),
                         )
-                        .child(primary("keep-todo", "继续编辑", "").on_click(cx.listener(
-                            |this, _, _, cx| {
-                                this.discard = None;
-                                cx.notify();
-                            },
-                        ))),
+                        .child(
+                            primary("keep-todo", "继续编辑", "")
+                                .track_focus(&self.keep_focus)
+                                .on_click(cx.listener(|this, _, w, cx| this.keep_draft(w, cx))),
+                        ),
                 ),
         )
     }

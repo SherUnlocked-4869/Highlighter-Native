@@ -2,6 +2,7 @@
 //! scroll state. Editing an unrelated item preserves the first visible task.
 use super::*;
 use gpui::{ClickEvent, WeakEntity};
+use platform_win::locale::tr;
 use std::collections::HashMap;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -18,10 +19,50 @@ pub(super) struct Timeline {
     pub today_done: usize,
     lines: Vec<Line>,
     index: HashMap<u64, usize>,
+    status: HashMap<u64, model::TaskStatus>,
+    snapshot: std::sync::Weak<Board>,
+    minute: i64,
     state: ListState,
 }
 
 impl Timeline {
+    pub fn status(&self, id: u64) -> model::TaskStatus {
+        self.status.get(&id).copied().unwrap_or_default()
+    }
+
+    pub fn waiting(&self, board: &Board, t: &Task) -> String {
+        let state = self.status(t.id);
+        state.waiting(
+            t,
+            state.first.and_then(|id| self.task(board, id)),
+            self.minute,
+        )
+    }
+
+    // Scrolling, folding groups and editing a search must not walk dependencies
+    // again. Compare the actual snapshot, including after restoring a backup.
+    fn update(&mut self, board: &Arc<Board>, at: i64) {
+        if self.minute == at && std::sync::Weak::ptr_eq(&self.snapshot, &Arc::downgrade(board)) {
+            return;
+        }
+        self.snapshot = Arc::downgrade(board);
+        self.minute = at;
+        self.status = board.statuses(at);
+        self.counts = board.counts(at);
+        self.lists.clear();
+        self.index.clear();
+        self.today_done = 0;
+        for (i, t) in board.tasks.iter().enumerate() {
+            self.index.insert(t.id, i);
+            if t.active() {
+                *self.lists.entry(t.list).or_default() += 1;
+            }
+            if t.done.is_some_and(|d| day(d) == day(at)) && t.trash.is_none() && !t.skipped {
+                self.today_done += 1;
+            }
+        }
+    }
+
     pub fn task<'a>(&self, board: &'a Board, id: u64) -> Option<&'a Task> {
         self.index
             .get(&id)
@@ -37,6 +78,9 @@ impl Timeline {
             today_done: 0,
             lines: vec![],
             index: HashMap::new(),
+            status: HashMap::new(),
+            snapshot: Default::default(),
+            minute: 0,
             state: ListState::new(0, ListAlignment::Top, px(110.)),
         }
     }
@@ -47,7 +91,7 @@ impl Timeline {
         }
     }
 
-    pub fn next(&self, selected: Option<u64>, down: bool) -> u64 {
+    pub fn next(&self, selected: Option<u64>, down: bool) -> Option<u64> {
         let mut visible = self
             .lines
             .iter()
@@ -59,21 +103,22 @@ impl Timeline {
                 }
             })
             .peekable();
+        let first = visible.peek().copied();
         let mut last = None;
         while let Some(id) = visible.next() {
             if selected.is_none() {
-                return id;
+                return Some(id);
             }
             if Some(id) == selected {
-                return if down {
+                return Some(if down {
                     visible.peek().copied().unwrap_or(id)
                 } else {
                     last.unwrap_or(id)
-                };
+                });
             }
             last = Some(id);
         }
-        self.ids[0]
+        first
     }
 }
 
@@ -116,19 +161,7 @@ impl Page {
         let anchor = rows.lines.get(top.item_ix).cloned();
         rows.lines.clear();
         rows.ids.clear();
-        rows.lists.clear();
-        rows.index.clear();
-        rows.today_done = 0;
-        for (i, t) in board.tasks.iter().enumerate() {
-            rows.index.insert(t.id, i);
-            if t.active() {
-                *rows.lists.entry(t.list).or_default() += 1;
-            }
-            if t.done.is_some_and(|d| day(d) == day(self.at)) && t.trash.is_none() && !t.skipped {
-                rows.today_done += 1;
-            }
-        }
-        rows.counts = board.counts(self.at);
+        rows.update(board, self.at);
         self.alert_ids.retain(|&id| {
             rows.task(board, id)
                 .is_some_and(|t| session::relevant_alert(t, self.at))
@@ -206,7 +239,7 @@ impl Page {
                 .justify_center()
                 .gap(px(9.))
                 .child(glyph(view_label(self.view).1, 26., rgb(colors().outline)))
-                .child(bold(message))
+                .child(bold(tr(message)))
                 .when(filtering, |d| {
                     d.child(
                         button("reset-empty", "清除筛选", "")
@@ -221,7 +254,7 @@ impl Page {
                             self.view,
                             View::Next | View::Today | View::Inbox | View::All
                         ),
-                    |d| d.child(muted("在下方输入任务，回车添加")),
+                    |d| d.child(muted(tr("在下方输入任务，回车添加"))),
                 );
         }
         let owner = cx.weak_entity();
@@ -244,9 +277,12 @@ impl Page {
         let id = match line {
             Line::Heading(title, n) => {
                 let name = title.clone();
+                let named =
+                    self.sort == Sort::List && self.board.lists.iter().any(|l| l.name == *title);
+                let heading = if named { title.as_str() } else { tr(title) };
                 let folded = self.rows.folded.contains(title);
                 return div().pt(px(if i == 0 { 4. } else { 6. })).child(
-                    tap(("todo-group", i), format!("{title} {n} 项"))
+                    tap(("todo-group", i), format!("{heading} {n}"))
                         .w_full()
                         .gap(px(9.))
                         .h(px(if compact() { 26. } else { 31. }))
@@ -260,11 +296,13 @@ impl Page {
                             10.,
                             rgb(c.secondary),
                         ))
-                        .child(bold(title.clone()).text_color(rgb(if title == "已逾期" {
-                            c.danger
-                        } else {
-                            c.ink
-                        })))
+                        .child(bold(heading.to_owned()).text_color(rgb(
+                            if !named && title == "已逾期" {
+                                c.danger
+                            } else {
+                                c.ink
+                            },
+                        )))
                         .child(muted(n.to_string()))
                         .on_click(click(owner, move |this, _, cx| {
                             if !this.rows.folded.remove(&name) {
@@ -276,14 +314,11 @@ impl Page {
             }
             Line::Task(id) => *id,
         };
-        let Some(t) = self
-            .rows
-            .index
-            .get(&id)
-            .and_then(|i| self.board.tasks.get(*i))
-        else {
+        let Some(t) = self.rows.task(&self.board, id) else {
             return div();
         };
+        // Keep pointer state attached to the task across watcher refreshes.
+        let i = id as usize;
         let mini = self.surface == Surface::Widget;
         let selected = if self.multi {
             self.checked.contains(&id)
@@ -291,7 +326,7 @@ impl Page {
             self.selected == Some(id)
         };
         let open = t.active();
-        let waiting = open && !self.board.ready(id, self.at);
+        let waiting = open && !self.rows.status(id).ready;
         let manual = self.sort == Sort::Manual && !mini && !self.multi && open;
         let title_color = if selected {
             c.selected_ink
@@ -324,7 +359,7 @@ impl Page {
         } else {
             String::new()
         };
-        let color = if self.board.overdue(id, self.at) {
+        let color = if open && t.due.is_some_and(|due| due < self.at) {
             c.danger
         } else if open && t.due.is_some_and(|d| day(d) == day(self.at)) {
             c.link
@@ -421,7 +456,7 @@ impl Page {
         } else {
             t.done.is_some()
         };
-        let waiting = !self.multi && t.active() && !self.board.ready(t.id, self.at);
+        let waiting = !self.multi && t.active() && !self.rows.status(t.id).ready;
         let trash = t.trash.is_some();
         let label = if self.multi {
             "选择任务"
@@ -434,7 +469,7 @@ impl Page {
         } else {
             "完成任务"
         };
-        tap(id, format!("{label} · {}", t.title))
+        tap(id, format!("{} · {}", tr(label), t.title))
             .flex_none()
             .justify_center()
             .size(px(30.))
@@ -473,17 +508,24 @@ impl Page {
             .text_size(px(12.))
             .text_color(rgb(c.secondary));
         if waiting {
-            info = info.child(text(self.board.waiting(t.id, self.at)).text_color(rgb(c.warning)));
+            info = info.child(text(self.rows.waiting(&self.board, t)).text_color(rgb(c.warning)));
         } else {
             info = info.child(folder(&self.board, t.list).max_w(px(128.)));
             if t.active() {
-                let count = self.board.unlocks(t.id, self.at).len();
+                let count = self.rows.status(t.id).unlocks;
                 if count > 0 {
-                    info = info.child(muted(format!("解锁 {count} 项")).text_color(rgb(c.link)));
+                    info = info.child(
+                        muted(platform_win::tr_format!(
+                            "解锁 {count} 项",
+                            "Unlocks {count}",
+                            "解鎖 {count} 項"
+                        ))
+                        .text_color(rgb(c.link)),
+                    );
                 }
             }
             if !t.source.is_empty() {
-                info = info.child(muted(t.source.clone()));
+                info = info.child(muted(tr(&t.source).to_owned()));
             }
         }
         if t.plan == Some(day(self.at)) && t.active() {
@@ -508,7 +550,7 @@ impl Page {
 
 pub(super) fn star_button(id: impl Into<gpui::ElementId>, star: bool) -> Button {
     let c = colors();
-    tap(id, if star { "取消星标" } else { "标星" })
+    tap(id, tr(if star { "取消星标" } else { "标星" }))
         .flex_none()
         .px_0()
         .justify_center()
