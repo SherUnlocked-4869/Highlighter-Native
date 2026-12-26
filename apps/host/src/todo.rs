@@ -5,7 +5,11 @@ use serde::{Deserialize, Serialize};
 mod clock;
 mod query;
 pub mod runtime;
+mod store;
+mod validate;
 pub use clock::{day, format_day, format_time, now, parse_time, time_label};
+pub use store::{CONFLICT, load, path, save, update, watch_root};
+pub(crate) use store::{FILE, FOLDER, verify_file};
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]

@@ -1,0 +1,379 @@
+//! One account-protected file. Readers never create data. Writers re-read the
+//! committed version while holding both the maintenance gate and an exclusive
+//! file handle. A revision conflict must go back to the editor, never overwrite.
+use super::{Board, runtime};
+use crate::{file_identity::Identity, gallery, preferences::Blob, settings};
+use serde::{Deserialize, Serialize};
+use std::{
+    fs::{self, File},
+    io::{self, Read, Write},
+    os::windows::{ffi::OsStrExt, fs::OpenOptionsExt},
+    path::{Path, PathBuf},
+    sync::atomic::{AtomicU64, Ordering},
+};
+use windows_sys::Win32::Storage::FileSystem::{
+    FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_SHARE_DELETE, FILE_SHARE_READ,
+    FILE_SHARE_WRITE, MOVEFILE_REPLACE_EXISTING, MOVEFILE_WRITE_THROUGH, MoveFileExW,
+};
+use zeroize::Zeroizing;
+
+pub(crate) const FOLDER: &str = "Todo-v1";
+pub(crate) const FILE: &str = "tasks.bin";
+const MAX_BYTES: u64 = 32 * 1024 * 1024;
+const VERSION: u32 = 1;
+const INVALID: &str = "待办文件损坏或当前 Windows 账户无法读取，原文件已保留。";
+const DIRECTORY: &str = "待办数据目录不可用。请检查目录权限，不能使用链接或网络位置。";
+const WRITE: &str = "未能保存待办，请检查磁盘空间或数据目录权限。";
+const LARGE: &str = "待办文件超过 32 MiB，未覆盖原文件。";
+pub const CONFLICT: &str = "待办已在其他窗口更改，请刷新后重试。";
+static SEQ: AtomicU64 = AtomicU64::new(0);
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct Document<T> {
+    version: u32,
+    board: T,
+}
+
+fn root() -> Result<PathBuf, String> {
+    settings::data_root().map_err(|_| DIRECTORY.to_owned())
+}
+
+pub fn path() -> Result<PathBuf, String> {
+    Ok(root()?.join(FOLDER).join(FILE))
+}
+
+/// The caller should first explicitly open a task surface before requesting a watch.
+pub fn watch_root() -> Result<PathBuf, String> {
+    let root = root()?;
+    let _guard = folders(&root, true)?;
+    Ok(root.join(FOLDER))
+}
+
+fn open_dir(dir: &Path, create: bool) -> Result<Option<File>, String> {
+    if create {
+        if let Err(e) = fs::create_dir(dir)
+            && e.kind() != io::ErrorKind::AlreadyExists
+        {
+            return Err(DIRECTORY.into());
+        }
+    }
+    let file = match File::options()
+        .read(true)
+        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
+        .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
+        .open(dir)
+    {
+        Ok(f) => f,
+        Err(e) if !create && e.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(_) => return Err(DIRECTORY.into()),
+    };
+    Identity::read(&file, true).map_err(|_| DIRECTORY)?;
+    gallery::checked_local(dir).map_err(|_| DIRECTORY)?;
+    Ok(Some(file))
+}
+
+fn folders(root: &Path, create: bool) -> Result<Option<(File, File)>, String> {
+    if create && !root.try_exists().map_err(|_| DIRECTORY)? {
+        gallery::checked_local(root.parent().ok_or(DIRECTORY)?).map_err(|_| DIRECTORY)?;
+    }
+    let Some(hold) = open_dir(root, create)? else {
+        return Ok(None);
+    };
+    Ok(open_dir(&root.join(FOLDER), create)?.map(|dir| (hold, dir)))
+}
+
+fn read_file(path: &Path) -> Result<Board, String> {
+    let file = match File::options()
+        .read(true)
+        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
+        .share_mode(FILE_SHARE_READ | FILE_SHARE_DELETE)
+        .open(path)
+    {
+        Ok(f) => f,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Board::default()),
+        Err(_) => return Err(INVALID.into()),
+    };
+    let (len, _) = Identity::read(&file, false).map_err(|_| INVALID)?;
+    if len > MAX_BYTES {
+        return Err(LARGE.into());
+    }
+    let mut bytes = Vec::with_capacity(len as usize);
+    file.take(len + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|_| INVALID)?;
+    if bytes.len() as u64 != len || bytes.is_empty() {
+        return Err(INVALID.into());
+    }
+    let decoded = Blob::transform(&bytes, false).map_err(|_| INVALID)?;
+    let doc: Document<Board> = serde_json::from_slice(decoded.data()).map_err(|_| INVALID)?;
+    if doc.version != VERSION {
+        return Err("此版本不支持该待办数据格式，原文件已保留。".into());
+    }
+    if doc.board.revision == 0 {
+        return Err(INVALID.into());
+    }
+    doc.board.validate().map_err(|_| INVALID)?;
+    Ok(doc.board)
+}
+
+/// A manifest that claims to contain tasks must have an actual readable board.
+pub(crate) fn verify_file(file: &Path) -> Result<(), &'static str> {
+    match read_file(file) {
+        Ok(b) if b.revision != 0 => Ok(()),
+        _ => Err("待办文件缺失、版本不兼容或无法校验，未更改原目录。"),
+    }
+}
+
+fn load_at(root: &Path) -> Result<Board, String> {
+    let Some(_guard) = folders(root, false)? else {
+        return Ok(Board::default());
+    };
+    read_file(&root.join(FOLDER).join(FILE))
+}
+
+pub fn load() -> Result<Board, String> {
+    load_at(&root()?)
+}
+
+fn seal(board: &Board) -> Result<Blob, String> {
+    let doc = Document {
+        version: VERSION,
+        board,
+    };
+    let raw = Zeroizing::new(serde_json::to_vec(&doc).map_err(|_| WRITE)?);
+    if raw.len() as u64 > MAX_BYTES {
+        return Err(LARGE.into());
+    }
+    let encrypted = Blob::transform(&raw, true).map_err(|_| WRITE)?;
+    if encrypted.data().len() as u64 > MAX_BYTES {
+        return Err(LARGE.into());
+    }
+    Ok(encrypted)
+}
+
+fn publish(path: &Path, contents: &[u8], replace: bool) -> io::Result<()> {
+    let seq = SEQ.fetch_add(1, Ordering::Relaxed);
+    let tmp = path.with_extension(format!("{}-{seq}.tmp", std::process::id()));
+    let mut file = File::create_new(&tmp)?;
+    let id = Identity::read(&file, false)?.1;
+    let result = (|| {
+        file.write_all(contents)?;
+        file.sync_all()?;
+        drop(file);
+        let wide = |p: &Path| p.as_os_str().encode_wide().chain([0]).collect::<Vec<_>>();
+        let (from, to) = (wide(&tmp), wide(path));
+        let flags = MOVEFILE_WRITE_THROUGH
+            | if replace {
+                MOVEFILE_REPLACE_EXISTING
+            } else {
+                0
+            };
+        if unsafe { MoveFileExW(from.as_ptr(), to.as_ptr(), flags) } == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(())
+    })();
+    if result.is_err()
+        && let Ok(f) = File::options()
+            .read(true)
+            .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
+            .open(&tmp)
+        && let Ok((_, cur)) = Identity::read(&f, false)
+        && (cur.volume, cur.index) == (id.volume, id.index)
+    {
+        let _ = fs::remove_file(&tmp);
+    }
+    result
+}
+
+fn write_at<T>(
+    root: &Path,
+    f: impl FnOnce(&mut Board) -> Result<T, String>,
+) -> Result<(T, u64, bool), String> {
+    let _dirs = folders(root, true)?;
+    let dir = root.join(FOLDER);
+    let _writer = File::options()
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .share_mode(0)
+        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
+        .open(dir.join("writer.lock"))
+        .map_err(|_| "待办正在保存，请稍后重试。")?;
+    Identity::read(&_writer, false).map_err(|_| DIRECTORY)?;
+    let path = dir.join(FILE);
+    let old = read_file(&path)?;
+    let mut board = old.clone();
+    let result = f(&mut board)?;
+    if board == old {
+        return Ok((result, old.revision, false));
+    }
+    board.revision = old.revision.checked_add(1).ok_or(WRITE)?;
+    board.high_water = board.high_water.max(old.high_water);
+    board.validate()?;
+    let encoded = seal(&board)?;
+    publish(&path, encoded.data(), old.revision != 0).map_err(|_| WRITE)?;
+    Ok((result, board.revision, true))
+}
+
+fn transaction<T>(f: impl FnOnce(&mut Board) -> Result<T, String>) -> Result<(T, u64), String> {
+    let operation = settings::data::try_operation()?;
+    let (value, revision, changed) = write_at(&root()?, f)?;
+    drop(operation);
+    if changed {
+        runtime::changed();
+    }
+    Ok((value, revision))
+}
+
+/// Use for a reminder claim or any mutation that should operate on the latest data.
+pub fn update<T>(f: impl FnOnce(&mut Board) -> Result<T, String>) -> Result<T, String> {
+    transaction(f).map(|(value, _)| value)
+}
+
+fn apply(current: &mut Board, incoming: &Board) -> Result<(), String> {
+    if current.revision != incoming.revision {
+        return Err(CONFLICT.into());
+    }
+    current.clone_from(incoming);
+    Ok(())
+}
+
+pub fn save(board: &mut Board) -> Result<(), String> {
+    let (_, revision) = transaction(|current| apply(current, board))?;
+    board.revision = revision;
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::todo::Task;
+
+    struct Sample(PathBuf);
+    impl Sample {
+        fn new() -> Self {
+            let dir = Path::new(env!("CARGO_MANIFEST_DIR"))
+                .ancestors()
+                .nth(2)
+                .unwrap()
+                .join(format!(
+                    ".tmp-todo-storage-{}-{}",
+                    std::process::id(),
+                    SEQ.fetch_add(1, Ordering::Relaxed)
+                ));
+            fs::create_dir(&dir).unwrap();
+            Self(dir)
+        }
+        fn seed(&self) -> Board {
+            let (_, rev, changed) = write_at(&self.0, |b| {
+                b.tasks.push(Task {
+                    id: 1,
+                    title: "SYNTHETIC LOCAL TASK ONLY".into(),
+                    ..Task::default()
+                });
+                Ok(())
+            })
+            .unwrap();
+            assert!(changed);
+            assert_eq!(rev, 1);
+            load_at(&self.0).unwrap()
+        }
+    }
+    impl Drop for Sample {
+        fn drop(&mut self) {
+            fs::remove_dir_all(&self.0).unwrap();
+        }
+    }
+
+    #[test]
+    fn no_create_on_read_account_protection_and_stale_writer() {
+        let sample = Sample::new();
+        assert_eq!(load_at(&sample.0).unwrap(), Board::default());
+        let dir = sample.0.join(FOLDER);
+        assert!(!dir.exists());
+        let old = sample.seed();
+        let file = dir.join(FILE);
+        assert!(verify_file(&file).is_ok());
+        let bytes = fs::read(&file).unwrap();
+        assert!(!bytes.windows(9).any(|s| s == b"SYNTHETIC"));
+        assert_eq!(
+            write_at(&sample.0, |b| apply(b, &old)).unwrap(),
+            ((), 1, false)
+        );
+        assert_eq!(
+            write_at(&sample.0, |b| {
+                b.tasks[0].star = true;
+                Ok(())
+            })
+            .unwrap(),
+            ((), 2, true)
+        );
+        assert_eq!(
+            write_at(&sample.0, |b| apply(b, &old)).unwrap_err(),
+            CONFLICT
+        );
+        assert!(load_at(&sample.0).unwrap().tasks[0].star);
+    }
+
+    #[test]
+    fn lock_error_cancel_invalid_graph_and_replace_failure_preserve_file() {
+        let sample = Sample::new();
+        let before = sample.seed();
+        let dir = sample.0.join(FOLDER);
+        let held = File::options()
+            .read(true)
+            .share_mode(0)
+            .open(dir.join("writer.lock"))
+            .unwrap();
+        assert!(write_at(&sample.0, |_| Ok(())).is_err());
+        drop(held);
+        let fail = write_at(&sample.0, |b| {
+            b.tasks.clear();
+            Err::<(), _>("cancel".to_owned())
+        });
+        assert_eq!(fail.unwrap_err(), "cancel");
+        assert!(
+            write_at(&sample.0, |b| {
+                b.tasks[0].deps.push(1);
+                Ok(())
+            })
+            .is_err()
+        );
+        let held = File::options()
+            .read(true)
+            .share_mode(FILE_SHARE_READ)
+            .open(dir.join(FILE))
+            .unwrap();
+        assert!(
+            write_at(&sample.0, |b| {
+                b.tasks.clear();
+                Ok(())
+            })
+            .is_err()
+        );
+        drop(held);
+        assert_eq!(load_at(&sample.0).unwrap(), before);
+        assert_eq!(fs::read_dir(&dir).unwrap().count(), 2);
+    }
+
+    #[test]
+    fn invalid_or_future_file_is_never_treated_as_empty() {
+        let sample = Sample::new();
+        let board = sample.seed();
+        let path = sample.0.join(FOLDER).join(FILE);
+        let raw = serde_json::to_vec(&Document {
+            version: VERSION + 1,
+            board,
+        })
+        .unwrap();
+        let future = Blob::transform(&raw, true).unwrap();
+        for bytes in [b"broken".as_slice(), b"".as_slice(), future.data()] {
+            fs::write(&path, bytes).unwrap();
+            assert!(load_at(&sample.0).is_err());
+            assert!(write_at(&sample.0, |_| Ok(())).is_err());
+            assert_eq!(fs::read(&path).unwrap(), bytes);
+        }
+    }
+}
