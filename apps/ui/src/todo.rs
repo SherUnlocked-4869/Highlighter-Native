@@ -194,6 +194,9 @@ impl Page {
         let inline = field("快速添加任务", "快速添加任务", 1, w, cx);
         inline.update(cx, |f, _| f.preserve_pasted_lines(true));
         let form = Form::new(w, cx);
+        if matches!(surface, Surface::Quick(_)) {
+            form.notes.update(cx, |field, _| field.multiline(2));
+        }
         for input in form.inputs().into_iter().chain([&inline]) {
             cx.observe(input, |this, changed, cx| {
                 let field = changed.read(cx);

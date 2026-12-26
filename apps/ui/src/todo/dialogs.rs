@@ -112,8 +112,8 @@ impl Page {
         } else {
             f.preview.current(f.title.read(cx).query())
         };
-        let mut body = column()
-            .gap(px(10.))
+        let body = column()
+            .gap(px(9.))
             .child(tag("任务标题", &f.title))
             .when(
                 !editing
@@ -152,12 +152,22 @@ impl Page {
                     )
                     .child(tag("截止日期", &f.date)),
             );
-        if editing {
-            body = body.child(tag("标签，用空格分隔", &f.extra));
-        }
         body.child(
             row()
-                .gap(px(8.))
+                .items_end()
+                .gap(px(6.))
+                .child(
+                    row()
+                        .debug_selector(|| "compose-tags".into())
+                        .flex_1()
+                        .gap(px(4.))
+                        .pl(px(8.))
+                        .border_1()
+                        .border_color(rgb(colors().divider))
+                        .rounded(edge(6.))
+                        .child(muted(tr("标签")).flex_none())
+                        .child(div().flex_1().min_w_0().child(f.extra.clone())),
+                )
                 .child(
                     check_button(
                         "todo-compose-plan",

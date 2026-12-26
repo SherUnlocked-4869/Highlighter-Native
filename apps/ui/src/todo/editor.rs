@@ -144,7 +144,7 @@ impl Form {
     }
 }
 
-fn parse_tags(text: &str) -> Vec<String> {
+pub(super) fn parse_tags(text: &str) -> Vec<String> {
     let mut tags = vec![];
     for tag in text
         .split(|c: char| c.is_whitespace() || matches!(c, '#' | ',' | '，' | '、'))
@@ -270,6 +270,8 @@ impl Page {
         f.extra.update(cx, |field, _| {
             if smart {
                 field.describe("标签", "完整标签名")
+            } else if matches!(dialog, Dialog::Compose | Dialog::Edit(_) | Dialog::Tags(_)) {
+                field.describe("标签", "输入标签，用空格或逗号分隔")
             } else if matches!(dialog, Dialog::Advance(..)) {
                 field.describe("提前时间", "")
             } else {
@@ -522,10 +524,17 @@ impl Page {
                     task.plan = f.plan.then(|| f.plan_day.unwrap_or_else(|| day(now())));
                 }
                 task.star = f.star;
+                let tags = parse_tags(f.extra.read(cx).query());
                 if editing {
-                    task.tags = parse_tags(f.extra.read(cx).query());
+                    task.tags = tags;
                     Change::Edit(task)
                 } else {
+                    // Keep recognized trailing #tags as well as manually entered ones.
+                    for tag in tags {
+                        if !task.tags.contains(&tag) {
+                            task.tags.push(tag);
+                        }
+                    }
                     then = Then::Compose(more);
                     Change::Create(task)
                 }

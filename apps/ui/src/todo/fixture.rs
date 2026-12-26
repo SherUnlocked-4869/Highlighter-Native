@@ -417,6 +417,38 @@ fn review_scrolls_through_every_exported_task_and_resets_for_a_new_range() {
     cx.update(|_, cx| assert!(page.read(cx).form.review.is_none()));
 }
 #[test]
+fn tag_field_in_create_merges_recognized_tags_and_resets_between_tasks() {
+    fixture();
+    let mut app = TestAppContext::single();
+    let (page, cx) = panel(&mut app, Surface::Main);
+    cx.simulate_resize(size(px(1024.), px(730.)));
+    click(cx, "新建待办");
+    cx.simulate_input("核对计划 #工作");
+    cx.run_until_parked();
+    let tags = cx.debug_bounds("compose-tags").unwrap();
+    cx.simulate_click(
+        gpui::point(tags.center().x, tags.bottom() - px(15.)),
+        Default::default(),
+    );
+    cx.simulate_input("工作，复查 #重要，复查");
+    click(cx, "保存并继续");
+    cx.update(|_, cx| {
+        let p = page.read(cx);
+        let t = p
+            .board
+            .tasks
+            .iter()
+            .find(|t| t.title == "核对计划")
+            .unwrap();
+        assert_eq!(t.tags, ["工作", "复查", "重要"]);
+        assert_eq!(p.form.extra.read(cx).query(), "");
+    });
+    cx.simulate_input("单独录入");
+    click(cx, "创建待办");
+    cx.update(|_, cx| assert!(page.read(cx).board.tasks[0].tags.is_empty()));
+}
+
+#[test]
 fn review_keyboard_and_continuation() {
     fixture();
     let mut app = TestAppContext::single();
@@ -424,12 +456,21 @@ fn review_keyboard_and_continuation() {
     cx.simulate_resize(size(px(490.), px(399.)));
     cx.run_until_parked();
     paste(cx, "记录一\r\n记录二\r\n记录三");
+    cx.run_until_parked();
+    let bottom = cx.debug_bounds("todo-dialog-body").unwrap().bottom();
+    for selector in ["加入今天", "标星", "compose-tags"] {
+        assert!(
+            cx.debug_bounds(selector).unwrap().bottom() <= bottom,
+            "{selector}"
+        );
+    }
     click(cx, "加入今天");
     click(cx, "标星");
     cx.update(|w, cx| {
         page.update(cx, |p, cx| {
             assert_eq!(p.form.title.read(cx).query(), "记录一\n记录二\n记录三");
             input::sync_text(&p.form.notes, "通用说明", w, cx);
+            input::sync_text(&p.form.extra, "转入，工作 #工作", w, cx);
             input::sync_text(&p.form.date, "2030-05-15", w, cx);
             p.form.list = 1;
             w.focus(&p.form.title.focus_handle(cx), cx);
@@ -470,6 +511,7 @@ fn review_keyboard_and_continuation() {
         assert!(p.standalone_success);
         for t in p.board.tasks.iter().take(3) {
             assert!(t.star && t.list == 1 && t.notes == "通用说明");
+            assert_eq!(t.tags, ["转入", "工作"]);
             assert_eq!(t.plan, Some(day(now())));
             assert_eq!(t.due, parse_time("2030-05-15", true).unwrap());
             assert_eq!(t.deps.is_empty(), t.title == "记录一");

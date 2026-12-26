@@ -335,6 +335,7 @@ impl Page {
                         let mut draft = base.as_ref().clone();
                         if compose {
                             draft.notes = this.form.notes.read(cx).query().trim().to_owned();
+                            draft.tags = editor::parse_tags(this.form.extra.read(cx).query());
                         }
                         this.save(Change::Import(text.clone(), *mode, draft), then, w, cx);
                     }

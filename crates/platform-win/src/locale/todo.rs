@@ -224,6 +224,7 @@ pub(super) fn lookup(key: &str) -> Option<(&'static str, &'static str)> {
         "添加补充说明（可选）" => ("Add notes (optional)", "新增補充說明（選填）"),
         "时间" => ("Time", "時間"),
         "标签或间隔" => ("Tags or interval", "標籤或間隔"),
+        "输入标签，用空格或逗号分隔" => ("Separate tags with spaces or commas", "輸入標籤，用空格或逗號分隔"),
         "标签，用空格分隔" => ("Tags, separated by spaces", "標籤，以空格分隔"),
         "搜索其他任务" => ("Search other tasks", "搜尋其他任務"),
         "没有匹配的任务" => ("No matching tasks", "沒有相符的任務"),
