@@ -161,6 +161,24 @@ impl Item {
     pub fn id(&self) -> &str {
         &self.id
     }
+
+    pub(crate) fn reference_key(&self) -> Result<String, &'static str> {
+        self.file.anchor(&self.id, self.bytes)
+    }
+
+    /// Resolve just one version, including after a later edit has become
+    /// the document head. Never substitute another item with the same name.
+    pub(crate) fn reference_preview(&self, key: &str) -> Option<Self> {
+        let (id, _) = key.split_once('|')?;
+        let index = if id == self.id {
+            self.previous.len()
+        } else {
+            self.previous.iter().position(|item| item.id == id)?
+        };
+        let item = self.preview_at(index)?;
+        (item.reference_key().ok()? == key).then_some(item)
+    }
+
     fn parse(folder: &Arc<Folder>, name: &str, (bytes, file): (u64, Identity)) -> Option<Self> {
         let id = name.strip_suffix(".png")?;
         let (local, source, width, height, version) =

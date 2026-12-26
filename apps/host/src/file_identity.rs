@@ -18,6 +18,28 @@ pub(crate) struct Identity {
 }
 
 impl Identity {
+    /// An opaque reference for a user-selected, existing media file. Never
+    /// persist its absolute path, device serial or file handle in the task.
+    pub(crate) fn anchor(self, id: &str, bytes: u64) -> Result<String, &'static str> {
+        if id.is_empty()
+            || id.len() > 192
+            || !id
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+        {
+            return Err("来源编号无效，请刷新后重试");
+        }
+        let mut hash = crate::sha256::Sha256::new()?;
+        hash.update(&self.volume.to_le_bytes())?;
+        hash.update(&self.index.to_le_bytes())?;
+        hash.update(&self.modified.to_le_bytes())?;
+        hash.update(&self.changed.to_le_bytes())?;
+        hash.update(&bytes.to_le_bytes())?;
+        hash.update(id.as_bytes())?;
+        let stamp: String = hash.finish()?.iter().map(|b| format!("{b:02x}")).collect();
+        Ok(format!("{id}|{stamp}"))
+    }
+
     pub(crate) fn read(file: &fs::File, directory: bool) -> io::Result<(u64, Self)> {
         let handle = file.as_raw_handle();
         let mut info = BY_HANDLE_FILE_INFORMATION::default();

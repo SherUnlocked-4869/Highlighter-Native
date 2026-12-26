@@ -1,7 +1,11 @@
-//! A URL is an optional, visible reference. Preserve the spelling the user
-//! selected, but validate it again before passing it to the browser.
-use super::Reference;
+//! Explicit, path-free references to existing media. Local files and web
+//! addresses are the exception; validate again before opening their location.
+use super::{Reference, runtime::Transfer};
+use crate::{gallery, recording::FrameSource};
 use url::Url;
+
+mod file;
+pub use file::local_file;
 
 pub fn web_address(text: &str) -> Option<Reference> {
     let target = text.trim();
@@ -28,9 +32,116 @@ pub fn web_address(text: &str) -> Option<Reference> {
     })
 }
 
+pub fn capture(item: &gallery::Item) -> Result<Transfer, &'static str> {
+    item.original()
+        .ok_or("原截图已变更或无法访问，请刷新截图历史")?;
+    Ok(Transfer {
+        source: "截图历史".into(),
+        text: format!("跟进截图 · {}", item.date),
+        reference: Some(Reference {
+            kind: "截图历史".into(),
+            target: item.reference_key()?,
+            offset_ms: None,
+        }),
+        ..Default::default()
+    })
+}
+
+pub fn marker(id: &str, source: FrameSource, at: u64) -> Result<Transfer, &'static str> {
+    Ok(Transfer {
+        source: "录屏标记".into(),
+        text: format!(
+            "跟进录屏标记 · {:02}:{:02}:{:02}.{:03}",
+            at / 3_600_000,
+            at / 60_000 % 60,
+            at / 1_000 % 60,
+            at % 1_000
+        ),
+        reference: Some(Reference {
+            kind: "录屏标记".into(),
+            target: source.reference_key(id)?,
+            offset_ms: Some(at),
+        }),
+        ..Default::default()
+    })
+}
+
+pub enum Media {
+    Screenshot {
+        width: u32,
+        height: u32,
+        pixels: Vec<u8>,
+        caption: String,
+    },
+    Marker {
+        png: Vec<u8>,
+        at: u64,
+    },
+}
+
+/// Read on a worker only after the user asks to locate the reference. Never
+/// trust a task-provided file path for image or media decoding.
+pub fn preview(reference: &Reference, cancelled: impl Fn() -> bool) -> Result<Media, &'static str> {
+    const INVALID: &str = "来源引用无效";
+    const GONE: &str = "原截图已清理、变更或无法访问";
+    let key = &reference.target;
+    let (id, stamp) = key.split_once('|').ok_or(INVALID)?;
+    if id.is_empty()
+        || id.len() > 192
+        || !id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+        || stamp.len() != 64
+        || !stamp.bytes().all(|b| b.is_ascii_hexdigit())
+    {
+        return Err(INVALID);
+    }
+    match (reference.kind.as_str(), reference.offset_ms) {
+        ("截图历史", None) => {
+            let document = id.split_once("-v").map_or(id, |(base, _)| base);
+            let item = gallery::list_with_refresh(true)?
+                .into_iter()
+                .find(|item| item.document_id() == document)
+                .and_then(|item| item.reference_preview(key))
+                .ok_or(GONE)?;
+            let (width, height, pixels) = item.preview_overview(2048, cancelled).ok_or(GONE)?;
+            Ok(Media::Screenshot {
+                width,
+                height,
+                pixels,
+                caption: format!(
+                    "{} · 版本 {} · {}×{}",
+                    item.date, item.version, item.width, item.height
+                ),
+            })
+        }
+        ("录屏标记", Some(at)) if !cancelled() => {
+            let png = FrameSource::marker_preview(key, at)?;
+            Ok(Media::Marker { png, at })
+        }
+        _ => Err(INVALID),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn rejects_paths_and_invalid_references_before_looking_up_history() {
+        for (kind, target, offset_ms) in [
+            ("截图历史", r"C:\never\opened.png", None),
+            ("录屏标记", r"\\never\opened|bad", Some(50)),
+            ("网址", "https://example.test", None),
+        ] {
+            let r = Reference {
+                kind: kind.into(),
+                target: target.into(),
+                offset_ms,
+            };
+            assert!(matches!(preview(&r, || false), Err("来源引用无效")));
+        }
+    }
 
     #[test]
     fn keeps_the_selected_web_address_including_query_and_fragment() {

@@ -8,6 +8,35 @@ pub struct FrameSource((u64, crate::file_identity::Identity));
 const CHANGED: &str = "原片已变更或不可用，请重新打开录制项目";
 
 impl FrameSource {
+    pub(crate) fn reference_key(self, id: &str) -> Result<String, &'static str> {
+        let (bytes, stamp) = self.0;
+        stamp.anchor(id, bytes)
+    }
+
+    /// Resolving a task must never discover new videos or rewrite the
+    /// recording history. A timestamp alone is not a marker identity.
+    pub(crate) fn marker_preview(key: &str, at: u64) -> Result<Vec<u8>, &'static str> {
+        const GONE: &str = "录屏标记已删除，或原片已变更、移动或无法访问";
+        let (id, _) = key.split_once('|').ok_or(GONE)?;
+        let project = {
+            let _lock = lock_with_timeout(PROJECT_LOCK_MS)?;
+            let index = crate::settings::data_root()
+                .map_err(|_| GONE)?
+                .join(STORE_FILE);
+            read_store(&index)?
+                .projects
+                .into_iter()
+                .find(|p| p.id == id && valid_marker(p, at))
+                .ok_or(GONE)?
+        };
+        crate::todo::ingress::local_file(&project.path)?;
+        let source = Self::read(&project.path).map_err(|_| GONE)?;
+        if source.reference_key(id)? != key {
+            return Err(GONE);
+        }
+        source.at(at).png(&project.path)
+    }
+
     pub(super) fn locked(path: &Path) -> Result<(Self, fs::File), &'static str> {
         use std::os::windows::fs::OpenOptionsExt;
         use windows_sys::Win32::Storage::FileSystem::{
@@ -35,6 +64,33 @@ impl FrameSource {
             number: 0,
         }
     }
+}
+
+fn valid_marker(project: &Project, at: u64) -> bool {
+    !project.removed
+        && (project.duration_ms == 0 || at < project.duration_ms)
+        && project.markers_ms.binary_search(&at).is_ok()
+}
+
+#[test]
+fn task_marker_must_still_exist_on_the_same_recording() {
+    let mut project = Project {
+        duration_ms: 6_000,
+        markers_ms: vec![0, 2_475, 6_000],
+        ..Default::default()
+    };
+    assert!(valid_marker(&project, 0));
+    assert!(valid_marker(&project, 2_475));
+    assert!(!valid_marker(&project, 2_476));
+    assert!(!valid_marker(&project, 6_000));
+    project.removed = true;
+    assert!(!valid_marker(&project, 2_475));
+    let a = FrameSource((12, Default::default()));
+    let b = FrameSource((13, Default::default()));
+    let key = a.reference_key("rec-123").unwrap();
+    assert_ne!(key, b.reference_key("rec-123").unwrap());
+    assert_ne!(key, a.reference_key("rec-456").unwrap());
+    assert!(a.reference_key(r"C:\private\video.mp4").is_err());
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
