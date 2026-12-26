@@ -113,14 +113,20 @@ fn send(panel: HWND, msg: u32, bytes: &[u8]) -> Option<(View, usize)> {
     unsafe {
         let host = FindWindowW(platform_win::HOST, std::ptr::null());
         let mut owner = 0;
+        let mut host_id = 0;
         if host.is_null()
             || panel.is_null()
+            || GetWindowThreadProcessId(host, &mut host_id) == 0
+            || session::todo_owner() != Some(host_id)
             || GetWindowThreadProcessId(panel, &mut owner) == 0
             || owner != std::process::id()
             || (msg == REQUEST && GetForegroundWindow() != panel)
             || SetPropW(panel, PROPERTY, mapping.as_raw_handle()) == 0
         {
             return None;
+        }
+        if msg == REQUEST {
+            AllowSetForegroundWindow(host_id);
         }
         let mut reply = 0;
         let sent = SendMessageTimeoutW(

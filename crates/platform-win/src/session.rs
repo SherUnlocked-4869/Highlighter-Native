@@ -239,6 +239,17 @@ fn selection_pipes_identify_their_creator_on_both_ends() {
     assert_eq!(pipe_creator(&writer).unwrap(), std::process::id());
 }
 
+#[test]
+fn a_one_shot_editor_can_identify_and_read_the_closed_writer() {
+    let (mut reader, mut writer) = io::pipe().unwrap();
+    writer.write_all(b"sample").unwrap();
+    drop(writer);
+    assert_eq!(pipe_creator(&reader).unwrap(), std::process::id());
+    let mut bytes = Vec::new();
+    reader.read_to_end(&mut bytes).unwrap();
+    assert_eq!(bytes, b"sample");
+}
+
 // A command-line switch alone must never route a selection to a terminal,
 // file, or an unrelated process's redirection pipe.
 fn inherited() -> io::Result<(File, File, u32)> {
@@ -285,14 +296,27 @@ fn inherited() -> io::Result<(File, File, u32)> {
     Ok((input, output, pid))
 }
 
+// An owned editor cannot outlive the host job. Remember the authenticated
+// owner, since the one-shot launch pipes disconnect after acknowledgement.
+static TODO_OWNER: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
+
 /// An import contains private user text. Accept both handles only from the
 /// verified sibling host, never from a shell redirection or mixed pair.
 pub fn todo_channel() -> io::Result<(File, File)> {
     let (input, output, pid) = inherited()?;
-    if pipe_creator(&input)? != pid {
+    if pipe_creator(&input)? != pid || *TODO_OWNER.get_or_init(|| pid) != pid {
         return Err(io::ErrorKind::PermissionDenied.into());
     }
     Ok((input, output))
+}
+
+/// Calling from a home or clipboard panel duplicates the pipe handles but
+/// consumes no bytes. A matching window class alone never establishes trust.
+pub fn todo_owner() -> Option<u32> {
+    if TODO_OWNER.get().is_none() {
+        drop(todo_channel().ok()?);
+    }
+    TODO_OWNER.get().copied()
 }
 
 pub struct SelectionAnswer {
