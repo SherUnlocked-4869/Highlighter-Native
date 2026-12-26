@@ -225,7 +225,7 @@ pub(super) fn start(hwnd: HWND, id: u64) {
 pub(super) fn start_selected(hwnd: HWND, id: u64, t: paragraphs::Translation) -> Result<(), Fault> {
     allowed(true)?;
     let target = t.destination().cloned().ok_or(FAILED)?;
-    let indices = candidates(&t, None);
+    let indices = confirmed(&t);
     let (segments, ranges) = retry_input(&t, &indices);
     if indices.is_empty()
         || indices.len() != t.eligible()
@@ -283,6 +283,15 @@ fn candidates(t: &paragraphs::Translation, requested: Option<usize>) -> Vec<usiz
         .collect()
 }
 
+fn confirmed(t: &paragraphs::Translation) -> Vec<usize> {
+    t.paragraphs
+        .iter()
+        .enumerate()
+        .filter_map(|(i, p)| (!p.busy && !p.skipped && t.permitted_text(i).is_some()).then_some(i))
+        .take(paragraphs::MAX_PARAGRAPHS)
+        .collect()
+}
+
 // Construct context only from eligible paragraphs. Filtering the full plan
 // after segmentation would still expose adjacent skipped text to the model.
 fn retry_input(t: &paragraphs::Translation, indices: &[usize]) -> (Vec<String>, Vec<Span>) {
@@ -312,7 +321,7 @@ fn start_retry(hwnd: HWND, id: u64, requested: Option<usize>) -> Result<(), Faul
     }
     // A single explicit retry may replace a successful translation. A bulk
     // retry sends only missing text; never include old edits as context.
-    let (indices, segments, ranges, target) = CANVASES
+    let (indices, segments, ranges, target, outside) = CANVASES
         .with_borrow(|all| {
             let c = all.get(&hwnd)?;
             let view = &c.editor.recognition;
@@ -322,9 +331,17 @@ fn start_retry(hwnd: HWND, id: u64, requested: Option<usize>) -> Result<(), Faul
             let t = view.translated.as_ref()?;
             let indices = candidates(t, requested);
             let (segments, ranges) = retry_input(t, &indices);
-            Some((indices, segments, ranges, t.destination().cloned()))
+            let outside = requested.is_some_and(|i| t.permitted_text(i).is_none());
+            Some((indices, segments, ranges, t.destination().cloned(), outside))
         })
         .ok_or("无法翻译此段")?;
+    if outside {
+        return Err(platform_win::locale::pick(
+            "此段不在本次选文中，请回到贴图重新选段",
+            "This passage was not selected. Return to the pin and choose Reselect.",
+            "此段不在本次選文中，請回到貼圖重新選段",
+        ));
+    }
     if indices.is_empty() {
         return Err(if requested.is_some() {
             "无法翻译此段"
@@ -384,7 +401,9 @@ fn apply_progress(
             t.paragraphs[i].busy = false;
         }
     }
-    if !changes.is_empty() {
+    if !changes.is_empty() && retry.is_none() {
+        t.apply_confirmed(changes);
+    } else if !changes.is_empty() {
         t.apply(changes);
     }
 }

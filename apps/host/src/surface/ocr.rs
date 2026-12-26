@@ -107,10 +107,21 @@ impl View {
     }
 
     pub(super) fn can_proofread(&self) -> bool {
+        self.translated.is_none() && self.idle_for_proof()
+    }
+
+    pub(super) fn can_reselect(&self) -> bool {
+        self.idle_for_proof()
+            && self
+                .translated
+                .as_ref()
+                .is_some_and(|t| t.destination().is_some() && !t.paragraphs.iter().any(|p| p.busy))
+    }
+
+    fn idle_for_proof(&self) -> bool {
         self.ready()
             && !self.loading
             && !self.translating
-            && self.translated.is_none()
             && self.review.is_none()
             && self.proof.is_none()
             && !self.marks.active()
@@ -222,7 +233,7 @@ impl View {
         let compact = screen.w < 380;
         let marking = self.marks.active();
         let ready = self.translated.is_some() && !self.translating && self.plain.is_null();
-        let mut buttons = [(Action::HideText, "", 0); 7];
+        let mut buttons = [(Action::HideText, "", 0); 8];
         if self.proof.is_some() {
             buttons[0] = (
                 Action::Proofread,
@@ -248,7 +259,7 @@ impl View {
         } else if ready {
             // Keep the full reader first even on a one-button pin.
             let w = if compact { 48 } else { 64 };
-            buttons = [
+            buttons[..7].copy_from_slice(&[
                 (
                     Action::PlainText,
                     if screen.w < 40 { "…" } else { "对照" },
@@ -268,7 +279,14 @@ impl View {
                 (Action::ImageScale, "缩放", w),
                 (Action::HideText, "隐藏", 48),
                 (Action::Annotate, "文字标注", 80),
-            ];
+            ]);
+            if self.can_reselect() {
+                buttons[7] = (
+                    Action::Proofread,
+                    "重新选段",
+                    platform_win::locale::pick(80, 90, 80),
+                );
+            }
         } else {
             buttons[..5].copy_from_slice(&[
                 (Action::CopyText, "复制全部", 84),

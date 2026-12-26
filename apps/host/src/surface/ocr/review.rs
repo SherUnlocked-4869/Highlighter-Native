@@ -25,6 +25,18 @@ pub(in crate::surface) fn reader(c: &Canvas) -> Option<u32> {
     (!review.child.exited()).then(|| review.child.id())
 }
 
+pub(super) fn at_limit() -> bool {
+    CANVASES.with_borrow(|all| all.values().filter_map(reader).take(3).count() == 3)
+}
+
+pub(super) fn limit_message() -> &'static str {
+    platform_win::locale::pick(
+        "请先关闭其他对照或校对窗口",
+        "Close another comparison or passage review first.",
+        "請先關閉其他對照或校對視窗",
+    )
+}
+
 fn row(c: &Canvas, p: &paragraphs::Paragraph) -> Row {
     // Bound colour reads on long, mostly off-screen documents. Unclassified
     // entries still retain all source text and their original structural role.
@@ -135,7 +147,7 @@ fn show(hwnd: HWND, paragraph: Option<usize>, activate: bool) {
     let Some(id) = pin::interactive_id(hwnd) else {
         return;
     };
-    let Some((active, key, existing, limit)) = CANVASES.with_borrow(|all| {
+    let Some((active, key, existing)) = CANVASES.with_borrow(|all| {
         let c = all.get(&hwnd)?;
         let v = &c.editor.recognition;
         if !v.visible || v.translating || !v.plain.is_null() || v.marks.active() {
@@ -152,24 +164,12 @@ fn show(hwnd: HWND, paragraph: Option<usize>, activate: bool) {
             .as_ref()
             .filter(|s| !s.child.exited())
             .map(|s| (s.child.id(), s.send.clone(), v.position));
-        let limit = existing.is_none()
-            && all
-                .values()
-                .filter(|c| {
-                    c.editor
-                        .recognition
-                        .review
-                        .as_ref()
-                        .is_some_and(|s| !s.child.exited())
-                })
-                .count()
-                >= 3;
-        Some((i, t.paragraphs.get(i)?.lines[0], existing, limit))
+        Some((i, t.paragraphs.get(i)?.lines[0], existing))
     }) else {
         return;
     };
-    if limit {
-        return notice(hwnd, "请先关闭其他双语对照窗口");
+    if existing.is_none() && at_limit() {
+        return notice(hwnd, limit_message());
     }
     let Some(rect) = reading::window(hwnd) else {
         return notice(hwnd, "无法打开双语对照窗口");
@@ -515,7 +515,7 @@ fn set_skipped(
     if !keys.is_empty() || indices.len() != ids.len() {
         return Err(STALE);
     }
-    if !skipped && indices.iter().any(|&i| t.permitted_text(i).is_none()) {
+    if !skipped && indices.iter().any(|&i| !t.can_display(i)) {
         return Err(platform_win::locale::pick(
             "该段不在已确认的选段中，未发送",
             "This passage was outside the approved selection. Nothing was sent.",

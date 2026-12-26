@@ -1,10 +1,12 @@
 use highlighter_host::comparison::proofread::{
-    MAX_ITEMS, MAX_UNITS, Open, Passage, Recheck, Selection,
+    MAX_CORRECTIONS, MAX_ITEMS, MAX_UNITS, Open, Passage, Recheck, Selection,
 };
 use platform_win::locale::pick;
 
 pub(super) struct Draft {
     pub original: Vec<Passage>,
+    initial: Vec<String>,
+    pub reselecting: bool,
     pub text: Vec<String>,
     pub checked: Vec<bool>,
     pub recipient: String,
@@ -28,8 +30,35 @@ impl Draft {
         {
             return None;
         }
+        let mut previous = std::collections::HashMap::new();
+        if (!open.reselecting && !open.corrections.is_empty())
+            || open
+                .corrections
+                .iter()
+                .map(|p| p.text.encode_utf16().count())
+                .sum::<usize>()
+                > MAX_CORRECTIONS
+        {
+            return None;
+        }
+        for p in open.corrections {
+            if !ids.contains(&p.id)
+                || p.text.contains('\0')
+                || p.text.trim().is_empty()
+                || previous.insert(p.id, p.text).is_some()
+            {
+                return None;
+            }
+        }
+        let initial: Vec<String> = open
+            .items
+            .iter()
+            .map(|p| previous.remove(&p.id).unwrap_or_else(|| p.text.clone()))
+            .collect();
         Some(Self {
-            text: open.items.iter().map(|p| p.text.clone()).collect(),
+            text: initial.clone(),
+            initial,
+            reselecting: open.reselecting,
             original: open.items,
             checked: vec![false; len],
             recipient: open.recipient,
@@ -41,14 +70,18 @@ impl Draft {
     }
 
     pub fn dirty(&self) -> bool {
-        self.text
-            .iter()
-            .zip(&self.original)
-            .any(|(new, old)| *new != old.text)
+        self.text != self.initial
     }
 
     pub fn count(&self) -> usize {
         self.checked.iter().filter(|&&v| v).count()
+    }
+
+    pub fn unchecked_edits(&self) -> bool {
+        self.text
+            .iter()
+            .enumerate()
+            .any(|(i, value)| !self.checked[i] && self.initial[i] != *value)
     }
 
     pub fn change(&mut self, index: usize, text: &str) -> Result<(), &'static str> {
@@ -62,7 +95,7 @@ impl Draft {
             .enumerate()
             .map(|(i, v)| {
                 let n = if i == index { text.len() } else { v.len() };
-                n.saturating_sub(self.original[i].text.len())
+                n.saturating_sub(self.initial[i].len())
             })
             .sum();
         if text.contains('\0') || extra > 4 * MAX_UNITS {
@@ -111,6 +144,30 @@ impl Draft {
                 "勾選的段落不能為空，合計最多 32,768 個 UTF-16 單元",
             ));
         }
+        let total = self
+            .original
+            .iter()
+            .enumerate()
+            .map(|(i, row)| {
+                let corrected = if self.checked[i] {
+                    self.text[i].trim()
+                } else {
+                    &self.initial[i]
+                };
+                if corrected == row.text {
+                    0
+                } else {
+                    corrected.encode_utf16().count()
+                }
+            })
+            .sum::<usize>();
+        if total > MAX_CORRECTIONS {
+            return Err(pick(
+                "保留的校对文字已达上限，请缩短校对内容",
+                "Saved corrections exceed the limit. Shorten your edits.",
+                "保留的校對文字已達上限，請縮短校對內容",
+            ));
+        }
         self.preview = Some(selection);
         Ok(())
     }
@@ -128,20 +185,52 @@ impl Draft {
 mod tests {
     use super::*;
 
-    fn draft() -> Draft {
-        Draft::new(Open {
+    fn opening() -> Open {
+        Open {
             revision: 7,
             recipient: "test".into(),
             owner: 0,
             omitted: 1,
+            corrections: vec![],
+            reselecting: false,
             items: [3, 9, 5]
                 .map(|id| Passage {
                     id,
                     text: format!("Original {id}"),
                 })
                 .into(),
-        })
-        .unwrap()
+        }
+    }
+
+    fn draft() -> Draft {
+        Draft::new(opening()).unwrap()
+    }
+
+    #[test]
+    fn previous_text_is_local_only_and_reopening_never_carries_consent() {
+        let mut open = opening();
+        open.reselecting = true;
+        open.corrections.push(Passage {
+            id: 3,
+            text: "prior".into(),
+        });
+        let mut d = Draft::new(open).unwrap();
+        assert_eq!(d.text[0], "prior");
+        assert_eq!(d.original[0].text, "Original 3");
+        assert!(!d.dirty() && d.count() == 0);
+        assert!(d.review().is_err());
+        d.checked[1] = true;
+        d.review().unwrap();
+        let items = d.preview.unwrap().items;
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0].id, 9);
+        let mut unknown = opening();
+        unknown.reselecting = true;
+        unknown.corrections.push(Passage {
+            id: 4,
+            text: "missing id".into(),
+        });
+        assert!(Draft::new(unknown).is_none());
     }
 
     #[test]
@@ -150,6 +239,7 @@ mod tests {
         assert!(d.review().is_err());
         d.checked[1] = true;
         d.change(0, "edited but unchecked").unwrap();
+        assert!(d.unchecked_edits());
         d.change(1, "   ").unwrap();
         assert!(d.review().is_err());
         d.change(1, "reviewed").unwrap();

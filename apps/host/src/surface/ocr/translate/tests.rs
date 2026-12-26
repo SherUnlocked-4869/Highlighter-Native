@@ -80,6 +80,55 @@ fn reviewed_scope_filters_before_messages_neighbours_repair_and_missing_retries(
 }
 
 #[test]
+fn reselecting_preserves_unchecked_work_without_transferring_it_to_the_new_recipient() {
+    use crate::comparison::proofread::{Passage, Selection};
+    let choose = |id, text: &str| Selection {
+        revision: 42,
+        items: vec![Passage {
+            id,
+            text: text.to_owned(),
+        }],
+    };
+    let mut t = sample();
+    assert!(t.limit_to(choose(2, "NEVER_RESEND"), recipient()));
+    apply_progress(&mut t, None, 1, vec![(2, "旧译文".into())]);
+    assert!(t.revise(2, "手工校正".into(), true));
+    let mut next = recipient();
+    next.address = "https://second.invalid".into();
+    assert!(t.limit_to(choose(3, "Only new"), next.clone()));
+    assert!(t.destination() == Some(&next));
+    assert!(t.text.contains("手工校正"));
+    assert_eq!(t.correction(2), Some("NEVER_RESEND"));
+    assert_eq!(t.permitted_text(2), None);
+    assert_eq!(confirmed(&t), [3]);
+    assert!(candidates(&t, Some(2)).is_empty());
+    assert_eq!(candidates(&t, None), [3]);
+    let (inputs, _) = retry_input(&t, &[0, 1, 2, 3]);
+    for message in crate::ai::sample_ocr_requests(&inputs) {
+        assert!(message.contains("Only new"));
+        assert!(!message.contains("NEVER_RESEND") && !message.contains("手工校正"));
+    }
+    apply_progress(
+        &mut t,
+        None,
+        1,
+        vec![(2, "wrong".into()), (3, "新段".into())],
+    );
+    assert!(t.text.contains("手工校正") && t.text.contains("新段"));
+    assert!(!t.text.contains("wrong"));
+    assert!(t.limit_to(choose(2, "Checked again"), next));
+    assert_eq!(confirmed(&t), [2]);
+    // Failure is non-destructive. Only a successful answer replaces the
+    // selected translation, with the previous manual edit still restorable.
+    apply_progress(&mut t, None, 1, vec![]);
+    assert!(t.text.contains("手工校正"));
+    apply_progress(&mut t, None, 1, vec![(2, "本次结果".into())]);
+    assert!(t.text.contains("本次结果") && t.text.contains("新段"));
+    assert!(!t.paragraphs[2].edited);
+    assert_eq!(t.paragraphs[2].manual.as_deref(), Some("手工校正"));
+}
+
+#[test]
 fn cancellation_does_not_promote_a_scoped_retry_to_the_entire_ocr() {
     use crate::comparison::proofread::{Passage, Selection};
     let mut t = sample();
@@ -103,6 +152,20 @@ fn cancellation_does_not_promote_a_scoped_retry_to_the_entire_ocr() {
     };
     clear_pending(&mut view);
     assert!(!view.translating && !view.show_translation && view.progress.is_none());
+    view.result = Some(ResultText {
+        text: "source".into(),
+        lines: vec![],
+    });
+    assert!(!view.can_proofread() && view.can_reselect());
+    assert!(
+        view.controls(Area {
+            x: 0,
+            y: 0,
+            w: 990,
+            h: 300
+        })
+        .any(|(a, label, _)| { a == Action::Proofread && label == "重新选段" })
+    );
     let t = view.translated.as_ref().unwrap();
     assert!(t.destination() == Some(&recipient()));
     assert_eq!(retry_input(t, &candidates(t, None)).0, ["Keep this edit"]);

@@ -9,6 +9,7 @@ pub(super) const MAX_PARAGRAPHS: usize = crate::comparison::proofread::MAX_ITEMS
 const MAX_SEGMENT: usize = crate::ai::OCR_BATCH_UNITS;
 const PENDING_UNITS: usize = "[Pending translation]".len();
 
+#[derive(Clone)]
 pub(super) struct Paragraph {
     pub lines: Vec<usize>,
     pub bounds: Area,
@@ -44,6 +45,7 @@ impl Paragraph {
             .max(self.translated.len())
     }
 }
+#[derive(Clone)]
 pub(super) struct Translation {
     pub paragraphs: Vec<Paragraph>,
     pub revision: u64,
@@ -56,9 +58,11 @@ pub(super) struct Translation {
     scope: Option<Scope>,
 }
 
+#[derive(Clone)]
 struct Scope {
     destination: crate::ai::vision::Destination,
-    passages: std::collections::BTreeMap<usize, String>,
+    approved: std::collections::BTreeSet<usize>,
+    corrections: std::collections::BTreeMap<usize, String>,
 }
 #[derive(Clone, Copy, PartialEq)]
 enum Kind {
@@ -472,10 +476,10 @@ impl Translation {
         selected: crate::comparison::proofread::Selection,
         destination: crate::ai::vision::Destination,
     ) -> bool {
-        if !selected.valid() || self.scope.is_some() {
+        if !selected.valid() || self.paragraphs.iter().any(|p| p.busy) {
             return false;
         }
-        let passages: std::collections::BTreeMap<_, _> = selected
+        let mut passages: std::collections::BTreeMap<_, _> = selected
             .items
             .into_iter()
             .map(|row| (row.id, row.text))
@@ -488,13 +492,45 @@ impl Translation {
         {
             return false;
         }
-        for p in &mut self.paragraphs {
-            p.skipped = !passages.contains_key(&p.lines[0]);
+        let approved: std::collections::BTreeSet<_> = passages.keys().copied().collect();
+        let mut corrections = self
+            .scope
+            .as_ref()
+            .map(|s| s.corrections.clone())
+            .unwrap_or_default();
+        for p in self.reviewable() {
+            let id = p.lines[0];
+            if let Some(text) = passages.remove(&id) {
+                if text == p.source {
+                    corrections.remove(&id);
+                } else {
+                    corrections.insert(id, text);
+                }
+            }
         }
-        self.active = self.paragraphs.iter().position(|p| !p.skipped);
+        if corrections
+            .values()
+            .map(|s| s.encode_utf16().count())
+            .sum::<usize>()
+            > crate::comparison::proofread::MAX_CORRECTIONS
+        {
+            return false;
+        }
+        let reselecting = self.scope.is_some();
+        for p in &mut self.paragraphs {
+            // Unchecked translations may stay on the screen, but they are
+            // excluded from every request, context window and automatic retry.
+            p.skipped = !approved.contains(&p.lines[0])
+                && (!reselecting || p.skipped || p.translated.is_empty());
+        }
+        self.active = self
+            .paragraphs
+            .iter()
+            .position(|p| approved.contains(&p.lines[0]));
         self.scope = Some(Scope {
             destination,
-            passages,
+            approved,
+            corrections,
         });
         self.rebuild();
         true
@@ -504,16 +540,40 @@ impl Translation {
         self.scope.as_ref().map(|s| &s.destination)
     }
 
+    pub fn correction(&self, id: usize) -> Option<&str> {
+        self.scope
+            .as_ref()?
+            .corrections
+            .get(&id)
+            .map(String::as_str)
+    }
+
     pub fn permitted_text(&self, index: usize) -> Option<&str> {
         let p = self.paragraphs.get(index)?;
-        match &self.scope {
-            Some(scope) => scope.passages.get(&p.lines[0]).map(String::as_str),
-            None => Some(&p.source),
+        if self
+            .scope
+            .as_ref()
+            .is_some_and(|s| !s.approved.contains(&p.lines[0]))
+        {
+            return None;
         }
+        Some(self.correction(p.lines[0]).unwrap_or(&p.source))
+    }
+
+    pub fn can_display(&self, index: usize) -> bool {
+        self.permitted_text(index).is_some()
+            || self
+                .paragraphs
+                .get(index)
+                .is_some_and(|p| !p.translated.is_empty())
     }
 
     pub fn eligible(&self) -> usize {
-        self.paragraphs.iter().filter(|p| !p.skipped).count()
+        self.paragraphs
+            .iter()
+            .enumerate()
+            .filter(|(i, p)| !p.skipped && self.permitted_text(*i).is_some())
+            .count()
     }
 }
 
@@ -542,7 +602,7 @@ impl Translation {
     pub fn set_skipped(&mut self, indices: &[usize], skipped: bool) {
         let mut changed = false;
         for &index in indices {
-            if !skipped && self.permitted_text(index).is_none() {
+            if !skipped && !self.can_display(index) {
                 continue;
             }
             if let Some(p) = self.paragraphs.get_mut(index)
@@ -603,6 +663,14 @@ impl Translation {
     }
 
     pub fn apply(&mut self, changes: Vec<(usize, String)>) {
+        self.apply_changes(changes, false);
+    }
+
+    pub fn apply_confirmed(&mut self, changes: Vec<(usize, String)>) {
+        self.apply_changes(changes, self.scope.is_some());
+    }
+
+    fn apply_changes(&mut self, changes: Vec<(usize, String)>, replace: bool) {
         // Reserve the placeholder and any earlier manual edits on bulk retry.
         let used = self
             .paragraphs
@@ -612,13 +680,21 @@ impl Translation {
             .saturating_sub(4);
         let mut free = Self::MAX.saturating_sub(used);
         for (i, text) in changes {
-            let Some(p) = self.paragraphs.get_mut(i).filter(|p| p.missing()) else {
+            if self.permitted_text(i).is_none() || text.trim().is_empty() || text.contains('\0') {
+                continue;
+            }
+            let Some(p) = self
+                .paragraphs
+                .get_mut(i)
+                .filter(|p| !p.skipped && (replace || p.missing()))
+            else {
                 continue;
             };
             let extra = text.encode_utf16().count().saturating_sub(p.reserve());
             if extra <= free {
                 free -= extra;
                 p.translated = text.encode_utf16().collect();
+                p.edited = false;
             }
         }
         self.rebuild();

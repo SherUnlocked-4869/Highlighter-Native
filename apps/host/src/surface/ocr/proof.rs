@@ -17,6 +17,7 @@ pub(super) struct Session {
     supplements: usize,
     pin: u64,
     revision: u64,
+    previous: Option<u64>,
     destination: Destination,
 }
 
@@ -50,10 +51,12 @@ impl Session {
         pin: u64,
         source: Vec<(Area, Vec<u16>)>,
         supplements: usize,
+        previous: Option<paragraphs::Translation>,
         destination: Destination,
         recipient: String,
     ) -> io::Result<Self> {
-        let t = paragraphs::Translation::grouped(&source, supplements);
+        let prior_revision = previous.as_ref().map(|t| t.revision);
+        let t = previous.unwrap_or_else(|| paragraphs::Translation::grouped(&source, supplements));
         let items = t
             .reviewable()
             .map(|p| Passage {
@@ -70,6 +73,16 @@ impl Session {
             revision,
             recipient,
             omitted: t.paragraphs.len() - items.len(),
+            reselecting: prior_revision.is_some(),
+            corrections: items
+                .iter()
+                .filter_map(|p| {
+                    Some(Passage {
+                        id: p.id,
+                        text: t.correction(p.id)?.to_owned(),
+                    })
+                })
+                .collect(),
             items,
         };
         let program = std::env::current_exe()?.with_file_name("highlighter-native.exe");
@@ -112,25 +125,44 @@ impl Session {
             supplements,
             pin,
             revision,
+            previous: prior_revision,
             destination,
         })
     }
 
     fn accepts(&self, c: &Canvas) -> bool {
-        let v = &c.editor.recognition;
         c.pinned
             && c.pass.interactive()
             && c.editor.pin.id == self.pin
-            && v.visible
-            && !v.loading
-            && !v.translating
-            && v.translated.is_none()
-            && !v.marks.active()
-            && v.scan.is_none()
-            && v.plain.is_null()
-            && v.supplements == self.supplements
-            && v.result.as_ref().is_some_and(|r| r.lines == self.source)
+            && !c.editor.pin.batch_hidden
+            && unchanged(
+                &c.editor.recognition,
+                self.previous,
+                self.supplements,
+                &self.source,
+            )
     }
+}
+
+fn unchanged(
+    v: &View,
+    previous: Option<u64>,
+    supplements: usize,
+    source: &[(Area, Vec<u16>)],
+) -> bool {
+    v.visible
+        && !v.loading
+        && !v.translating
+        && v.review.is_none()
+        && v.translated.as_ref().map(|t| t.revision) == previous
+        && v.translated
+            .as_ref()
+            .is_none_or(|t| t.destination().is_some() && !t.paragraphs.iter().any(|p| p.busy))
+        && !v.marks.active()
+        && v.scan.is_none()
+        && v.plain.is_null()
+        && v.supplements == supplements
+        && v.result.as_ref().is_some_and(|r| r.lines == source)
 }
 
 pub(in crate::surface) fn open(hwnd: HWND) {
@@ -140,19 +172,19 @@ pub(in crate::surface) fn open(hwnd: HWND) {
     let Some(id) = pin::interactive_id(hwnd) else {
         return;
     };
-    let Some((lines, supplements)) = CANVASES.with_borrow(|all| {
+    if review::at_limit() {
+        return notice(hwnd, review::limit_message());
+    }
+    let Some((lines, supplements, previous)) = CANVASES.with_borrow(|all| {
         let view = &all.get(&hwnd)?.editor.recognition;
-        if view.translated.is_some()
-            || view.translating
-            || view.loading
-            || view.proof.is_some()
-            || view.review.is_some()
-            || view.marks.active()
-            || view.scan.is_some()
-        {
+        if !view.can_proofread() && !view.can_reselect() {
             return None;
         }
-        Some((view.result.as_ref()?.lines.clone(), view.supplements))
+        Some((
+            view.result.as_ref()?.lines.clone(),
+            view.supplements,
+            view.translated.clone(),
+        ))
     }) else {
         return notice(
             hwnd,
@@ -170,7 +202,15 @@ pub(in crate::surface) fn open(hwnd: HWND) {
         return notice(hwnd, "无法解析供应商地址");
     };
     close_plain(hwnd);
-    let Ok(session) = Session::spawn(hwnd, id, lines, supplements, destination, recipient) else {
+    let Ok(session) = Session::spawn(
+        hwnd,
+        id,
+        lines,
+        supplements,
+        previous,
+        destination,
+        recipient,
+    ) else {
         return notice(
             hwnd,
             pick(
@@ -224,7 +264,9 @@ fn check(hwnd: HWND, proposal: Selection) -> Result<(), &'static str> {
         }
         Ok((
             session.pin,
-            paragraphs::Translation::grouped(&session.source, session.supplements),
+            c.editor.recognition.translated.clone().unwrap_or_else(|| {
+                paragraphs::Translation::grouped(&session.source, session.supplements)
+            }),
         ))
     })?;
     if !t.limit_to(proposal, target) {
@@ -282,6 +324,65 @@ pub(super) fn poll() {
         drop(closed);
         unsafe { InvalidateRect(hwnd, null_mut(), 0) };
     }
+}
+
+#[test]
+fn approval_only_survives_an_unchanged_idle_ocr_result_and_translation_revision() {
+    use crate::comparison::proofread::{Passage, Selection};
+    let original = vec![(
+        Area {
+            x: -123,
+            y: 52,
+            w: 80,
+            h: 23,
+        },
+        "One".encode_utf16().collect::<Vec<_>>(),
+    )];
+    let mut view = View {
+        result: Some(ResultText {
+            text: "One".into(),
+            lines: original.clone(),
+        }),
+        visible: true,
+        ..Default::default()
+    };
+    assert!(unchanged(&view, None, 0, &original));
+    assert!(!unchanged(&view, Some(1), 0, &original));
+    assert!(!unchanged(&view, None, 1, &original));
+    let mut other = original.clone();
+    other[0].0.x += 1;
+    assert!(!unchanged(&view, None, 0, &other));
+    other = original.clone();
+    other[0].1[0] += 1;
+    assert!(!unchanged(&view, None, 0, &other));
+    let mut t = paragraphs::Translation::grouped(&original, 0);
+    let dest: Destination = serde_json::from_value(serde_json::json!({
+        "name": "example", "model": "test", "provider": "fixture",
+        "address": "https://example.invalid", "protocol": "openai", "request_path": ""
+    }))
+    .unwrap();
+    assert!(t.limit_to(
+        Selection {
+            revision: 1,
+            items: vec![Passage {
+                id: 0,
+                text: "new".into(),
+            }]
+        },
+        dest
+    ));
+    let version = Some(t.revision);
+    view.translated = Some(t);
+    assert!(unchanged(&view, version, 0, &original));
+    assert!(!unchanged(&view, None, 0, &original));
+    view.visible = false;
+    assert!(!unchanged(&view, version, 0, &original));
+    view.visible = true;
+    view.translated.as_mut().unwrap().paragraphs[0].busy = true;
+    assert!(!unchanged(&view, version, 0, &original));
+    view.translated.as_mut().unwrap().paragraphs[0].busy = false;
+    view.translated.as_mut().unwrap().revise(0, "changed", true);
+    assert!(!unchanged(&view, version, 0, &original));
 }
 
 #[test]

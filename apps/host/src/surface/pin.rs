@@ -221,12 +221,19 @@ pub(super) fn menu(hwnd: HWND, id: u64, (x, y): Pt) {
         item(1, if long { "复制原图\tCtrl+C" } else { "复制图片\tCtrl+C" });
         item(2, if long { "保存原图…\tCtrl+S" } else { "保存图片\tCtrl+S" });
         item(8, "识字");
-        if CANVASES.with_borrow(|all| {
+        let (first, again) = CANVASES.with_borrow(|all| {
             all.get(&hwnd)
-                .is_some_and(|c| c.editor.recognition.can_proofread())
-        }) {
+                .map(|c| {
+                    let view = &c.editor.recognition;
+                    (view.can_proofread(), view.can_reselect())
+                })
+                .unwrap_or_default()
+        });
+        if first {
             item(26, "选段翻译");
             item(14, "全文翻译");
+        } else if again {
+            item(26, "重新选段");
         } else {
             item(14, "翻译");
         }

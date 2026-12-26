@@ -361,14 +361,29 @@ impl Render for Proof {
             .child(div().flex_none().flex().flex_col().gap_1().px(px(16.)).py(px(12.))
                 .border_b_1().border_color(p.line)
                 .child(div().font_weight(gpui::FontWeight::SEMIBOLD).whitespace_normal().child(recipient))
-                .child(div().text_size(px(12.)).text_color(p.muted).child(pick(
-                    "仅发送勾选的文字和翻译指令，译为中文。校对不改变原文或历史索引。",
-                    "Only checked text and instructions are sent for Chinese translation. The OCR and history index stay unchanged.",
-                    "只傳送勾選的文字和翻譯指令，翻譯為中文。校對不會變更原文或歷史索引。",
-                )))
+                .child(div().text_size(px(12.)).text_color(p.muted).child(if self.draft.reselecting {
+                    pick(
+                        "仅发送本次勾选的文字和翻译指令。成功后更新勾选段的译文，手工译文可在对照中恢复。",
+                        "Only checked text and instructions are sent. Successful results replace those translations. You can restore manual edits in Compare.",
+                        "只傳送本次勾選的文字和翻譯指令。成功後更新勾選段的譯文，手動譯文可在對照中還原。",
+                    )
+                } else {
+                    pick(
+                        "仅发送勾选的文字和翻译指令，译为中文。校对不改变原文或历史索引。",
+                        "Only checked text and instructions are sent for Chinese translation. The OCR and history index stay unchanged.",
+                        "只傳送勾選的文字和翻譯指令，翻譯為中文。校對不會變更原文或歷史索引。",
+                    )
+                }))
                 .when(omitted > 0, |v| v.child(div().text_color(p.muted)
                     .child(tr_format!("另有 {omitted} 段超出上限，保留原文", "{omitted} passages exceed the limit and stay local.", "另有 {omitted} 段超過上限，保留原文")))))
             .child(div().flex_1().min_h_0().child(content))
+            .when(self.draft.preview.is_some() && self.draft.unchecked_edits(), |v| {
+                v.child(div().flex_none().px(px(16.)).py(px(6.)).text_color(p.danger).child(pick(
+                    "未勾选段落中的本次修改不会发送或保留。",
+                    "Edits to unchecked passages will be discarded without sending.",
+                    "未勾選段落中的本次修改不會傳送或保留。",
+                )))
+            })
             .when_some(self.error.clone(), |v, message| v.child(div().id("proof-error").role(Role::Status)
                 .flex_none().px(px(16.)).py(px(6.)).text_color(p.danger).child(message)))
             .child(self.footer(p, cx))

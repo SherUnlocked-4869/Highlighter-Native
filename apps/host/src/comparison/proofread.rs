@@ -4,6 +4,7 @@ use super::*;
 
 pub const MAX_ITEMS: usize = 500;
 pub const MAX_UNITS: usize = 32_768;
+pub const MAX_CORRECTIONS: usize = 3 * MAX_UNITS;
 
 #[derive(Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct Passage {
@@ -17,6 +18,10 @@ pub struct Open {
     pub revision: u64,
     pub recipient: String,
     pub items: Vec<Passage>,
+    /// Existing corrections are a local starting point, never consent to
+    /// send anything to a newly chosen destination.
+    pub corrections: Vec<Passage>,
+    pub reselecting: bool,
     pub omitted: usize,
 }
 

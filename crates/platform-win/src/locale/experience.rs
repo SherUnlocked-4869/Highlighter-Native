@@ -2,6 +2,7 @@
 pub(super) fn lookup(key: &str) -> Option<(&'static str, &'static str)> {
     Some(match key {
         "选段翻译" => ("Translate part", "選段翻譯"),
+        "重新选段" => ("Reselect", "重新選段"),
         "返回校对" => ("Back to review", "返回校對"),
         "全文翻译" => ("Translate all", "全文翻譯"),
         "翻译接收方已更改，请重新核对选段" => ("The translation recipient changed. Review the passages again.", "翻譯接收方已變更，請重新核對選段"),
