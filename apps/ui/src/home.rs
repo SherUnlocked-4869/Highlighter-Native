@@ -113,7 +113,8 @@ use gpui::{Div, EntityInputHandler, KeyDownEvent, MouseButton, Stateful};
 use platform_win::selection::ToolbarSettings;
 const BATTERY_PAGE: usize = 12;
 mod navigation;
-use navigation::{Route, STARTUP_PAGE, PROXY_PAGE, DIAGNOSTICS_PAGE};
+pub(crate) use navigation::sidebar_width as workspace_rail;
+use navigation::{Route, STARTUP_PAGE, PROXY_PAGE, DIAGNOSTICS_PAGE, TODO_PAGE};
 mod favorites;
 use highlighter_host::settings::favorites::Favorites;
 const TABS: [&str; 4] = ["截图", "桌面工具", "快捷键", "常用"];
@@ -164,6 +165,7 @@ const QUICK_GROUPS: [&[QuickCommand]; 3] = [
         (REGION_SAVE_AS, "截图并另存为", "选择截图文件名及保存位置", "\u{e792}"),
     ],
     &[
+        (TODO_QUICK, "快记待办", "输入一条任务，回车保存并返回原窗口", "\u{e73a}"),
         (CLIPBOARD, "打开剪贴板历史", "查看、搜索和粘贴本地记录", "\u{e77f}"),
         (LOCAL_SEARCH, "打开本地搜索", "使用 Everything 快速查找本机文件并打开或定位", "\u{e721}"),
         (EXPLAIN_CLIPBOARD, "解释剪贴板文本", "先预览剪贴板文字，确认后发送给模型，不写回剪贴板", "\u{e8bd}"),
@@ -190,6 +192,7 @@ fn old_action_name(command: usize) -> &'static str {
         REGION_TRANSLATE => "文本识别翻译",
         REGION_COPY => "复制到剪贴板",
         REGION_FOCUS => "当前焦点窗口",
+        TODO_QUICK => "新建待办",
         LOCAL_SEARCH => "本地搜索",
         CLIPBOARD => "剪贴板历史",
         PIN_LOCAL => "固定本地图片",
@@ -266,6 +269,7 @@ struct Home {
     video_page: Option<Entity<recording::Page>>,
     video_scroll: gpui::ScrollHandle,
     battery: Option<Entity<battery::Page>>,
+    todo: Option<Entity<todo::Page>>,
     prompts: Option<prompts::Prompts>,
     clips: Option<Box<history::Controls>>,
     draft: Option<u32>,
@@ -516,8 +520,13 @@ impl Home {
         // Let the backup worker remove only its own partial files before
         // telling the tray that the last window is gone.
         let owner = cx.weak_entity();
-        w.on_window_should_close(cx, move |_, cx| {
+        w.on_window_should_close(cx, move |w, cx| {
             owner.update(cx, |this, cx| {
+                if let Some(page) = &this.todo
+                    && !page.update(cx, |page, cx| page.can_leave(todo::Leave::Close, w, cx))
+                {
+                    return false;
+                }
                 let close = !this.close_video_editor(cx) && this.system.allow_close();
                 if !close { cx.notify(); }
                 close
@@ -691,6 +700,7 @@ impl Home {
             video_page: None,
             video_scroll: gpui::ScrollHandle::new(),
             battery: None,
+            todo: None,
             prompts: None,
             clips: None,
             draft: None,
@@ -744,6 +754,7 @@ impl Home {
                     | REGION_FULL
                     | REGION_FOCUS
                     | LOCAL_SEARCH
+                    | TODO_QUICK
             ) || (cmd & 0xff == REGION_DELAY && cmd >> 8 <= u16::MAX as usize)
             {
                 let mut pid = 0;
@@ -817,6 +828,7 @@ impl Home {
         let page = match route {
             OPEN_MODELS => 4,
             OPEN_GALLERY => 6,
+            OPEN_TODO | OPEN_TODO_ITEM => TODO_PAGE,
             OPEN_RECORDING | OPEN_RECORDED => 11,
             _ if highlighter_host::settings::data::is_reset_result(route) => DIAGNOSTICS_PAGE,
             _ if message.is_some() => 8,
@@ -824,6 +836,10 @@ impl Home {
         };
         self.navigate(page, 0, w, cx);
         if self.page != page { return; }
+        if page == TODO_PAGE && let (Some(hwnd), Some(page)) = (handle(w), &self.todo) {
+            let ids = highlighter_host::todo::runtime::take_reminders(hwnd);
+            page.update(cx, |page, cx| page.open_request(ids, route == OPEN_TODO, w, cx));
+        }
         if route == OPEN_RECORDED && let Some(page) = &self.video_page {
             page.update(cx, |page, cx| page.open_last_take(cx));
         }
@@ -845,6 +861,13 @@ impl Home {
     }
 
     fn navigate(&mut self, page: usize, tab: usize, w: &mut Window, cx: &mut Context<Self>) {
+        if page != TODO_PAGE && let Some(task_page) = &self.todo {
+            if !task_page.update(cx, |p, cx| p.can_leave(todo::Leave::Page(page, tab), w, cx)) {
+                return;
+            }
+            // A closed page also releases its watcher, field contents and undo snapshot.
+            self.todo = None;
+        }
         if self.page == 11 && page != 11
             && let Some(video) = &self.video_page
             && !video.update(cx, |video, cx| video.can_leave(cx))
@@ -908,6 +931,24 @@ impl Home {
             self.last_workspace = next;
         }
         self.page = page;
+        if page == TODO_PAGE && self.todo.is_none() {
+            let tasks = cx.new(|cx| todo::Page::new(w, cx));
+            cx.subscribe_in(&tasks, w, |this, _, event, w, cx| {
+                match *event {
+                    todo::Event::Sidebar => cx.notify(),
+                    todo::Event::DismissDrawer => {
+                        this.drawer = false;
+                        cx.notify();
+                    }
+                    todo::Event::Command(cmd) => this.send(cmd, w, cx),
+                    todo::Event::Leave(todo::Leave::Page(page, tab)) => this.navigate(page, tab, w, cx),
+                    todo::Event::Leave(todo::Leave::Close) => {
+                        if this.system.allow_close() { w.remove_window(); }
+                    }
+                }
+            }).detach();
+            self.todo = Some(tasks);
+        }
         if page == 0 && tab != SHORTCUTS_TAB {
             self.quick_tab = tab;
         }
@@ -1106,16 +1147,16 @@ impl Render for Home {
             .flex_1()
             .min_h_0()
             .w_full()
-            .max_w(px(if self.page == 9 || editing { 1320. } else { 1028. }))
+            .max_w(px(if self.page == 9 || self.page == TODO_PAGE || editing { 1320. } else { 1028. }))
             .mx_auto()
-            .when(self.page != 6, |v| v.overflow_y_scroll())
-            .when(self.page == 6, |v| v.flex().flex_col().overflow_hidden())
+            .when(!matches!(self.page, 6 | TODO_PAGE), |v| v.overflow_y_scroll())
+            .when(matches!(self.page, 6 | TODO_PAGE), |v| v.flex().flex_col().overflow_hidden())
             .when_some(self.settings_scroll(), |page, scroll| {
                 page.track_scroll(scroll)
             })
-            .py(px(if editing { 14. } else { 18. }))
+            .py(px(if self.page == TODO_PAGE { 0. } else if editing { 14. } else { 18. }))
             .px(px(if editing { 14. } else if self.page == 9 { 14. } else if width < 800. { 16. } else { 20. }));
-        if !matches!(self.page, 11 | BATTERY_PAGE) {
+        if !matches!(self.page, 11 | BATTERY_PAGE | TODO_PAGE) {
             page = page.child(
                 div()
                     .flex().items_center().justify_between()
@@ -1134,6 +1175,8 @@ impl Render for Home {
         }
         page = page.child(if self.page == 0 {
             self.quick_page(w, cx)
+        } else if self.page == TODO_PAGE {
+            div().flex().flex_col().flex_1().min_h_0().children(self.todo.iter().cloned())
         } else if self.page == 6 {
             div()
                 .flex()

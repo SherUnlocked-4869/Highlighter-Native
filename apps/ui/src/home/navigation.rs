@@ -5,6 +5,7 @@ use super::*;
 pub(super) const STARTUP_PAGE: usize = 13;
 pub(super) const PROXY_PAGE: usize = 14;
 pub(super) const DIAGNOSTICS_PAGE: usize = 15;
+pub(super) const TODO_PAGE: usize = 16;
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub(super) struct Route(pub usize, pub usize);
@@ -30,6 +31,7 @@ type Directory = &'static [(&'static str, &'static [Item])];
 const MAIN: Directory = &[
     ("工作区", &[
         item("快捷操作", "\u{e945}", Page(Route(0, 0))),
+        item("待办清单", "\u{e73a}", Page(Route(TODO_PAGE, 0))),
         item("截图历史", "\u{e81c}", Page(Route(6, 0))),
         item("录屏", "\u{e714}", Page(Route(11, 0))),
     ]),
@@ -96,7 +98,7 @@ impl Route {
         pages().find(|(route, _)| *route == self.root()).map_or("Highlighter", |(_, name)| name)
     }
     pub(super) fn settings(self) -> bool {
-        !matches!(self.root(), Route(0 | 6 | 9 | 11 | BATTERY_PAGE, 0))
+        !matches!(self.root(), Route(0 | 6 | 9 | 11 | BATTERY_PAGE | TODO_PAGE, 0))
     }
     pub(super) fn aliases(self) -> &'static str {
         match self {
@@ -104,6 +106,7 @@ impl Route {
             Route(0, 1) => "快捷功能 其它 其他 桌面工具 Other Desktop tools",
             Route(0, SHORTCUTS_TAB) => "快捷功能 管理快捷键 快捷鍵 热键 熱鍵 hotkeys shortcuts",
             Route(0, _) => "快捷功能 快速功能 quick actions",
+            Route(TODO_PAGE, _) => "待办 任务 接下来 今天 收件箱 前置 提醒 待辦清單 todo to-do tasks inbox",
             Route(2, _) => "剪贴板历史 剪貼簿歷史 clipboard history",
             Route(3, 2) => "截图与录制 截圖與錄製 Capture & recording 固定到屏幕 固定到螢幕 pin to screen",
             Route(3, 1) => "截图与录制 截圖與錄製 Capture & recording 文本识别 文字辨識 text recognition OCR",
@@ -128,7 +131,7 @@ impl Route {
     }
 }
 
-pub(super) fn sidebar_width(width: f32) -> f32 {
+pub(crate) fn sidebar_width(width: f32) -> f32 {
     if width < 800. { 0. } else if width < 960. { 176. } else { 200. }
 }
 
@@ -250,7 +253,7 @@ impl Home {
         let directory = usize::from(self.current_route().settings());
         let pointer = ("nav", index);
         let family = match label {
-            "快捷操作" | "截图与保存" | "快捷键" | "本地搜索" => 0,
+            "快捷操作" | "待办清单" | "截图与保存" | "快捷键" | "本地搜索" => 0,
             "截图历史" | "外观与语言" | "模型与翻译" => 2,
             "剪贴板历史" | "剪贴板" | "贴图" | "启动与托盘" => 3,
             "录屏" | "录屏参数" | "诊断与重置" => 4,
@@ -322,6 +325,9 @@ impl Home {
                 nav = nav.child(self.nav_item(entry, index, cx));
                 index += 1;
             }
+        }
+        if self.page == TODO_PAGE && let Some(page) = &self.todo {
+            nav = nav.child(page.read(cx).sidebar(page, cx));
         }
         div()
             .w(px(width))

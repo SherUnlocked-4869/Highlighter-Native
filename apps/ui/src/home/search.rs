@@ -328,6 +328,7 @@ fn initials(anchor: Anchor, name: &str) -> &'static str {
             REGION_SAVE_AS => "jtblcw lcw",
             CLIPBOARD => "jtb jtbls dkjtbls",
             OPEN_GALLERY => "jtls dkjtls",
+            TODO_QUICK => "kjdb xjdb",
             PIN_LOCAL => "bdtt tcbdtp",
             LOCAL_SEARCH => "bdss wjss dkbdss",
             RECORD_TOGGLE => "kslz tzlz",
@@ -339,6 +340,7 @@ fn initials(anchor: Anchor, name: &str) -> &'static str {
     }
     match name {
         "快捷操作" => "kjcz",
+        "待办清单" => "db dbqd",
         "截图历史" => "jtls",
         "录屏" => "lp splz",
         "设备电量" => "sbdl wsdl",
@@ -785,12 +787,14 @@ mod tests {
             ("jtls", "截图历史"), ("JTB", "剪贴板"), ("hcgj", "划词工具"),
             ("sbdl", "设备电量"), ("jjjtgjl", "精简截图工具栏"),
             ("bdss", "本地搜索"), ("jtls 历史", "截图历史"),
+            ("dbqd", "待办清单"),
         ] {
             let rows = hits(query);
             assert_eq!(rows.first().map(|v| v.caption), Some(label), "{query}");
             assert!(rows[0].alternate().is_none());
         }
         assert!(hits("jtl").iter().all(|h| h.caption != "截图历史"));
+        assert!(hits("kjdb").iter().any(|h| h.anchor == Anchor::Command(TODO_QUICK)));
         let matches: Vec<_> = hits("jtb 快捷键").into_iter()
             .filter(|h| h.anchor == Anchor::Command(CLIPBOARD)).collect();
         assert_eq!(matches.len(), 1);

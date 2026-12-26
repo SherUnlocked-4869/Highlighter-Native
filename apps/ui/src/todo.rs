@@ -1,0 +1,564 @@
+//! Local tasks. The workspace, quick capture, conversion and desktop list
+//! share an editor and the same transactions. No application data is opened
+//! before the user reaches one of those surfaces.
+use super::*;
+use crate::home::{
+    general::{colors, compact, edge, tool_ink},
+    icon,
+};
+use gpui::{Div, KeyDownEvent, MouseButton, Rgba, ScrollHandle, Stateful};
+use highlighter_host::todo::{
+    self as model, Board, Filter, Repeat, Sort, Task, View, day, format_day, format_time, now,
+    parse_time, runtime, time_label,
+};
+use std::{collections::HashSet, sync::Arc, time::Duration};
+use windows_sys::Win32::Foundation::HWND;
+
+mod action;
+mod controls;
+mod desktop;
+mod detail;
+mod dialogs;
+mod editor;
+pub(crate) mod import;
+mod menus;
+mod page;
+mod planner;
+mod report;
+mod session;
+mod source;
+mod timeline;
+use action::{Bulk, Change};
+use controls::*;
+pub(crate) use desktop::launch;
+use editor::Form;
+use import::{Import, ImportEvent};
+use timeline::Timeline;
+
+type Input = Entity<input::TextInput>;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Leave {
+    Page(usize, usize),
+    Close,
+}
+#[derive(Clone, Copy)]
+pub(crate) enum Event {
+    Sidebar,
+    DismissDrawer,
+    Command(usize),
+    Leave(Leave),
+}
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Surface {
+    Main,
+    Widget,
+    Quick(usize),
+    Import,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Menu {
+    Sort,
+    Filter,
+    Options,
+    Convert,
+    Detail,
+    Move,
+    NewList,
+    BatchList,
+    Saved,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum DateSlot {
+    Start(u64),
+    Due(u64),
+    Reminder(u64),
+    Batch,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Dialog {
+    Compose,
+    Edit(u64),
+    List(u64),
+    DeleteList(u64),
+    Trash(u64),
+    Erase(u64),
+    Relation(u64),
+    When(DateSlot),
+    Repeat(u64),
+    Steps(u64),
+    Tags(u64),
+    SaveFilter,
+    Batch,
+    ConfirmBatch(Bulk),
+    Template,
+    Templates,
+    Review,
+    Alerts,
+}
+
+pub(crate) struct Page {
+    surface: Surface,
+    hwnd: usize,
+    focus: FocusHandle,
+    board: Arc<Board>,
+    loaded: bool,
+    loading: bool,
+    reload_pending: bool,
+    saving: bool,
+    watcher: Option<gpui::Task<()>>,
+    clock: Option<gpui::Task<()>>,
+    at: i64,
+    alert_ids: Vec<u64>,
+    alert_offset: usize,
+    opening: Option<(Vec<u64>, bool)>,
+    view: View,
+    sort: Sort,
+    filter: Filter,
+    rows: Timeline,
+    selected: Option<u64>,
+    multi: bool,
+    checked: HashSet<u64>,
+    search: Option<Input>,
+    inline: Input,
+    inline_ignore: Option<String>,
+    menu: Option<Menu>,
+    dialog: Option<Dialog>,
+    form: Form,
+    editor: Option<Entity<Import>>,
+    source_preview: Option<Entity<source::Preview>>,
+    discard: Option<Leave>,
+    detail_scroll: ScrollHandle,
+    undo: Option<Arc<Board>>,
+    error: Option<String>,
+    message: Option<String>,
+    toast: Option<gpui::Task<()>>,
+    pinned: bool,
+    standalone_success: bool,
+}
+
+impl gpui::EventEmitter<Event> for Page {}
+
+impl Page {
+    pub(crate) fn new(w: &mut Window, cx: &mut Context<Self>) -> Self {
+        Self::create(Surface::Main, None, w, cx)
+    }
+
+    fn create(
+        surface: Surface,
+        incoming: Option<runtime::Transfer>,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let hwnd = home::handle(w).map_or(0, |h| h as usize);
+        let focus = cx.focus_handle();
+        let inline = field("快速添加任务", "快速添加任务", 1, w, cx);
+        let form = Form::new(w, cx);
+        for input in form.inputs().into_iter().chain([&inline]) {
+            cx.observe(input, |this, _, cx| {
+                this.mark(cx);
+                cx.notify();
+            })
+            .detach();
+        }
+        let mut page = Self {
+            surface,
+            hwnd,
+            focus,
+            board: Arc::new(Board::default()),
+            loaded: false,
+            loading: false,
+            reload_pending: false,
+            saving: false,
+            watcher: None,
+            clock: None,
+            at: now(),
+            alert_ids: vec![],
+            alert_offset: 0,
+            opening: None,
+            view: View::Next,
+            sort: Sort::Due,
+            filter: Default::default(),
+            rows: Timeline::new(),
+            selected: None,
+            multi: false,
+            checked: HashSet::new(),
+            search: None,
+            inline,
+            inline_ignore: None,
+            menu: None,
+            dialog: None,
+            form,
+            editor: None,
+            source_preview: None,
+            discard: None,
+            detail_scroll: ScrollHandle::default(),
+            undo: None,
+            error: None,
+            message: None,
+            toast: None,
+            pinned: false,
+            standalone_success: false,
+        };
+        if surface != Surface::Main {
+            page.install_tool(w, cx);
+        }
+        if matches!(surface, Surface::Quick(_)) {
+            page.open_dialog(Dialog::Compose, w, cx);
+        }
+        page.mark(cx);
+        page.watch(w, cx);
+        page.load(w, cx);
+        page.schedule(w, cx);
+        if let Some(transfer) = incoming {
+            // The editor is constructed after reading available list names.
+            page.form.incoming = Some(transfer);
+            page.mark(cx);
+        }
+        cx.observe_window_activation(w, |this, w, cx| {
+            if w.is_window_active() {
+                if this.surface != Surface::Main {
+                    palette::Palette::load(w);
+                }
+                this.tick(w, cx);
+                if this.loaded && !this.saving && this.watcher.is_none() {
+                    this.watch(w, cx);
+                    this.load(w, cx);
+                }
+            }
+        })
+        .detach();
+        page
+    }
+
+    fn handle(&self) -> Option<HWND> {
+        (self.hwnd != 0).then_some(self.hwnd as HWND)
+    }
+
+    fn dirty(&self, cx: &App) -> bool {
+        self.editor.is_some()
+            || self.form.incoming.is_some()
+            || !self.inline.read(cx).query().trim().is_empty()
+            || self.form.changed(self.dialog, cx)
+    }
+
+    fn mark(&self, cx: &App) {
+        platform_win::draft::mark(self.handle(), self.dirty(cx), self.saving);
+    }
+
+    pub(crate) fn can_leave(&mut self, to: Leave, _w: &mut Window, cx: &mut Context<Self>) -> bool {
+        if self.saving {
+            return false;
+        }
+        if self.dirty(cx) {
+            self.discard = Some(to);
+            cx.notify();
+            return false;
+        }
+        true
+    }
+
+    fn discard_changes(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        let Some(to) = self.discard.take() else {
+            return;
+        };
+        self.editor = None;
+        self.dialog = None;
+        self.form.incoming = None;
+        input::sync_text(&self.inline, "", w, cx);
+        self.mark(cx);
+        if self.surface == Surface::Main {
+            cx.emit(Event::Leave(to));
+        } else {
+            self.close_tool(w);
+        }
+    }
+
+    fn toast(&mut self, message: impl Into<String>, cx: &mut Context<Self>) {
+        self.message = Some(message.into());
+        self.toast = Some(cx.spawn(async move |page, cx| {
+            cx.background_executor().timer(Duration::from_secs(5)).await;
+            let _ = page.update(cx, |this, cx| {
+                this.message = None;
+                cx.notify();
+            });
+        }));
+        cx.notify();
+    }
+
+    fn fail(&mut self, msg: impl Into<String>, cx: &mut Context<Self>) {
+        let msg = msg.into();
+        if let Some(editor) = &self.editor {
+            editor.update(cx, |editor, cx| editor.failed(msg, cx));
+        } else {
+            self.error = Some(msg);
+        }
+        cx.notify();
+    }
+
+    fn switch(&mut self, view: View, w: &mut Window, cx: &mut Context<Self>) {
+        if self.saving || self.modal() {
+            return;
+        }
+        self.view = view;
+        self.selected = None;
+        self.menu = None;
+        self.multi = false;
+        self.checked.clear();
+        self.rows.folded.clear();
+        self.filter.list = None;
+        self.error = None;
+        self.refresh(false, cx);
+        w.focus(&self.focus, cx);
+    }
+
+    fn reset_filters(&mut self, cx: &mut Context<Self>) {
+        self.filter = Filter::default();
+        self.search = None;
+        self.menu = None;
+        self.rows.folded.clear();
+        self.refresh(false, cx);
+    }
+
+    fn toggle_search(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        self.menu = None;
+        if let Some(search) = self.search.take() {
+            self.filter.query.clear();
+            drop(search);
+            self.refresh(false, cx);
+            w.focus(&self.focus, cx);
+        } else {
+            let search = field("搜索待办", "搜索标题或备注", 1, w, cx);
+            cx.observe(&search, |this, field, cx| {
+                if this.search.as_ref() != Some(&field) || field.read(cx).composing() {
+                    return;
+                }
+                this.filter.query = field.read(cx).query().trim().into();
+                this.refresh(false, cx);
+            })
+            .detach();
+            input::sync_text(&search, &self.filter.query, w, cx);
+            w.focus(&search.focus_handle(cx), cx);
+            self.search = Some(search);
+        }
+        cx.notify();
+    }
+
+    fn open_task(&mut self, id: u64, w: &mut Window, cx: &mut Context<Self>) {
+        if self.surface == Surface::Widget {
+            if let Some(hwnd) = self.handle()
+                && let Err(e) = runtime::locate(hwnd, id)
+            {
+                self.fail(e, cx);
+            }
+            return;
+        }
+        let Some(task) = self.board.get(id) else {
+            self.fail("找不到此任务", cx);
+            return;
+        };
+        if !self.rows.ids.contains(&id) {
+            self.view = if task.trash.is_some() {
+                View::Trash
+            } else if task.done.is_some() {
+                View::Done
+            } else {
+                View::All
+            };
+            self.reset_filters(cx);
+        }
+        self.selected = Some(id);
+        self.menu = None;
+        self.error = None;
+        self.rows.reveal(id);
+        self.detail_scroll.set_offset(gpui::point(px(0.), px(0.)));
+        w.focus(&self.focus, cx);
+        cx.notify();
+    }
+
+    fn choose(&mut self, id: u64, w: &mut Window, cx: &mut Context<Self>) {
+        if self.multi {
+            if !self.checked.remove(&id) {
+                self.checked.insert(id);
+            }
+            cx.notify();
+        } else {
+            self.open_task(id, w, cx);
+        }
+    }
+
+    fn check(&mut self, id: u64, w: &mut Window, cx: &mut Context<Self>) {
+        if self.multi {
+            return self.choose(id, w, cx);
+        }
+        let Some(task) = self.board.get(id) else {
+            return;
+        };
+        let action = if task.trash.is_some() {
+            Change::Restore(id)
+        } else if task.done.is_some() {
+            Change::Reopen(id)
+        } else if !self.board.ready(id, now()) {
+            self.open_task(id, w, cx);
+            return;
+        } else {
+            Change::Complete(id)
+        };
+        self.save(action, session::Then::Stay, w, cx);
+    }
+
+    fn edit(
+        &mut self,
+        id: u64,
+        change: impl FnOnce(&mut Task),
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(mut task) = self.board.get(id).cloned() {
+            change(&mut task);
+            self.save(Change::Edit(task), session::Then::Stay, w, cx);
+        }
+    }
+
+    fn modal(&self) -> bool {
+        self.dialog.is_some()
+            || self.editor.is_some()
+            || self.source_preview.is_some()
+            || self.discard.is_some()
+    }
+    pub(crate) fn child_keys(&self) -> bool {
+        self.editor.is_some() || self.source_preview.is_some()
+    }
+
+    fn menu(&mut self, m: Menu, cx: &mut Context<Self>) {
+        self.menu = if self.menu == Some(m) { None } else { Some(m) };
+        self.error = None;
+        cx.notify();
+    }
+
+    pub(crate) fn handle_key(
+        &mut self,
+        e: &KeyDownEvent,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let key = e.keystroke.key.as_str();
+        let m = e.keystroke.modifiers;
+        if self.saving {
+            return true;
+        }
+        if self.discard.is_some() {
+            if key == "escape" {
+                self.discard = None;
+                cx.notify();
+            }
+            return !matches!(key, "tab");
+        }
+        if self.child_keys() {
+            return false;
+        }
+        if self
+            .form
+            .inputs()
+            .into_iter()
+            .chain([&self.inline])
+            .chain(self.search.iter())
+            .any(|f| f.focus_handle(cx).is_focused(w) && f.read(cx).composing())
+        {
+            return false;
+        }
+        if key == "escape" {
+            if self.menu.take().is_some() {
+                cx.notify();
+            } else if self.dialog.is_some() {
+                self.cancel_dialog(w, cx);
+            } else if self.multi {
+                self.checked.clear();
+                self.multi = false;
+                cx.notify();
+            } else if self.search.is_some() {
+                self.toggle_search(w, cx);
+            } else if self.selected.take().is_some() {
+                cx.notify();
+            } else if self.surface != Surface::Main && self.can_leave(Leave::Close, w, cx) {
+                self.close_tool(w);
+            } else {
+                w.focus(&self.focus, cx);
+            }
+            return true;
+        }
+        if self.dialog.is_some() {
+            if key == "enter"
+                && !e.is_held
+                && !m.alt
+                && !m.platform
+                && self
+                    .form
+                    .inputs()
+                    .iter()
+                    .any(|f| f.focus_handle(cx).is_focused(w))
+                && (m.control || !self.form.notes.focus_handle(cx).is_focused(w))
+            {
+                self.submit(m.shift, w, cx);
+                return true;
+            }
+            return false;
+        }
+        if m.alt || m.platform || e.is_held {
+            return false;
+        }
+        if key == "f" && m.control && self.surface == Surface::Main {
+            if let Some(search) = &self.search {
+                search.update(cx, |f, cx| f.focus_and_select_all(w, cx));
+            } else {
+                self.toggle_search(w, cx);
+            }
+            return true;
+        }
+        if self.inline.focus_handle(cx).is_focused(w) {
+            if key == "enter" {
+                self.submit_inline(w, cx);
+                return true;
+            }
+            return false;
+        }
+        if self
+            .search
+            .as_ref()
+            .is_some_and(|f| f.focus_handle(cx).is_focused(w))
+        {
+            if key == "enter"
+                && let Some(&id) = self.rows.ids.first()
+            {
+                self.open_task(id, w, cx);
+                return true;
+            }
+            return false;
+        }
+        if self.menu.is_some() {
+            return false;
+        }
+        match key {
+            "z" if m.control => self.undo(w, cx),
+            "n" if !m.control || self.surface == Surface::Main => {
+                if self.surface == Surface::Widget {
+                    w.focus(&self.inline.focus_handle(cx), cx);
+                } else {
+                    self.open_dialog(Dialog::Compose, w, cx);
+                }
+            }
+            "up" | "down" if self.focus.is_focused(w) && !self.rows.ids.is_empty() => {
+                let i = self.rows.next(self.selected, key == "down");
+                self.open_task(i, w, cx);
+            }
+            "space" if self.focus.is_focused(w) && self.selected.is_some() => {
+                self.check(self.selected.unwrap(), w, cx)
+            }
+            _ => return false,
+        }
+        true
+    }
+}

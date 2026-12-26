@@ -149,6 +149,12 @@ impl Home {
                 | (m.alt as u32) * MOD_ALT
                 | (m.platform as u32) * MOD_WIN;
             let code = key_code(key).map(|vk| ((vk as u32) << 16) | mods);
+            if KEY_COMMANDS[i] == TODO_QUICK && key == "k" && m == gpui::Modifiers::control() {
+                self.cancel_recording(w);
+                self.message = Some("Ctrl+K 用于主窗搜索，请为快记待办选择其他快捷键");
+                cx.notify();
+                return;
+            }
             if let Some(value) = code.filter(|v| valid_chord(*v)) {
                 self.save_key(i, value, w, cx);
             } else {
@@ -159,6 +165,17 @@ impl Home {
             return;
         }
         if self.drawer && self.drawer_key(e, w, cx) {
+            cx.stop_propagation();
+            return;
+        }
+        if self.page == TODO_PAGE && !self.drawer && self.todo.as_ref().is_some_and(|t|t.read(cx).child_keys()) {
+            return;
+        }
+        if self.page == TODO_PAGE && !self.drawer
+            && !self.search.focus_handle(cx).is_focused(w)
+            && let Some(tasks) = &self.todo
+            && tasks.update(cx, |page, cx| page.handle_key(e, w, cx))
+        {
             cx.stop_propagation();
             return;
         }

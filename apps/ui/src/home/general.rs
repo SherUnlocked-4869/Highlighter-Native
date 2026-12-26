@@ -41,7 +41,7 @@ fn apply_with_style(mut theme: Appearance, w: &Window, sheet: style::Sheet) {
     theme.radius = overrides.radius.unwrap_or(theme.radius);
     PALETTE.set(Some((theme, dark, overrides, crate::tones::resolve(dark, theme.accent))));
 }
-pub(super) fn compact() -> bool {
+pub(crate) fn compact() -> bool {
     PALETTE.get().is_some_and(|(a, ..)| a.compact)
 }
 pub(super) fn is_dark() -> bool {
@@ -53,7 +53,7 @@ pub(super) fn radius() -> gpui::Pixels {
 fn luma(c: u32) -> u32 {
     ((c >> 16) * 299 + ((c >> 8) & 255) * 587 + (c & 255) * 114) / 1000
 }
-pub(super) fn colors() -> Tones {
+pub(crate) fn colors() -> Tones {
     PALETTE.get().map(|(_, _, _, tones)| tones)
         .unwrap_or_else(|| crate::tones::resolve(false, 0x155fb0))
 }

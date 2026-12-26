@@ -20,6 +20,7 @@ mod review;
 mod selection;
 mod split;
 mod tones;
+mod todo;
 mod window_frame;
 use gpui::{
     App, Bounds, Context, Entity, FocusHandle, Focusable, KeyBinding, ListAlignment, ListState,
@@ -738,6 +739,10 @@ fn main() {
         .is_some_and(|arg| arg == "--split-ui")
     {
         split::launch();
+        return;
+    }
+    if std::env::args_os().skip(1).eq(["--todo-ui"]) {
+        todo::launch();
         return;
     }
     if std::env::args_os().skip(1).eq(["--local-search-ui"]) {
