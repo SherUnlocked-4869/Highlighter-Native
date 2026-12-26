@@ -16,6 +16,7 @@ pub const ERROR_INDEX: u8 = 15;
 pub const ERROR_SLOW: u8 = 16;
 pub const ERROR_RECOVERY_MARKER: u8 = 17;
 pub const ERROR_MEDIA_CONFLICT: u8 = 18;
+pub const ERROR_APP_TARGET: u8 = 19;
 pub const ERROR_NO_MONITOR: u8 = 1;
 pub const ERROR_NO_ENCODER: u8 = 2;
 pub const ERROR_OUTPUT: u8 = 3;
@@ -38,6 +39,7 @@ pub const AUDIO_WARNING_MIX_FAILED: u8 = 4;
 pub const AUDIO_WARNING_MUX_FAILED: u8 = 5;
 pub const AUDIO_WARNING_TRACK_SAVE: u8 = 6;
 pub const AUDIO_WARNING_WAVE_LIMIT: u8 = 7;
+pub const AUDIO_WARNING_APPLICATION_INTERRUPTED: u8 = 8;
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Status {
@@ -53,18 +55,23 @@ pub struct Status {
     pub capture_failed: u8,
     pub partial_audio: u8,
     pub partial_pending: u8,
+    pub application_audio: bool,
 }
 impl Status {
     pub fn input_warning(&self) -> Option<&'static str> {
         if self.audio_warning == AUDIO_WARNING_WAVE_LIMIT {
             return Some(match self.capture_failed {
                 AUDIO_TRACK_MIC => "麦克风达到 WAV 时长上限",
+                AUDIO_TRACK_SYSTEM if self.application_audio => "应用声达到 WAV 时长上限",
                 AUDIO_TRACK_SYSTEM => "系统声达到 WAV 时长上限",
                 _ => "音轨达到 WAV 时长上限",
             });
         }
         match self.capture_failed {
             AUDIO_TRACK_MIC => Some("麦克风采集中断"),
+            AUDIO_TRACK_SYSTEM if self.audio_warning == AUDIO_WARNING_APPLICATION_INTERRUPTED => Some("应用声音中断，未改录系统声音"),
+            AUDIO_TRACK_SYSTEM if self.application_audio => Some("应用声音不可用，未改录系统声音"),
+            3 if self.application_audio => Some("应用声音与麦克风均不可用"),
             AUDIO_TRACK_SYSTEM => Some("系统声音采集中断"),
             3 => Some("系统声与麦克风采集中断"),
             _ => None,
@@ -74,6 +81,7 @@ impl Status {
     pub fn fragment_notice(&self) -> Option<&'static str> {
         match self.partial_audio {
             AUDIO_TRACK_MIC => Some("麦克风片段已另存至录制目录下的 PartialAudio，未混入视频。"),
+            AUDIO_TRACK_SYSTEM if self.application_audio => Some("应用声音片段已另存至录制目录下的 PartialAudio，未混入视频。"),
             AUDIO_TRACK_SYSTEM => Some("系统声音片段已另存至录制目录下的 PartialAudio，未混入视频。"),
             3 => Some("两条中断音轨已另存至录制目录下的 PartialAudio，未混入视频。"),
             _ => None,
@@ -85,6 +93,22 @@ impl Status {
             self.phase,
             PHASE_STARTING | PHASE_RECORDING | PHASE_PAUSED | PHASE_STOPPING
         )
+    }
+
+    pub fn tracks_key(&self) -> &'static str {
+        match (self.application_audio, self.audio_tracks) {
+            (true, AUDIO_TRACK_SYSTEM) => "实际保留音轨：应用声音",
+            (true, 3) => "实际保留音轨：应用声音 + 麦克风",
+            _ => audio_tracks_key(self.audio_tracks),
+        }
+    }
+
+    pub fn warning_key(&self) -> &'static str {
+        match (self.application_audio, self.audio_warning) {
+            (true, AUDIO_WARNING_SYSTEM_FAILED) => "应用声音不可用，未改录系统声音",
+            (true, AUDIO_WARNING_ALL_FAILED) => "应用声音与麦克风均不可用",
+            _ => audio_warning_key(self.audio_warning),
+        }
     }
 }
 pub fn audio_tracks_key(tracks: u8) -> &'static str {
@@ -104,6 +128,7 @@ pub fn audio_warning_key(code: u8) -> &'static str {
         AUDIO_WARNING_MUX_FAILED => "音频合并失败，已保留无声视频",
         AUDIO_WARNING_TRACK_SAVE => "视频已保存，分轨未完整保存，请重试恢复",
         AUDIO_WARNING_WAVE_LIMIT => "音轨达到 WAV 时长上限",
+        AUDIO_WARNING_APPLICATION_INTERRUPTED => "应用声音中断，未改录系统声音",
         _ => "",
     }
 }
@@ -137,6 +162,7 @@ pub fn error_key(code: u8) -> &'static str {
         ERROR_WINDOW_RESIZED => "录制窗口尺寸已变化，录制已结束",
         ERROR_WINDOW_BLOCKED => "所选窗口无法捕获（可能已禁止捕获或受保护）",
         ERROR_DISK => "无法写入录制文件（磁盘空间不足或路径不可写）",
+        ERROR_APP_TARGET => "目标应用已变更或无法验证，请重新选择窗口。未改录系统声音。",
         ERROR_ENCODER_H264 => "FFmpeg 缺少 H.264（libx264）视频编码支持，请更换完整版 FFmpeg",
         ERROR_ENCODER_AAC => "FFmpeg 缺少 AAC 音频编码支持，请关闭声音录制或更换完整版 FFmpeg",
         _ => "录制失败",
@@ -164,13 +190,15 @@ pub fn pack(status: &Status) -> usize {
         | (warning << 50)
         | (known << 54)
         | (usize::from(detail) << 55)
+        | (usize::from(status.application_audio) << 62)
 }
 pub fn unpack(value: usize) -> Status {
     let phase = (value & 0xff) as u8;
-    let detail = (value >> 55) as u8;
+    let detail = ((value >> 55) & 0x7f) as u8;
     let audio = if phase == PHASE_STARTING { 0 } else { detail };
     Status {
         phase,
+        application_audio: (value >> 62) & 1 != 0,
         elapsed_secs: ((value >> 8) & 0xffff_ffff) as u32,
         error_code: ((value >> 40) & 0xff) as u8,
         audio_tracks: ((value >> 48) & 3) as u8,

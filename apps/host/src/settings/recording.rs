@@ -23,6 +23,9 @@ pub struct RecordingSettings {
     pub countdown: u32,
     #[serde(default = "default_audio_system")]
     pub audio_system: bool,
+    /// Applies only to the playback track of an explicit window recording.
+    #[serde(default)]
+    pub audio_window_only: bool,
     #[serde(default = "default_audio_microphone")]
     pub audio_microphone: bool,
     #[serde(default = "default_gain")]
@@ -57,6 +60,7 @@ impl Default for RecordingSettings {
             quality: DEFAULT_QUALITY.to_owned(),
             countdown: DEFAULT_COUNTDOWN,
             audio_system: true,
+            audio_window_only: false,
             audio_microphone: false,
             audio_system_gain: 100,
             audio_microphone_gain: 100,
@@ -87,6 +91,10 @@ fn validate(value: RecordingSettings) -> Option<RecordingSettings> {
     Some(value)
 }
 impl RecordingSettings {
+    pub fn application_audio(&self) -> bool {
+        self.audio_system && self.audio_window_only
+    }
+
     pub fn load() -> Self {
         let Ok(Some(bytes)) = preferences::binary(KEY, MAX_BYTES) else {
             return Self::default();
@@ -173,6 +181,7 @@ mod tests {
         assert_eq!(value.quality, "standard");
         assert_eq!(value.countdown, 3);
         assert!(value.audio_system);
+        assert!(!value.application_audio());
         assert!(!value.audio_microphone);
         assert_eq!(value.audio_system_gain, 100);
         assert_eq!(value.audio_microphone_gain, 100);
@@ -200,6 +209,7 @@ mod tests {
         )
         .unwrap();
         assert!(legacy.audio_system);
+        assert!(!legacy.application_audio());
         assert!(!legacy.audio_microphone);
         assert_eq!(legacy.audio_system_gain, 100);
         assert_eq!(legacy.audio_microphone_gain, 100);

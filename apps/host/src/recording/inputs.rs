@@ -18,6 +18,12 @@ fn changed(status: &mut Status, source: Source, started: bool) {
     if started {
         status.audio_tracks |= source.bit();
     } else {
+        if source == Source::Application
+            && status.audio_tracks & source.bit() != 0
+            && status.audio_warning == 0
+        {
+            status.audio_warning = AUDIO_WARNING_APPLICATION_INTERRUPTED;
+        }
         status.capture_failed |= source.bit();
         status.audio_tracks &= !source.bit();
     }
@@ -58,7 +64,9 @@ pub(super) fn capture_one(
     };
     let mut input = partials::Input::start(session, source).ok()?;
     if let Err(error) = capture(&mut input.file) {
-        if error == audio::WAVE_LIMIT && let Ok(mut status) = status.lock() {
+        if error == audio::WAVE_LIMIT
+            && let Ok(mut status) = status.lock()
+        {
             status.audio_warning = AUDIO_WARNING_WAVE_LIMIT;
         }
         return None;
@@ -77,25 +85,26 @@ pub(super) struct Group {
 impl Group {
     pub fn start(
         session: &Path,
-        requests: Vec<(Source, u32, String)>,
+        requests: Vec<(audio::Route, u32)>,
         rec: &'static Recorder,
     ) -> Self {
         let mut group = Self::default();
-        for (source, gain, device) in requests {
+        for (route, gain) in requests {
+            let source = route.source();
             if rec.stop.load(Ordering::Acquire) {
                 break;
             }
             let session = session.to_owned();
             let name = match source {
                 Source::System => "highlighter-wasapi-system",
+                Source::Application => "highlighter-wasapi-application",
                 Source::Microphone => "highlighter-wasapi-mic",
             };
             let result = thread::Builder::new().name(name.into()).spawn(move || {
                 capture_one(&session, source, gain, &rec.status, |file| {
                     audio::capture(
                         file,
-                        source,
-                        &device,
+                        &route,
                         rec.stop.clone(),
                         rec.paused.clone(),
                         rec.clock.clone(),

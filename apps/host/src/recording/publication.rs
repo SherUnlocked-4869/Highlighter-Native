@@ -115,6 +115,8 @@ pub(super) struct Ticket {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub markers_ms: Vec<u64>,
     pub mode: String,
+    #[serde(default)]
+    pub application: bool,
     pub width: u32,
     pub height: u32,
     pub mixed: u8,
@@ -131,7 +133,7 @@ pub(super) struct Ticket {
 impl Ticket {
     fn new(session: &Path, target: &Path, captured: u8, recovery: bool) -> Result<Self, Issue> {
         let (video, extension) = session_video(session).ok_or(Issue::Failed)?;
-        let (_, _, mode, width, height) = read_session_info(session);
+        let (_, _, mode, width, height, application) = read_session_info(session);
         let mut wav = [None, None];
         for (i, name) in tracks::RAW.iter().enumerate() {
             let path = session.join(name);
@@ -152,6 +154,7 @@ impl Ticket {
             } else {
                 Vec::new()
             },
+            application: application && mode == "window",
             mode,
             width,
             height,
@@ -441,6 +444,7 @@ pub(super) fn live(
     elapsed: Duration,
     interrupted: bool,
     mode: &str,
+    application: bool,
     width: u32,
     height: u32,
     markers_ms: Vec<u64>,
@@ -450,6 +454,7 @@ pub(super) fn live(
     ticket.markers_ms = markers_ms;
     ticket.interrupted = interrupted;
     ticket.mode = mode.into();
+    ticket.application = application;
     ticket.width = width;
     ticket.height = height;
     ticket.mixed = mixed;

@@ -97,7 +97,11 @@ impl Hud {
                 if self.system && self.status.capture_failed & AUDIO_TRACK_SYSTEM == 0 {
                     buttons.push((
                         System,
-                        if rec.system_muted.load(Ordering::Acquire) {
+                        if self.status.application_audio && rec.system_muted.load(Ordering::Acquire) {
+                            "恢复应用声"
+                        } else if self.status.application_audio {
+                            "应用声静音"
+                        } else if rec.system_muted.load(Ordering::Acquire) {
                             "恢复系统声"
                         } else {
                             "系统声静音"
@@ -232,9 +236,9 @@ impl Hud {
             info.insert(0, &count);
         }
         if self.system && recorder().system_muted.load(Ordering::Acquire) {
-            info.push(tr("系统声已静音"));
+            info.push(tr(if s.application_audio { "应用声已静音" } else { "系统声已静音" }));
         } else if s.audio_tracks & AUDIO_TRACK_SYSTEM != 0 {
-            info.push(tr("系统声音"));
+            info.push(tr(if s.application_audio { "应用声音" } else { "系统声音" }));
         }
         if self.mic && recorder().mic_muted.load(Ordering::Acquire) {
             info.push(tr("麦克风已静音"));
@@ -258,7 +262,7 @@ impl Hud {
         } else if s.error_code != 0 {
             tr(error_key(s.error_code))
         } else if s.audio_warning != 0 {
-            tr(audio_warning_key(s.audio_warning))
+            tr(s.warning_key())
         } else {
             if matches!(s.phase, PHASE_RECORDING | PHASE_PAUSED) {
                 info.as_str()

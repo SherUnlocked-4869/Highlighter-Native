@@ -24,7 +24,7 @@ impl Project {
     pub fn expected_tracks(&self) -> u8 {
         let mask = self.tracks.iter().fold(0, |mask, name| {
             mask | match name.as_str() {
-                "system" => AUDIO_TRACK_SYSTEM,
+                "system" | "application" => AUDIO_TRACK_SYSTEM,
                 "microphone" => AUDIO_TRACK_MIC,
                 _ => 0,
             }

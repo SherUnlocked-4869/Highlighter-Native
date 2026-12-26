@@ -2,6 +2,8 @@
 //! per-track failure is returned to the caller so the video and the remaining
 //! audio tracks can still be finalized.
 use super::ActiveClock;
+mod route;
+pub(super) use route::Route;
 use std::{
     fs::File,
     io::{Seek, SeekFrom, Write},
@@ -20,7 +22,8 @@ use windows::{
     Win32::{
         Devices::FunctionDiscovery::PKEY_Device_FriendlyName,
         Media::Audio::{
-            AUDCLNT_BUFFERFLAGS_SILENT, AUDCLNT_SHAREMODE_SHARED, AUDCLNT_STREAMFLAGS_LOOPBACK,
+            AUDCLNT_BUFFERFLAGS_SILENT, AUDCLNT_BUFFERFLAGS_TIMESTAMP_ERROR, AUDCLNT_SHAREMODE_SHARED,
+            AUDCLNT_STREAMFLAGS_LOOPBACK,
             DEVICE_STATE_ACTIVE, IAudioCaptureClient, IAudioClient, IMMDevice, IMMDeviceEnumerator,
             MMDeviceEnumerator, WAVEFORMATEX, eCapture, eConsole, eRender,
         },
@@ -62,19 +65,21 @@ impl WaveData {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Source {
     System,
+    Application,
     Microphone,
 }
 
 impl Source {
     pub(super) fn bit(self) -> u8 {
         match self {
-            Self::System => 1,
+            Self::System | Self::Application => 1,
             Self::Microphone => 2,
         }
     }
     fn debug_name(self) -> &'static str {
         match self {
             Self::System => "system",
+            Self::Application => "application",
             Self::Microphone => "microphone",
         }
     }
@@ -86,13 +91,12 @@ pub(super) struct MixTrack {
     pub source: Source,
 }
 
-/// Capture one default endpoint (render loopback or microphone) into a WAV
+/// Capture one selected source (playback, application or microphone) into a WAV
 /// file. Run on a dedicated thread; failures leave the caller to publish the
 /// video and any remaining tracks.
 pub(super) fn capture(
     file: &mut File,
-    source: Source,
-    device_id: &str,
+    route: &Route,
     stop: Arc<AtomicBool>,
     paused: Arc<AtomicBool>,
     clock: Arc<ActiveClock>,
@@ -101,50 +105,22 @@ pub(super) fn capture(
     if !initialized {
         return Err("CoInitializeEx failed".to_owned());
     }
-    let result = capture_endpoint(file, source, device_id, stop, paused, clock);
+    let result = capture_endpoint(file, route, stop, paused, clock);
     unsafe { CoUninitialize() };
     result
 }
 
 fn capture_endpoint(
     file: &mut File,
-    source: Source,
-    device_id: &str,
+    route: &Route,
     stop: Arc<AtomicBool>,
     paused: Arc<AtomicBool>,
     clock: Arc<ActiveClock>,
 ) -> Result<(), String> {
+    let source = route.source();
     let name = source.debug_name();
-    let endpoint = match source {
-        Source::System => eRender,
-        Source::Microphone => eCapture,
-    };
-    let enumerator: IMMDeviceEnumerator =
-        unsafe { CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL) }
-            .map_err(|e| format!("{name} enumerator: {e}"))?;
-    let selected = device_id.trim();
-    let device = if source == Source::Microphone && !selected.is_empty() {
-        let wide: Vec<u16> = selected.encode_utf16().chain([0]).collect();
-        unsafe { enumerator.GetDevice(PCWSTR(wide.as_ptr())) }
-            .map_err(|e| format!("{name} selected endpoint: {e}"))?
-    } else {
-        unsafe { enumerator.GetDefaultAudioEndpoint(endpoint, eConsole) }
-            .map_err(|e| format!("{name} endpoint: {e}"))?
-    };
-    let client: IAudioClient = unsafe { device.Activate(CLSCTX_ALL, None) }
-        .map_err(|e| format!("{name} audio client: {e}"))?;
-    let format_ptr =
-        unsafe { client.GetMixFormat() }.map_err(|e| format!("{name} mix format: {e}"))?;
-    if format_ptr.is_null() {
-        return Err(format!("{name} empty mix format"));
-    }
-    struct MixFormat(*mut WAVEFORMATEX);
-    impl Drop for MixFormat {
-        fn drop(&mut self) {
-            unsafe { CoTaskMemFree(Some(self.0.cast())) }
-        }
-    }
-    let _format_owner = MixFormat(format_ptr);
+    let (client, format_owner, stream_flags) = route.client(&stop)?;
+    let format_ptr = format_owner.ptr();
     let format = unsafe { *format_ptr };
     let block_align = format.nBlockAlign.max(1) as usize;
     let average_rate = format.nAvgBytesPerSec.max(1);
@@ -154,10 +130,7 @@ fn capture_endpoint(
     }
     let format_bytes =
         unsafe { std::slice::from_raw_parts(format_ptr.cast::<u8>(), format_len) }.to_vec();
-    let stream_flags = match source {
-        Source::System => AUDCLNT_STREAMFLAGS_LOOPBACK,
-        Source::Microphone => 0,
-    };
+    route.check()?;
     if let Err(error) = unsafe {
         client.Initialize(
             AUDCLNT_SHAREMODE_SHARED,
@@ -184,6 +157,10 @@ fn capture_endpoint(
         .map_err(|e| format!("{name} wav header: {e}"))?;
     let data_size_pos = 24u64 + format_bytes.len() as u64;
     let mut data_len = WaveData::new(header.len());
+    route.check()?;
+    if stop.load(Ordering::Acquire) {
+        return Err("audio start cancelled".into());
+    }
     unsafe { client.Start() }.map_err(|e| format!("{name} start: {e}"))?;
     struct Running<'a>(&'a IAudioClient);
     impl Drop for Running<'_> {
@@ -194,10 +171,11 @@ fn capture_endpoint(
     let running = Running(&client);
     super::inputs::report(source, true);
     loop {
+        route.check()?;
         if stop.load(Ordering::Acquire) {
             break;
         }
-        drain(&capture, &mut data_len, file, block_align, source, name)?;
+        drain(&capture, &mut data_len, file, block_align, route, name)?;
         if paused.load(Ordering::Acquire) {
             thread::sleep(Duration::from_millis(10));
             continue;
@@ -503,15 +481,40 @@ pub(super) fn list_microphones() -> Vec<(String, String)> {
     result
 }
 
+fn at_or_after(stamp: u64, flags: u32, threshold: i64) -> bool {
+    // WASAPI may flag an invalid QPC position. It cannot prove that a
+    // buffered packet was produced after a pause or unmute.
+    threshold == 0
+        || (flags & AUDCLNT_BUFFERFLAGS_TIMESTAMP_ERROR.0 as u32 == 0 && stamp >= threshold as u64)
+}
+
+fn take_packet(
+    stamp: u64,
+    flags: u32,
+    paused: &AtomicBool,
+    stop: &AtomicBool,
+    resume_after: &std::sync::atomic::AtomicI64,
+) -> bool {
+    // resume() writes the threshold before publishing paused=false. Load
+    // it only after the acquire on paused to reject buffered pause audio.
+    !paused.load(Ordering::Acquire)
+        && !stop.load(Ordering::Acquire)
+        && at_or_after(stamp, flags, resume_after.load(Ordering::Acquire))
+}
+
 fn drain(
     capture: &IAudioCaptureClient,
     data_len: &mut WaveData,
     file: &mut File,
     block_align: usize,
-    source: Source,
+    route: &Route,
     name: &str,
 ) -> Result<(), String> {
+    let rec = super::recorder();
     loop {
+        if rec.stop.load(Ordering::Acquire) {
+            return Ok(());
+        }
         let next = unsafe { capture.GetNextPacketSize() }
             .map_err(|e| format!("{name} packet size: {e}"))?;
         if next == 0 {
@@ -523,19 +526,16 @@ fn drain(
         let mut stamp = 0u64;
         unsafe { capture.GetBuffer(&mut data, &mut frames, &mut flags, None, Some(&mut stamp)) }
             .map_err(|e| format!("{name} get buffer: {e}"))?;
-        let rec = super::recorder();
-        let after = rec.resume_after.load(Ordering::Acquire) as u64;
-        let (mute, resume) = match source {
+        let (mute, resume) = match route.source() {
             Source::Microphone => (&rec.mic_muted, &rec.mic_after),
-            Source::System => (&rec.system_muted, &rec.system_after),
+            Source::System | Source::Application => (&rec.system_muted, &rec.system_after),
         };
-        let muted = mute.load(Ordering::Acquire) || stamp < resume.load(Ordering::Acquire) as u64;
         let write = (|| -> Result<(), String> {
-            if !rec.paused.load(Ordering::Acquire)
-                && !rec.stop.load(Ordering::Acquire)
-                && stamp >= after
-                && frames > 0
+            route.check()?;
+            if frames > 0 && take_packet(stamp, flags, &rec.paused, &rec.stop, &rec.resume_after)
             {
+                let muted = mute.load(Ordering::Acquire)
+                    || !at_or_after(stamp, flags, resume.load(Ordering::Acquire));
                 let bytes = (frames as usize).checked_mul(block_align)
                     .filter(|n| *n <= 16 * 1024 * 1024)
                     .ok_or_else(|| format!("{name} invalid packet size"))?;
@@ -662,6 +662,26 @@ fn mix_filter(tracks: &[MixTrack]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn delayed_playback_packets_cannot_cross_pause_resume_or_stop() {
+        let paused = AtomicBool::new(false);
+        let stopped = AtomicBool::new(false);
+        let after = std::sync::atomic::AtomicI64::new(0);
+        let takes = |stamp| take_packet(stamp, 0, &paused, &stopped, &after);
+        let uncertain = AUDCLNT_BUFFERFLAGS_TIMESTAMP_ERROR.0 as u32;
+        assert!(at_or_after(0, uncertain, 0));
+        assert!(takes(11));
+        paused.store(true, Ordering::Release);
+        assert!(!takes(12));
+        after.store(20, Ordering::Release);
+        paused.store(false, Ordering::Release);
+        assert!(!takes(12));
+        assert!(takes(20));
+        assert!(!take_packet(30, uncertain, &paused, &stopped, &after));
+        stopped.store(true, Ordering::Release);
+        assert!(!takes(21));
+    }
 
     #[test]
     fn wave_capacity_counts_the_header_and_rejects_a_whole_packet_at_the_limit() {

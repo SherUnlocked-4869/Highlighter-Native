@@ -20,6 +20,8 @@ mod tests;
 struct Claim {
     owner: Stamp,
     source: u8,
+    #[serde(default)]
+    application: bool,
     stem: String,
     // The staged copy's file identity survives a same-volume move. If the
     // process dies after publishing it, retry acknowledges that exact object.
@@ -61,6 +63,7 @@ impl Input {
             &Claim {
                 owner,
                 source: source.bit(),
+                application: source == Source::Application,
                 stem: stem.to_owned(),
                 ready: None,
             },
@@ -189,7 +192,7 @@ fn rescue_one(session: &Path, marker: &Path, index: usize) -> io::Result<bool> {
         fs::create_dir(&folder)?;
     }
     plain(&folder)?;
-    let tag = ["system", "mic"][index];
+    let tag = if index == 0 && claim.application { "application" } else { ["system", "mic"][index] };
     let dest = folder.join(format!(
         "{}-partial-{tag}-{}ms.wav",
         claim.stem, wave.duration_ms

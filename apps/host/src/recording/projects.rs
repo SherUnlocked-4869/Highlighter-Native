@@ -305,9 +305,13 @@ fn legacy_id(path: &str) -> String {
     format!("legacy-{hash:016x}")
 }
 pub fn tracks_from_mask(mask: u8) -> Vec<String> {
+    playback_tracks(mask, false)
+}
+
+pub(super) fn playback_tracks(mask: u8, application: bool) -> Vec<String> {
     let mut tracks = Vec::new();
     if mask & 1 != 0 {
-        tracks.push("system".to_owned());
+        tracks.push(if application { "application" } else { "system" }.to_owned());
     }
     if mask & 2 != 0 {
         tracks.push("microphone".to_owned());
@@ -683,7 +687,7 @@ pub(super) fn register_at(
         return Ok(());
     }
     // A marker retry must not undo a later rename, removal or user edit.
-    project.tracks = tracks_from_mask(ticket.mixed);
+    project.tracks = playback_tracks(ticket.mixed, ticket.application);
     project.captured_tracks = Some(ticket.captured());
     [project.system_track, project.microphone_track] = retained.paths.clone();
     project.pending_track_bytes = retained.pending_bytes;

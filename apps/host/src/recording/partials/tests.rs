@@ -95,6 +95,46 @@ fn worker_failure_is_visible_before_finalization_and_preserves_ten_seconds_of_pc
 }
 
 #[test]
+fn paused_application_exit_keeps_only_the_independent_mic_and_recovers_a_labelled_copy() {
+    let case = Case::new();
+    let session = case.session();
+    let status = Mutex::new(Status {
+        phase: PHASE_PAUSED,
+        application_audio: true,
+        audio_tracks: 3,
+        ..Default::default()
+    });
+    let app = inputs::capture_one(&session, Source::Application, 100, &status, |file| {
+        file.write_all(HEADER).unwrap();
+        file.write_all(&vec![0x22; 96_000]).unwrap();
+        Err("simulated root process exit".into())
+    });
+    assert!(app.is_none());
+    let status = status.into_inner().unwrap();
+    assert_eq!(status.input_warning(), Some("应用声音中断，未改录系统声音"));
+    assert_eq!((status.audio_tracks, status.phase), (2, PHASE_PAUSED));
+    assert_eq!(unpack(pack(&status)), status);
+    assert_eq!(
+        case.spool(Source::Microphone, 96_000, true)
+            .complete()
+            .unwrap(),
+        session.join(tracks::RAW[1])
+    );
+    assert!(!session.join(tracks::RAW[0]).exists());
+    assert_eq!(rescue(&session).saved, AUDIO_TRACK_SYSTEM);
+    let output = case
+        .0
+        .join(PARTS)
+        .join(format!("{NAME}-partial-application-1000ms.wav"));
+    assert_eq!(
+        tracks::inspect_wav(&output, false).unwrap().duration_ms,
+        1000
+    );
+    assert_eq!(rescue(&session), Report::default());
+    assert_eq!(fs::read_dir(case.0.join(PARTS)).unwrap().count(), 1);
+}
+
+#[test]
 fn source_unavailable_at_startup_reports_failure_without_publishing_empty_audio() {
     let case = Case::new();
     let session = case.session();

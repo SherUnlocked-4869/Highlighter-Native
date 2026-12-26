@@ -5,6 +5,8 @@ use frame_pipe::{Slot, WriterFrame};
 #[cfg(test)]
 mod frame_probe;
 mod audio;
+mod process_audio;
+pub use process_audio::WindowAudioRequest;
 pub use audio::MicCheck;
 mod media;
 pub use media::*;
@@ -91,6 +93,7 @@ pub struct MonitorInfo {
 pub struct WindowInfo {
     pub handle: isize,
     pid: u32,
+    created: Option<u64>,
     class: String,
     pub title: String,
     pub app: String,
@@ -422,11 +425,12 @@ fn monitor_rect(id: &str) -> Option<[i32; 4]> {
 /// One-shot window target selected in the recording workbench. The process
 /// and window class keep a later HWND reuse from turning the same-numeric
 /// handle into a different capture target.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug)]
 pub(crate) struct WindowTarget {
     hwnd: isize,
     pid: u32,
     class: String,
+    application: Option<Arc<process_audio::Binding>>,
 }
 
 fn window_class(hwnd: HWND) -> String {
@@ -455,22 +459,23 @@ fn window_text(hwnd: HWND) -> String {
         .to_owned()
 }
 
-fn window_app(pid: u32) -> String {
+fn window_app(pid: u32) -> (String, Option<u64>) {
     unsafe {
         let process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
         if process.is_null() {
-            return String::new();
+            return (String::new(), None);
         }
+        let created = process_audio::created(process);
         let mut buffer = [0u16; 512];
         let mut len = buffer.len() as u32;
         let ok = QueryFullProcessImageNameW(process, 0, buffer.as_mut_ptr(), &mut len);
         CloseHandle(process);
         if ok == 0 || len == 0 {
-            return String::new();
+            return (String::new(), created);
         }
         let path = String::from_utf16_lossy(&buffer[..len as usize]);
         let name = path.rsplit('\\').next().unwrap_or(path.as_str());
-        name.strip_suffix(".exe").or_else(|| name.strip_suffix(".EXE")).unwrap_or(name).to_owned()
+        (name.strip_suffix(".exe").or_else(|| name.strip_suffix(".EXE")).unwrap_or(name).to_owned(), created)
     }
 }
 
@@ -560,12 +565,14 @@ unsafe extern "system" fn enum_window(hwnd: HWND, lp: isize) -> windows_sys::cor
         if width < 2 || height < 2 {
             return 1;
         }
+        let (app, created) = window_app(pid);
         list.out.push(WindowInfo {
             handle: hwnd as isize,
             pid,
+            created,
             class,
             title,
-            app: window_app(pid),
+            app,
             width,
             height,
         });
@@ -585,6 +592,7 @@ pub fn windows() -> Result<Vec<WindowInfo>, &'static str> {
 impl WindowInfo {
     pub fn same_target(&self, other: &Self) -> bool {
         self.handle == other.handle && self.pid == other.pid && self.class == other.class
+            && self.created == other.created
     }
     pub fn available(&self) -> bool {
         window_target(self.handle).is_ok_and(|target| self.pid == target.pid && self.class == target.class)
@@ -607,7 +615,7 @@ fn window_target(handle: isize) -> Result<WindowTarget, u8> {
     if class.is_empty() {
         return Err(ERROR_WINDOW_CLOSED);
     }
-    let target = WindowTarget { hwnd: handle, pid, class };
+    let target = WindowTarget { hwnd: handle, pid, class, application: None };
     if let Some(code) = window_problem(&target, None) {
         return Err(code);
     }
@@ -617,6 +625,9 @@ fn window_target(handle: isize) -> Result<WindowTarget, u8> {
 /// None means the exact original window is still capturable. `baseline` is
 /// the visible frame size captured after the countdown, before WGC starts.
 fn window_problem(target: &WindowTarget, baseline: Option<(i32, i32)>) -> Option<u8> {
+    if target.application.as_ref().is_some_and(|identity| !identity.live()) {
+        return Some(ERROR_APP_TARGET);
+    }
     let hwnd = target.hwnd as HWND;
     unsafe {
         if IsWindow(hwnd) == 0 {
@@ -963,6 +974,9 @@ fn run_recording(
         RunTarget::Window { target } => Some(target.clone()),
         _ => None,
     };
+    let application = window_target.as_ref().and_then(|window| window.application.clone());
+    let application_audio = application.is_some();
+    let audio_requests = audio::Route::plan(&settings, window_target.is_some(), application)?;
     let window_baseline = match &window_target {
         Some(target) => {
             if let Some(code) = window_problem(target, None) {
@@ -1171,28 +1185,15 @@ fn run_recording(
     let _ = fs::write(
         session_dir.join(META_NAME),
         format!(
-            "system_gain={}\nmicrophone_gain={}\nmode={}\nwidth={}\nheight={}\n",
+            "system_gain={}\nmicrophone_gain={}\nmode={}\nwidth={}\nheight={}\napplication_audio={}\n",
             settings.audio_system_gain,
             settings.audio_microphone_gain,
             target.mode(),
             width_u32,
-            height_u32
+            height_u32,
+            application_audio,
         ),
     );
-    let audio_requests: Vec<(audio::Source, u32, String)> = {
-        let mut requests = Vec::new();
-        if settings.audio_system {
-            requests.push((audio::Source::System, settings.audio_system_gain, String::new()));
-        }
-        if settings.audio_microphone {
-            requests.push((
-                audio::Source::Microphone,
-                settings.audio_microphone_gain,
-                settings.audio_microphone_device_id.clone(),
-            ));
-        }
-        requests
-    };
     let audio_enabled = !audio_requests.is_empty();
     let video_path = session_dir.join(VIDEO_PART_NAME);
     // Keep completed fragments recoverable even if the encoder never gets
@@ -1294,7 +1295,7 @@ fn run_recording(
         }
     }
     let paused = rec.paused.clone();
-    let requested = audio_requests.iter().fold(0u8, |mask, (source, _, _)| mask | source.bit());
+    let requested = audio_requests.iter().fold(0u8, |mask, (route, _)| mask | route.source().bit());
     let audio_inputs = inputs::Group::start(&session_dir, audio_requests, rec);
     let storage = space::Watch::start(rec, &session_dir, requested);
     let mut writer = WriterFrame::new(width, height, frame_bytes);
@@ -1471,7 +1472,7 @@ fn run_recording(
                 record_interrupted_project(
                     &session,
                     elapsed,
-                    tracks_from_mask(mask),
+                    projects::playback_tracks(mask, application_audio),
                     target.mode(),
                     width_u32,
                     height_u32,
@@ -1504,7 +1505,7 @@ fn run_recording(
             record_interrupted_project(
                 &session,
                 elapsed,
-                tracks_from_mask(mask),
+                projects::playback_tracks(mask, application_audio),
                 target.mode(),
                 width_u32,
                 height_u32,
@@ -1558,7 +1559,7 @@ fn run_recording(
     let captured = ready_tracks.iter().fold(0, |mask, track| mask | track.source.bit());
     let progress = publication::live(
         &session_dir, ready, &output, captured, audio_report.tracks, elapsed,
-        interrupt.is_some(), target.mode(), width_u32, height_u32, markers_ms,
+        interrupt.is_some(), target.mode(), application_audio, width_u32, height_u32, markers_ms,
     ).map_err(|issue| match issue {
         publication::Issue::Conflict => ERROR_MEDIA_CONFLICT,
         _ => ERROR_DISK,

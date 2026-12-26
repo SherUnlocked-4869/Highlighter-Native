@@ -123,6 +123,9 @@ fn spawn_worker(
 ) -> Result<(), &'static str> {
     rec.highlight
         .store(settings.cursor_highlight, Ordering::Release);
+    if let Ok(mut status) = rec.status.lock() {
+        status.application_audio = matches!(&target, RunTarget::Window { target } if target.application.is_some());
+    }
     if !controls::open(&target, &settings) {
         set_error(ERROR_CONTROLS);
         crate::tools::surface_notice(error_key(ERROR_CONTROLS));
@@ -187,17 +190,17 @@ pub fn start() -> Result<(), &'static str> {
 /// Start one selected top-level window. The HWND is only an ephemeral target:
 /// it is never persisted, and any later failure ends this session instead of
 /// falling back to a display or another window.
-pub fn start_window(handle: isize) -> Result<(), &'static str> {
+pub fn start_window(payload: isize) -> Result<(), &'static str> {
     let rec = recorder();
     begin_recording(rec)?;
-    let target = match window_target(handle) {
+    let settings = RecordingSettings::load();
+    let target = match process_audio::resolve(payload, &settings) {
         Ok(target) => target,
         Err(code) => {
             set_error(code);
             return Err(error_key(code));
         }
     };
-    let settings = RecordingSettings::load();
     let dir = output_dir(&settings);
     if fs::create_dir_all(&dir).is_err() {
         set_error(ERROR_OUTPUT);
@@ -378,9 +381,12 @@ pub fn shutdown() {
 
 fn apply_audio(status: &mut Status, audio: AudioOutcome) {
     status.audio_tracks = audio.tracks;
-    if status.audio_warning != AUDIO_WARNING_WAVE_LIMIT
-        || !matches!(audio.warning, AUDIO_WARNING_SYSTEM_FAILED | AUDIO_WARNING_MIC_FAILED | AUDIO_WARNING_ALL_FAILED)
-    {
+    let detail = match status.audio_warning {
+        AUDIO_WARNING_WAVE_LIMIT => matches!(audio.warning, AUDIO_WARNING_SYSTEM_FAILED | AUDIO_WARNING_MIC_FAILED | AUDIO_WARNING_ALL_FAILED),
+        AUDIO_WARNING_APPLICATION_INTERRUPTED => audio.warning == AUDIO_WARNING_SYSTEM_FAILED,
+        _ => false,
+    };
+    if !detail {
         status.audio_warning = audio.warning;
     }
     status.audio_known = audio.known;

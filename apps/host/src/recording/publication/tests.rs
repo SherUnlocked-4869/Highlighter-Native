@@ -224,6 +224,30 @@ fn live_track_failure_keeps_source_then_retries_without_publishing_again() {
 }
 
 #[test]
+fn application_track_identity_survives_restart_without_a_window_name_or_process_id() {
+    let f = Fixture::new(false);
+    fs::write(
+        f.session.join(META_NAME),
+        b"mode=window\napplication_audio=true\n",
+    )
+    .unwrap();
+    let wav = b"RIFF(\0\0\0WAVEfmt \x10\0\0\0\x01\0\x01\0\x80\xbb\0\0\0\x77\x01\0\x02\0\x10\0data\x04\0\0\0\x01\0\x02\0";
+    for name in tracks::RAW {
+        fs::write(f.session.join(name), wav).unwrap();
+    }
+    let mut ticket = f.sealed();
+    assert!(ticket.application);
+    ticket.mixed = 3;
+    ticket.save(&f.session, true).unwrap();
+    f.retry().unwrap();
+    let project = f.projects().pop().unwrap();
+    assert_eq!(project.tracks, ["application", "microphone"]);
+    assert_eq!(project.expected_tracks(), 3);
+    assert!(project.split_available());
+    assert_eq!(f.pending(), 0);
+}
+
+#[test]
 fn completed_legacy_sessions_are_skipped_and_corrupt_receipts_not_replaced() {
     let f = Fixture::new(false);
     fs::write(f.session.join(LEGACY_VIDEO_PART_NAME), b"video").unwrap();

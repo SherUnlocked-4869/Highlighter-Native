@@ -11,12 +11,13 @@ fn recovered_file_name(stem: &str, suffix: u32, extension: &str) -> String {
     }
 }
 
-pub(super) fn read_session_info(session_dir: &Path) -> (u32, u32, String, u32, u32) {
+pub(super) fn read_session_info(session_dir: &Path) -> (u32, u32, String, u32, u32, bool) {
     let mut system = 100u32;
     let mut microphone = 100u32;
     let mut mode = String::new();
     let mut width = 0u32;
     let mut height = 0u32;
+    let mut application = false;
     let mut text = String::new();
     if fs::File::open(session_dir.join(META_NAME))
         .and_then(|file| file.take(8192).read_to_string(&mut text))
@@ -38,6 +39,8 @@ pub(super) fn read_session_info(session_dir: &Path) -> (u32, u32, String, u32, u
                 if crate::settings::recording::MODES.contains(&value) {
                     mode = value.to_owned();
                 }
+            } else if line == "application_audio=true" {
+                application = true;
             } else if let Some(value) = line
                 .strip_prefix("width=")
                 .and_then(|value| value.trim().parse::<u32>().ok())
@@ -51,7 +54,7 @@ pub(super) fn read_session_info(session_dir: &Path) -> (u32, u32, String, u32, u
             }
         }
     }
-    (system, microphone, mode, width, height)
+    (system, microphone, mode, width, height, application)
 }
 // Recovery copies the original video stream. Keep old VP8 sessions in WebM
 // even if their metadata was never written or is incomplete.
