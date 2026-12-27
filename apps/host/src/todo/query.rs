@@ -1,4 +1,5 @@
 use super::{Board, Filter, Sort, Task, View, day, minute_label};
+use std::cell::OnceCell;
 use std::cmp::Reverse;
 use std::collections::HashMap;
 
@@ -7,6 +8,19 @@ impl Filter {
     // completed heading. Fold the keyword once, outside the per-task loop.
     fn predicate(&self, at: i64) -> impl Fn(&Task) -> bool {
         let query = self.query.trim().to_lowercase();
+        // Unified ideographs are unchanged by case conversion. Search the
+        // original text for an all-Han query, even in mixed-language notes.
+        let literal = query
+            .chars()
+            .all(|c| matches!(c, '\u{3400}'..='\u{4dbf}' | '\u{4e00}'..='\u{9fff}'));
+        let empty = query.is_empty();
+        let contains = move |text: &str| {
+            if literal {
+                text.contains(&query)
+            } else {
+                text.to_lowercase().contains(&query)
+            }
+        };
         move |t| {
             self.list.is_none_or(|l| l == t.list)
                 && (!self.star || t.star)
@@ -16,10 +30,10 @@ impl Filter {
                     .created_range
                     .is_none_or(|range| range.covers(t.created))
                 && (self.tag.is_empty() || t.tags.contains(&self.tag))
-                && (query.is_empty()
-                    || t.title.to_lowercase().contains(&query)
-                    || t.notes.to_lowercase().contains(&query)
-                    || t.tags.iter().any(|tag| tag.to_lowercase().contains(&query)))
+                && (empty
+                    || contains(&t.title)
+                    || contains(&t.notes)
+                    || t.tags.iter().any(|tag| contains(tag)))
         }
     }
 }
@@ -90,7 +104,7 @@ impl Board {
             let mut blocks = 0;
             let mut first = None;
             for &id in &t.deps {
-                if rows.get(&id).is_some_and(|r| r.ready) {
+                if rows.get(&id).is_none_or(|r| r.ready) {
                     first.get_or_insert(id);
                     blocks += 1;
                 }
@@ -100,9 +114,9 @@ impl Board {
             row.first = first;
             if blocks == 1
                 && t.start.is_none_or(|s| s <= at)
-                && let Some(id) = first
+                && let Some(parent) = first.and_then(|id| rows.get_mut(&id))
             {
-                rows.get_mut(&id).unwrap().unlocks += 1;
+                parent.unlocks += 1;
             }
         }
         for t in &self.tasks {
@@ -205,39 +219,22 @@ impl Board {
         self.tasks.iter().filter(|t| index.matches(t, view)).count()
     }
 
-    pub fn counts(&self, at: i64) -> HashMap<View, usize> {
-        let index = Lookup::new(self, at);
-        let mut n = [0usize; 7];
-        for t in &self.tasks {
-            if t.trash.is_some() {
-                n[6] += 1;
-            } else if t.done.is_some() {
-                n[5] += 1;
-            } else {
-                n[0] += usize::from(index.ready(t));
-                n[1] += usize::from(today(t, at));
-                n[2] += usize::from(t.list == 0);
-                n[3] += 1;
-            }
+    /// Reuse the row summaries computed for this exact board and minute.
+    pub fn with_status<'a>(&'a self, at: i64, rows: &'a HashMap<u64, TaskStatus>) -> Lookup<'a> {
+        Lookup {
+            status: Some(rows),
+            ..Lookup::new(self, at)
         }
-        n[4] = n[3] - n[0];
-        [
-            View::Next,
-            View::Today,
-            View::Inbox,
-            View::All,
-            View::Wait,
-            View::Done,
-            View::Trash,
-        ]
-        .into_iter()
-        .zip(n)
-        .collect()
+    }
+
+    pub fn counts(&self, at: i64) -> HashMap<View, usize> {
+        Lookup::new(self, at).counts()
     }
 
     /// IDs are grouped first, then ordered within each group. Equal keys preserve drag order.
     pub fn ids(&self, view: View, sort: Sort, filter: &Filter, at: i64) -> Vec<u64> {
-        self.ordered(view, sort, filter, at)
+        Lookup::new(self, at)
+            .ordered(view, sort, filter)
             .into_iter()
             .map(|(_, _, id)| id)
             .collect()
@@ -250,10 +247,7 @@ impl Board {
         filter: &Filter,
         at: i64,
     ) -> Vec<(String, Vec<u64>)> {
-        let rows = self.ordered(view, sort, filter, at);
-        rows.chunk_by(|a, b| a.0 == b.0)
-            .map(|group| (group[0].1.to_owned(), group.iter().map(|r| r.2).collect()))
-            .collect()
+        Lookup::new(self, at).groups(view, sort, filter)
     }
 
     /// Supplemental rows only. Keep the primary query, its counts, the
@@ -295,28 +289,6 @@ impl Board {
             .collect::<Vec<_>>();
         finished.sort_by_key(|&(done, _)| Reverse(done));
         finished.into_iter().map(|(_, id)| id).collect()
-    }
-
-    fn ordered(&self, view: View, sort: Sort, filter: &Filter, at: i64) -> Vec<(usize, &str, u64)> {
-        let index = Lookup::new(self, at);
-        let matches = filter.predicate(at);
-        let mut rows = self
-            .tasks
-            .iter()
-            .filter(|t| index.matches(t, view) && matches(t))
-            .map(|t| {
-                let secondary = match view {
-                    View::Trash => -t.trash.unwrap_or_default(),
-                    View::Done => -t.done.unwrap_or_default(),
-                    _ if sort == Sort::Manual => 0,
-                    _ => t.due.unwrap_or(i64::MAX),
-                };
-                let (key, label) = index.bucket(t, view, sort);
-                (key, label, t.id, secondary)
-            })
-            .collect::<Vec<_>>();
-        rows.sort_by_key(|r| (r.0, r.3));
-        rows.into_iter().map(|(g, l, id, _)| (g, l, id)).collect()
     }
 
     pub fn group(&self, id: u64, view: View, sort: Sort, at: i64) -> String {
@@ -375,33 +347,102 @@ fn today(t: &Task, at: i64) -> bool {
     t.active() && (t.due.is_some_and(|d| day(d) <= day(at)) || t.plan.is_some_and(|p| p <= day(at)))
 }
 
-pub(super) struct Lookup<'a> {
+/// Per-query access to a snapshot. Unfiltered lists need neither a second
+/// task map nor list names. Build each fallback only when first requested.
+pub struct Lookup<'a> {
+    board: &'a Board,
     at: i64,
-    tasks: HashMap<u64, &'a Task>,
-    lists: HashMap<u64, (usize, &'a str)>,
+    status: Option<&'a HashMap<u64, TaskStatus>>,
+    tasks: OnceCell<HashMap<u64, &'a Task>>,
+    lists: OnceCell<HashMap<u64, (usize, &'a str)>>,
 }
 
 impl<'a> Lookup<'a> {
-    pub(super) fn new(b: &'a Board, at: i64) -> Self {
+    pub(super) fn new(board: &'a Board, at: i64) -> Self {
         Self {
+            board,
             at,
-            tasks: b.tasks.iter().map(|t| (t.id, t)).collect(),
-            lists: b
-                .lists
-                .iter()
-                .enumerate()
-                .map(|(i, l)| (l.id, (i + 1, l.name.as_str())))
-                .collect(),
+            status: None,
+            tasks: OnceCell::new(),
+            lists: OnceCell::new(),
         }
     }
+
+    pub fn counts(&self) -> HashMap<View, usize> {
+        let mut n = [0usize; 7];
+        for t in &self.board.tasks {
+            if t.trash.is_some() {
+                n[6] += 1;
+            } else if t.done.is_some() {
+                n[5] += 1;
+            } else {
+                n[0] += usize::from(self.ready(t));
+                n[1] += usize::from(today(t, self.at));
+                n[2] += usize::from(t.list == 0);
+                n[3] += 1;
+            }
+        }
+        n[4] = n[3] - n[0];
+        [
+            View::Next,
+            View::Today,
+            View::Inbox,
+            View::All,
+            View::Wait,
+            View::Done,
+            View::Trash,
+        ]
+        .into_iter()
+        .zip(n)
+        .collect()
+    }
+
+    pub fn groups(&self, view: View, sort: Sort, filter: &Filter) -> Vec<(String, Vec<u64>)> {
+        let rows = self.ordered(view, sort, filter);
+        rows.chunk_by(|a, b| a.0 == b.0)
+            .map(|group| (group[0].1.to_owned(), group.iter().map(|r| r.2).collect()))
+            .collect()
+    }
+
+    fn ordered(&self, view: View, sort: Sort, filter: &Filter) -> Vec<(usize, &str, u64)> {
+        let matches = filter.predicate(self.at);
+        let mut rows = self
+            .board
+            .tasks
+            .iter()
+            .filter(|t| self.matches(t, view) && matches(t))
+            .map(|t| {
+                let secondary = match view {
+                    View::Trash => -t.trash.unwrap_or_default(),
+                    View::Done => -t.done.unwrap_or_default(),
+                    _ if sort == Sort::Manual => 0,
+                    _ => t.due.unwrap_or(i64::MAX),
+                };
+                let (key, label) = self.bucket(t, view, sort);
+                (key, label, t.id, secondary)
+            })
+            .collect::<Vec<_>>();
+        rows.sort_by_key(|r| (r.0, r.3));
+        rows.into_iter().map(|(g, l, id, _)| (g, l, id)).collect()
+    }
+
     pub(super) fn task(&self, id: u64) -> Option<&'a Task> {
-        self.tasks.get(&id).copied()
+        self.tasks
+            .get_or_init(|| self.board.tasks.iter().map(|t| (t.id, t)).collect())
+            .get(&id)
+            .copied()
     }
 
     fn blocked(&self, t: &Task) -> bool {
+        if t.deps.is_empty() {
+            return false;
+        }
+        if let Some(row) = self.status.and_then(|rows| rows.get(&t.id)) {
+            return row.blocks != 0;
+        }
         t.deps
             .iter()
-            .any(|id| self.tasks.get(id).is_none_or(|p| p.active()))
+            .any(|&id| self.task(id).is_none_or(Task::active))
     }
     pub(super) fn ready(&self, t: &Task) -> bool {
         t.active() && t.start.is_none_or(|s| s <= self.at) && !self.blocked(t)
@@ -425,7 +466,19 @@ impl<'a> Lookup<'a> {
             self.at,
             || self.ready(t),
             || self.blocked(t),
-            || self.lists.get(&t.list).copied(),
+            || {
+                self.lists
+                    .get_or_init(|| {
+                        self.board
+                            .lists
+                            .iter()
+                            .enumerate()
+                            .map(|(i, l)| (l.id, (i + 1, l.name.as_str())))
+                            .collect()
+                    })
+                    .get(&t.list)
+                    .copied()
+            },
         )
     }
 }
@@ -710,6 +763,75 @@ mod tests {
                     assert_eq!(row, TaskStatus::default());
                 }
             }
+        }
+    }
+
+    #[test]
+    fn indexed_groups_match_fresh_queries_after_reorder_minute_and_restore() {
+        let mut b = rows();
+        b.tasks[2].deps.clear();
+        b.tasks[4].deps = vec![900]; // dangling link must not unlock a task
+        let list = b.add_list("项目", 1).unwrap();
+        b.tasks[0].list = list;
+        for at in [11, 12, 1440, 11] {
+            b.tasks.rotate_left(1);
+            let cached = b.statuses(at);
+            let query = b.with_status(at, &cached);
+            assert_eq!(query.counts(), b.counts(at));
+            for (view, _) in b.counts(at) {
+                for sort in [Sort::Manual, Sort::Due, Sort::Star, Sort::List] {
+                    let filter = Filter::default();
+                    assert_eq!(
+                        query.groups(view, sort, &filter),
+                        b.groups(view, sort, &filter, at)
+                    );
+                }
+            }
+            assert!(query.tasks.get().is_none());
+        }
+        let query = Lookup::new(&b, 11);
+        query.groups(View::All, Sort::Due, &Filter::default());
+        assert!(query.tasks.get().is_none() && query.lists.get().is_none());
+    }
+
+    #[test]
+    fn keyword_matches_lowercase_semantics_in_active_and_finished_tasks() {
+        let mut b = rows();
+        for t in &mut b.tasks {
+            t.title = "项目A 项目Ｂ İSTANBUL".into();
+            t.notes = "确认文档 eXamPle ΟΣ".into();
+            t.tags = vec!["标签İ 字段".into()];
+        }
+        for input in [
+            "文档",
+            " 项目 ",
+            "Example",
+            "项目a",
+            "标签",
+            "i\u{307}st",
+            "ΟΣ",
+            "不存在",
+            "",
+        ] {
+            let filter = Filter {
+                query: input.into(),
+                ..Default::default()
+            };
+            let q = input.trim().to_lowercase();
+            let t = &b.tasks[0];
+            let yes = [&t.title, &t.notes, &t.tags[0]]
+                .iter()
+                .any(|s| s.to_lowercase().contains(&q));
+            assert_eq!(
+                !b.groups(View::All, Sort::Due, &filter, 11).is_empty(),
+                yes,
+                "{input}"
+            );
+            assert_eq!(
+                !b.list_completions(View::All, &filter, None, 11).is_empty(),
+                yes,
+                "{input}"
+            );
         }
     }
 

@@ -73,7 +73,7 @@ impl Timeline {
         self.minute = at;
         self.status = board.statuses(at);
         self.smart = board.smart_index(at, &self.status);
-        self.counts = board.counts(at);
+        self.counts = board.with_status(at, &self.status).counts();
         self.lists.clear();
         self.index.clear();
         self.today_done = 0;
@@ -255,7 +255,8 @@ impl Page {
         self.smart = self
             .smart
             .filter(|&id| board.smart_lists.iter().any(|l| l.id == id));
-        for (name, mut ids) in board.groups(view, self.sort, &self.filter, self.at) {
+        let query = board.with_status(self.at, &rows.status);
+        for (name, mut ids) in query.groups(view, self.sort, &self.filter) {
             if let Some(list) = self.smart {
                 ids.retain(|id| {
                     rows.index

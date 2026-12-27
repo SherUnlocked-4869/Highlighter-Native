@@ -430,7 +430,7 @@ mod tests {
         for n in 0..bytes.len() {
             assert!(payload(COMMAND, &bytes[..n]).is_none());
         }
-        let mut malformed = bytes.clone();
+        let mut malformed = bytes;
         malformed[8..16].fill(255);
         assert!(payload(COMMAND, &malformed).is_none());
         assert!(ids(&packet(ANSWER, b"short")).is_none());

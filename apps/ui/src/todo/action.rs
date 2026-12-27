@@ -296,7 +296,7 @@ mod tests {
         .unwrap();
         assert_eq!(receipt.created.len(), 3);
         assert!(
-            Change::Batch(receipt.created.clone(), Bulk::Finish)
+            Change::Batch(receipt.created, Bulk::Finish)
                 .apply(&board, 10)
                 .is_err()
         );
