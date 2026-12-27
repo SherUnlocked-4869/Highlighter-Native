@@ -944,44 +944,36 @@ impl Home {
                             .child(note(value).truncate()),
                     )
                     .child(
-                        control(("backup-folder", which as usize), "选择", false)
-                            .tab_index(0)
-                            .when(!idle, |d| d.tab_stop(false).opacity(0.55).cursor_default())
-                            .on_click(
+                        action_button(("backup-folder", which as usize), tr("选择").into(), false, idle)
+                            .when(idle, |d| d.on_click(
                                 cx.listener(move |this, _, w, cx| this.backup_picker(which, w, cx)),
-                            ),
+                            )),
                     )
                     .when(
                         which == Location::Source && state.preview.is_some(),
                         |line| {
                             line.child(
-                                control("open-backup-folder", "打开", false)
-                                    .tab_index(0)
-                                    .when(!idle, |d| d.tab_stop(false).opacity(0.55).cursor_default())
-                                    .on_click(cx.listener(|this, _, _, cx| {
+                                action_button("open-backup-folder", tr("打开").into(), false, idle)
+                                    .when(idle, |d| d.on_click(cx.listener(|this, _, _, cx| {
                                         if !this.system.pending
                                             && let Some(preview) = &this.system.backups.preview
                                         {
                                             this.message = preview.open().err();
                                             cx.notify();
                                         }
-                                    })),
+                                    }))),
                             )
                         },
                     )
                     .when(which == Location::External, |line| {
                         line.child(
-                            control("clear-backup-folder", "清空", false)
-                                .tab_index(0)
-                                .when(!idle || path.is_none(), |d| {
-                                    d.tab_stop(false).opacity(0.55).cursor_default()
-                                })
-                                .on_click(cx.listener(|this, _, _, cx| {
+                            action_button("clear-backup-folder", tr("清空").into(), false, idle && path.is_some())
+                                .when(idle && path.is_some(), |d| d.on_click(cx.listener(|this, _, _, cx| {
                                     if !this.system.pending {
                                         this.system.backups.external = None;
                                         cx.notify();
                                     }
-                                })),
+                                }))),
                         )
                     }),
             );
@@ -991,13 +983,12 @@ impl Home {
             let disabled = !idle || (job == Job::Restore && state.interrupted.is_some());
             actions = actions.child(
                 self.spot(job.label(), div()).rounded_md().child(
-                    control(
+                    action_button(
                         ("backup-job", job as usize),
-                        job.label(),
+                        tr(job.label()).into(),
                         job == Job::Create,
+                        !disabled,
                     )
-                    .tab_index(0)
-                    .when(disabled, |d| d.tab_stop(false).opacity(0.55).cursor_default())
                     .when(!disabled, |d| {
                         d.on_click(
                             cx.listener(move |this, _, w, cx| this.backup_action(job, w, cx)),
@@ -1015,16 +1006,13 @@ impl Home {
                         .min_w(px(144.)),
                 )
                 .when_some(state.cancel.as_ref(), |d, token| {
+                    let enabled = !token.load(Ordering::Relaxed);
                     d.child(
-                        control("cancel-backup", "取消", false)
-                            .tab_index(0)
-                            .when(token.load(Ordering::Relaxed), |b| {
-                                b.tab_stop(false).opacity(0.55).cursor_default()
-                            })
-                            .on_click(cx.listener(|this, _, _, cx| {
+                        action_button("cancel-backup", tr("取消").into(), false, enabled)
+                            .when(enabled, |d| d.on_click(cx.listener(|this, _, _, cx| {
                                 this.system.backups.cancel();
                                 cx.notify();
-                            })),
+                            }))),
                     )
                 })
                 .child(actions),
@@ -1048,9 +1036,7 @@ impl Home {
             for (job, which) in [(Job::Export, Location::Export), (Job::Import, Location::Import)] {
                 actions = actions.child(
                     self.spot(job.label(), div()).rounded_md().child(
-                        control(("archive-job", job as usize), job.label(), job == Job::Export)
-                            .tab_index(0)
-                            .when(!idle, |d| d.tab_stop(false).opacity(0.55).cursor_default())
+                        action_button(("archive-job", job as usize), tr(job.label()).into(), job == Job::Export, idle)
                             .when(idle, |d| d.on_click(cx.listener(move |home, _, w, cx| {
                                 home.backup_picker(which, w, cx);
                             }))),
@@ -1079,15 +1065,11 @@ impl Home {
                 line().justify_end().child(
                     div().flex().items_center().gap(px(8.))
                         .child(
-                            control("legacy-import", "导入截图", true)
-                                .tab_index(0)
-                                .when(!enabled, |d| d.tab_stop(false).opacity(0.55).cursor_default())
+                            action_button("legacy-import", tr("导入截图").into(), true, enabled)
                                 .when(enabled, |d| d.on_click(cx.listener(|this, _, w, cx| this.confirm_legacy_import(w, cx)))),
                         )
                         .child(
-                            control("legacy-cancel", "取消", false)
-                                .tab_index(0)
-                                .when(!idle, |d| d.tab_stop(false).opacity(0.55).cursor_default())
+                            action_button("legacy-cancel", tr("取消").into(), false, idle)
                                 .when(idle, |d| d.on_click(cx.listener(|this, _, _, cx| {
                                     this.system.backups.legacy = None;
                                     this.system.backups.source = None;
@@ -1116,12 +1098,9 @@ impl Home {
                             ))),
                     )
                     .child(
-                        control("remove-incomplete-backup", Job::Remove.label(), false)
-                            .tab_index(0)
-                            .text_color(rgb(0xb42318))
-                            .when(!idle, |d| d.tab_stop(false).opacity(0.55).cursor_default())
+                        action_button("remove-incomplete-backup", tr(Job::Remove.label()).into(), false, idle)
                             .when(idle, |d| {
-                                d.on_click(
+                                d.text_color(rgb(0xb42318)).on_click(
                                     cx.listener(|home, _, w, cx| home.confirm_delete_backup(w, cx)),
                                 )
                             }),

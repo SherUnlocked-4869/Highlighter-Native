@@ -87,12 +87,7 @@ fn weekday_label(index: usize) -> String {
     u(match index { 0 => "config.usage.weekday.mon", 1 => "config.usage.weekday.tue", 2 => "config.usage.weekday.wed", 3 => "config.usage.weekday.thu", 4 => "config.usage.weekday.fri", 5 => "config.usage.weekday.sat", _ => "config.usage.weekday.sun" })
 }
 fn tab_button(id: impl Into<gpui::ElementId>, text: String, active: bool) -> Stateful<Div> {
-    div().id(id).role(Role::Button).aria_label(text.clone()).aria_toggled(if active { Toggled::True } else { Toggled::False }).tab_index(0)
-        .flex().items_center().justify_center().h(px(28.)).px(px(10.)).rounded(general::edge(6.)).border_1()
-        .focus_visible(|v| v.border_color(ink()))
-        .border_color(rgb(if active { 0xcdd8e5 } else { 0xffffff })).bg(rgb(if active { 0xffffff } else { 0xedf2f8 }))
-        .text_size(px(12.)).text_color(if active { ink() } else { rgb(0x445972) }).font_weight(if active { gpui::FontWeight::SEMIBOLD } else { gpui::FontWeight::NORMAL })
-        .cursor_pointer().hover(move |d| d.bg(rgb(if active { 0xffffff } else { 0xe1eaf4 }))).child(text)
+    segment(id, text, active)
 }
 fn button(id: impl Into<gpui::ElementId>, text: String, primary: bool, enabled: bool) -> Stateful<Div> {
     action_button(id, text.into(), primary, enabled)
@@ -387,7 +382,7 @@ impl Usage {
     }
 
     fn toolbar(&mut self, w: &mut Window, cx: &mut Context<Self>) -> Div {
-        let mut periods = div().flex().flex_wrap().items_center().gap(px(2.)).p(px(3.)).rounded(px(12.)).border_1().border_color(line()).bg(rgb(0xeef3f8));
+        let mut periods = segments();
         for (i, (period, key)) in PERIOD_TABS.iter().enumerate() {
             let active = self.period == *period;
             let button = tab_button(("usage-period", i), u(key), active);
@@ -702,16 +697,13 @@ impl Usage {
     }
 
     fn heat_view_button(&self, id: impl Into<gpui::ElementId>, text: String, active: bool) -> Stateful<Div> {
-        div().id(id).role(Role::Button).aria_label(text.clone()).aria_toggled(if active { Toggled::True } else { Toggled::False }).tab_index(0)
-            .flex().items_center().justify_center().h(px(24.)).px(px(8.)).rounded(px(6.)).border_1()
-            .border_color(rgb(if active { 0xcdd8e5 } else { 0xffffff })).bg(rgb(if active { 0xffffff } else { 0xeef3f8 }))
-            .text_size(px(11.)).text_color(if active { ink() } else { muted() }).cursor_pointer().hover(|d| d.bg(rgb(0xe4edf6))).child(text)
+        segment(id, text, active).h(px(24.)).px(px(8.)).text_size(px(12.))
     }
 
     fn heatmap_card(&mut self, w: &Window, cx: &mut Context<Self>) -> Div {
         let mut head = div().flex().items_center().flex_wrap().gap(px(6.)).justify_between().w_full()
             .child(div().text_size(px(14.)).font_weight(gpui::FontWeight::SEMIBOLD).child(u("config.usage.dashboard.heatmap")));
-        let mut views = div().flex().items_center().gap(px(3.)).p(px(2.)).rounded(px(8.)).bg(rgb(0xeef3f8));
+        let mut views = segments();
         views = views.child(self.heat_view_button(("usage-heat-view", 0usize), u("config.usage.dashboard.hourly"), self.heat_view == HeatView::Hourly).on_click(cx.listener(|this, _, _, cx| this.set_heat_view(HeatView::Hourly, cx))));
         views = views.child(self.heat_view_button(("usage-heat-view", 1usize), u("config.usage.dashboard.yearly"), self.heat_view == HeatView::Yearly).on_click(cx.listener(|this, _, _, cx| this.set_heat_view(HeatView::Yearly, cx))));
         head = head.child(views).child(div().text_size(px(10.5)).text_color(muted()).child(u("本地时间")));
@@ -807,7 +799,7 @@ impl Usage {
         rows.truncate(limit);
         let mut head = div().flex().items_center().flex_wrap().justify_between().gap(px(6.)).w_full()
             .child(div().text_size(px(14.)).font_weight(gpui::FontWeight::SEMIBOLD).child(u("config.usage.dashboard.top-sessions")));
-        let mut sorts = div().flex().items_center().gap(px(2.)).p(px(2.)).rounded(px(8.)).bg(rgb(0xeef3f8));
+        let mut sorts = segments();
         for (i, sort) in SessionSort::ALL.iter().enumerate() {
             let sort = *sort;
             sorts = sorts.child(tab_button(("usage-session-sort", i), u(session_label(sort)), self.session_sort == sort).on_click(cx.listener(move |this, _, _, cx| this.set_session_sort(sort, cx))));

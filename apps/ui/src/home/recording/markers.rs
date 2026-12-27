@@ -91,20 +91,17 @@ impl Page {
         for (next, label) in [(false, "上个标记"), (true, "下个标记")] {
             let marks = marks.clone();
             let at = adjacent(&marks, pos, next);
-            let button = control(("marker-nav", next as usize), label, false);
-            actions = actions.child(if enabled && at.is_some() {
-                button
-                    .tab_index(0)
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        if let Some(p) = this.player.as_ref()
-                            && let Some(at) = adjacent(&marks, player_position(p), next)
-                        {
-                            this.jump_to_marker(&marks, at, cx);
-                        }
-                    }))
-            } else {
-                button.opacity(0.45).cursor_default()
-            });
+            let ready = enabled && at.is_some();
+            let button = action_button(("marker-nav", next as usize), tr(label).into(), false, ready);
+            actions = actions.child(button.when(ready, |button| {
+                button.on_click(cx.listener(move |this, _, _, cx| {
+                    if let Some(p) = this.player.as_ref()
+                        && let Some(at) = adjacent(&marks, player_position(p), next)
+                    {
+                        this.jump_to_marker(&marks, at, cx);
+                    }
+                }))
+            }));
         }
         let can_review = self.can_review_markers(p);
         actions = actions.child(self.chapter_button(p, can_review, cx));

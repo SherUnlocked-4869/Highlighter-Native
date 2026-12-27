@@ -17,6 +17,19 @@ struct DraftCategory {
 #[derive(Clone)]
 struct DragCategory(Entity<input::TextInput>);
 
+// A drag or another click can change the order between paint and dispatch.
+fn removal_index<K: Eq>(mut keys: impl ExactSizeIterator<Item = K>, key: K) -> Option<usize> {
+    if keys.len() <= 1 { return None; }
+    keys.position(|current| current == key)
+}
+
+#[test]
+fn category_deletion_follows_the_editor_and_preserves_the_last_draft() {
+    assert_eq!(removal_index([2, 1].into_iter(), 1), Some(1));
+    assert_eq!(removal_index([2, 3].into_iter(), 1), None);
+    assert_eq!(removal_index([1].into_iter(), 1), None);
+}
+
 impl Render for DragCategory {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let name = self.0.read(cx).query().trim();
@@ -441,18 +454,22 @@ impl Page {
                 .child(Self::input_wrapper(&category.rule))
                 .child(moves)
                 .child(
-                    control(("local-search-delete", key), "删除", false)
+                    action_button(("local-search-delete", key), tr("删除").into(), false, count > 1)
                         .flex_none()
                         .w(delete_width)
                         .px_0()
-                        .when(count <= 1, |button| button.opacity(0.55))
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            if index < this.categories.len() {
-                                this.categories.remove(index);
-                                this.message = None;
-                                cx.notify();
-                            }
-                        })),
+                        .when(count > 1, |button| {
+                            button.text_color(gpui::rgb(general::colors().danger))
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    let keys = this.categories.iter().map(|item| item.label.entity_id());
+                                    if let Some(at) = removal_index(keys, key) {
+                                        this.categories.remove(at);
+                                        this.message = None;
+                                        this.receipt.clear();
+                                        cx.notify();
+                                    }
+                                }))
+                        }),
                 );
             list = list.child(category.moved.row(row, super::field_focus_color(), 100.));
         }

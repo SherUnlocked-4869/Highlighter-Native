@@ -1438,14 +1438,11 @@ impl Render for Page {
                 .w(px(92.))
                 .on_click(cx.listener(|this, _, _, cx| this.stop_recording(cx)))
         } else if self.status.phase == host_recording::PHASE_STOPPING {
-            control("record-stopping", "正在停止录制...", false)
+            action_button("record-stopping", tr("正在停止录制...").into(), false, false)
                 .w(px(118.))
-                .opacity(0.6)
         } else if !target_ready || !self.status_known || self.recovering || self.application_prompt.is_some() || self.status_sync.command_pending() {
-            control("record-start", start_label, false)
+            action_button("record-start", tr(start_label).into(), true, false)
                 .w(px(112.))
-                .opacity(0.55)
-                .cursor_default()
         } else {
             control("record-start", start_label, true)
                 .tab_index(0)
@@ -1483,14 +1480,11 @@ impl Render for Page {
                         .flex_1()
                         .min_w_0()
                         .child(
-                            div()
-                                .text_size(px(24.))
-                                .font_weight(gpui::FontWeight::SEMIBOLD)
-                                .child(tr(if self.player.is_some() {
-                                    "录制剪辑"
-                                } else {
-                                    "录屏工作台"
-                                })),
+                            page_heading(tr(if self.player.is_some() {
+                                "录制剪辑"
+                            } else {
+                                "录屏工作台"
+                            }), viewport),
                         )
                         .child(note(self.source_summary()).truncate()),
                 )

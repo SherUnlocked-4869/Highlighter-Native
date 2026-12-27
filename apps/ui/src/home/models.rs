@@ -579,7 +579,7 @@ impl Models {
                         )
                         .when_some(matched, |d, k| {
                             d.child(
-                                note(models[k].id.clone())
+                                note(models[k].id.clone()).when(i == j, |d| d.text_color(selected_text()))
                                     .text_size(px(11.))
                                     .text_ellipsis(),
                             )
@@ -590,18 +590,20 @@ impl Models {
                             .role(Role::Button)
                             .tab_index(0)
                             .aria_label(name.to_owned())
+                            .aria_toggled(if i == j { Toggled::True } else { Toggled::False })
                             .cursor_pointer()
                             .rounded_md()
                             .py_2()
                             .px_2()
                             .gap(px(6.))
                             .border_l_2()
-                            .border_color(if i == j { rgb(0x155fb0) } else { gpui::rgba(0) })
-                            .when(i == j, |v| v.bg(rgb(0xffffff)).shadow_sm())
-                            .hover(|v| v.bg(rgb(0xe3edf9)))
+                            .border_color(if i == j { field_focus_color() } else { gpui::rgba(0) })
+                            .when(i == j, |v| v.bg(gpui::rgb(general::colors().selected)).text_color(selected_text()))
+                            .when(i != j, |v| v.hover(|v| v.bg(rgb(0xe3edf9))))
+                            .focus_visible(|v| v.border_color(rgb(0x152d47)))
                             .child(c.brand.badge(28.))
                             .child(item)
-                            .child(note(models.len().to_string()).text_size(px(12.)))
+                            .child(note(models.len().to_string()).text_size(px(12.)).when(i == j, |d| d.text_color(selected_text())))
                             .on_click(cx.listener(move |this, _, w, cx| {
                                 this.switch_to(Some((id.clone(), matched)), w, cx)
                             })),
@@ -674,18 +676,16 @@ impl Render for Models {
                 );
         }
         let features = self.features.is_some();
-        let tabs = line()
-            .flex_wrap()
-            .my(px(8.))
+        let choices = segments()
             .child(
-                control("models-providers", "供应商", !features)
+                segment("models-providers", tr("供应商"), !features)
                     .on_click(cx.listener(|this, _, _, cx| this.show(0, cx))),
             )
             .child(
                 search::mark(
                     self.hit.as_ref(),
                     &["功能模型"],
-                    control("models-features", "功能模型", features),
+                    segment("models-features", tr("功能模型"), features),
                 )
                 .on_click(cx.listener(|this, _, _, cx| this.show(1, cx))),
             );
@@ -711,7 +711,7 @@ impl Render for Models {
         } else {
             self.provider_tab(w, cx)
         };
-        let tabs = tabs.when(!features, |v| {
+        let tabs = line().flex_wrap().child(choices).when(!features, |v| {
             v.child(div().flex_1())
                 .child(div().w(px(188.)).child(textbox(&self.filter)))
         });

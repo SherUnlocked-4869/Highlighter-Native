@@ -286,10 +286,9 @@ impl Home {
             )
             .child(entry)
             .child(
-                control("pick-skin", "选择", false)
+                action_button("pick-skin", tr("选择").into(), false, !skin.picking)
                     .flex_none()
                     .aria_label(tr("选择皮肤图片"))
-                    .when(skin.picking, |b| b.opacity(0.55))
                     .when(!skin.picking, |b| {
                         b.tab_index(0)
                             .on_click(cx.listener(|home, _, w, cx| home.pick_skin(w, cx)))

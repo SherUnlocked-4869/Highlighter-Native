@@ -104,11 +104,20 @@ fn project_type_dropdown_preserves_scope_and_resets_pagination() {
     cx.simulate_resize(gpui::size(px(580.), px(2400.)));
     cx.run_until_parked();
     let page = cx.update(|_, cx| frame.read(cx).0.clone());
+    let first = cx.debug_bounds("record-mode-0").unwrap();
+    let last = cx.debug_bounds("record-mode-2").unwrap();
+    assert!(first.bottom() < last.top());
+    cx.simulate_resize(gpui::size(px(680.), px(2400.)));
+    cx.run_until_parked();
+    let first = cx.debug_bounds("record-mode-0").unwrap();
+    let last = cx.debug_bounds("record-mode-2").unwrap();
+    assert_eq!(first.top(), last.top());
+    assert!(first.right() < last.left() && last.right() <= px(680.));
     let before = cx.debug_bounds("rec-filter").unwrap();
     click(cx, "rec-filter");
     assert_eq!(before, cx.debug_bounds("rec-filter").unwrap());
     let bounds = cx.debug_bounds("filter-panel").unwrap();
-    assert!(bounds.right() < px(580.) && bounds.bottom() < px(2400.));
+    assert!(bounds.right() < px(680.) && bounds.bottom() < px(2400.));
     cx.simulate_keystrokes("down escape");
     cx.run_until_parked();
     cx.update(|w, cx| {

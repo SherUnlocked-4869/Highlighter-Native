@@ -195,8 +195,7 @@ impl Home {
             return self.spot(
                 NAME,
                 div().child(
-                    control("expand-style", "高级 · 自定义 CSS", false)
-                        .tab_index(0)
+                    disclosure("expand-style", "高级 · 自定义 CSS", false)
                         .on_click(cx.listener(|home, _, w, cx| home.expand_css(w, cx))),
                 ),
             );
@@ -209,8 +208,7 @@ impl Home {
                 label(NAME, help)
                     .when(!required, |d| {
                         d.child(
-                            control("collapse-style", "收起高级选项", false)
-                                .tab_index(0)
+                            disclosure("collapse-style", "收起高级选项", true)
                                 .mt(px(8.))
                                 .on_click(cx.listener(|home, _, _, cx| {
                                     home.general.style.expanded = false;

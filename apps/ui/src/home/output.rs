@@ -197,10 +197,9 @@ impl Home {
                 }
             }))
             .child(folder.path.clone());
-        let picker = control(("choose-output-folder", kind as usize), "选择", false)
+        let picker = action_button(("choose-output-folder", kind as usize), tr("选择").into(), false, !folder.picking)
             .aria_label(tr(kind.prompt()))
             .flex_none()
-            .when(folder.picking, |b| b.opacity(0.55))
             .when(!folder.picking, |b| {
                 b.tab_index(0)
                     .on_click(cx.listener(move |home, _, w, cx| home.choose_output(kind, w, cx)))

@@ -355,7 +355,7 @@ fn card(index: usize, reading: Reading<'_>, compact: bool) -> Div {
 }
 
 impl Render for Page {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let reading = self.readings.reading;
         let compact = general::compact();
         let mut messages = Vec::new();
@@ -374,31 +374,24 @@ impl Render for Page {
                 messages.push(message);
             }
         }
-        let refresh = control(
+        let refresh = action_button(
             "battery-refresh",
-            if reading { "读取中…" } else { "刷新" },
+            tr(if reading { "读取中…" } else { "刷新" }).into(),
             false,
+            !reading,
         )
-        .track_focus(&self.refresh)
-        .focus_visible(|v| v.border_color(rgb(0x155fb0)))
-        .when(reading, |v| v.opacity(0.65))
         .when(!reading, |v| {
-            v.on_click(cx.listener(|this, _, _, cx| this.request(true, cx)))
+            v.track_focus(&self.refresh)
+                .on_click(cx.listener(|this, _, _, cx| this.request(true, cx)))
         });
         let header = div()
             .flex()
             .items_center()
             .justify_between()
             .gap(px(10.))
-            .child(
-                div()
-                    .min_w_0()
-                    .text_size(px(24.))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .child(tr("设备电量")),
-            )
+            .child(page_heading(tr("设备电量"), window_frame::breakpoint_width(w).into()))
             .child(refresh);
-        let mut page = div().flex().flex_col().w_full().gap(px(14.)).child(header);
+        let mut page = div().flex().flex_col().w_full().gap(px(10.)).child(header);
         if !devices.is_empty() {
             page = page.child(
                 div()

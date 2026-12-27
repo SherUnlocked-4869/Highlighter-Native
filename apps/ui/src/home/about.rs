@@ -313,12 +313,8 @@ impl Page {
 impl Render for Page {
     fn render(&mut self, _w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let busy = self.busy.is_some();
-        let check = control("update-check", "保存并检查更新", !busy).tab_index(0);
-        let check = if busy {
-            check.tab_stop(false).opacity(0.55).cursor_default()
-        } else {
-            check.on_click(cx.listener(|this, _, _, cx| this.check(cx)))
-        };
+        let check = action_button("update-check", tr("保存并检查更新").into(), true, !busy)
+            .when(!busy, |d| d.on_click(cx.listener(|this, _, _, cx| this.check(cx))));
         let mut actions = div()
             .flex()
             .items_center()
@@ -326,20 +322,16 @@ impl Render for Page {
             .gap(px(8.))
             .child(check);
         if self.available && self.downloaded.is_none() {
-            let download = control("update-download", "下载并校验", !busy).tab_index(0);
-            actions = actions.child(if busy {
-                download.tab_stop(false).opacity(0.55).cursor_default()
-            } else {
-                download.on_click(cx.listener(|this, _, _, cx| this.download(cx)))
-            });
+            actions = actions.child(
+                action_button("update-download", tr("下载并校验").into(), true, !busy)
+                    .when(!busy, |d| d.on_click(cx.listener(|this, _, _, cx| this.download(cx)))),
+            );
         }
         if self.downloaded.is_some() {
-            let install = control("update-install", "安装更新", !busy).tab_index(0);
-            actions = actions.child(if busy {
-                install.tab_stop(false).opacity(0.55).cursor_default()
-            } else {
-                install.on_click(cx.listener(|this, _, w, cx| this.install(w, cx)))
-            });
+            actions = actions.child(
+                action_button("update-install", tr("安装更新").into(), true, !busy)
+                    .when(!busy, |d| d.on_click(cx.listener(|this, _, w, cx| this.install(w, cx)))),
+            );
         }
         let state = match self.busy {
             Some(Busy::Check) => Some("正在检查更新…"),
@@ -357,8 +349,7 @@ impl Render for Page {
         if self.expanded || required {
             if !required {
                 actions = actions.child(
-                    control("collapse-source", "收起高级选项", false)
-                        .tab_index(0)
+                    disclosure("collapse-source", "收起高级选项", true)
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.expanded = false;
                             cx.notify();
@@ -400,8 +391,7 @@ impl Render for Page {
         } else {
             group = group.child(
                 div().py(px(6.)).child(
-                    control("expand-source", "高级 · 更新源地址", false)
-                        .tab_index(0)
+                    disclosure("expand-source", "高级 · 更新源地址", false)
                         .on_click(cx.listener(|this, _, w, cx| this.expand_source(w, cx))),
                 ),
             );

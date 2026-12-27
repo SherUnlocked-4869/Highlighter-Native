@@ -729,7 +729,7 @@ impl Editor {
                     .on_click(cx.listener(move |this, _, w, cx| this.request(i, Some(j), w, cx))),
                 )
                 .child(
-                    control("edit", if open { "收起" } else { "编辑" }, open)
+                    disclosure("edit", if open { "收起" } else { "编辑" }, open)
                         .px_2()
                         .on_click(cx.listener(toggle)),
                 );

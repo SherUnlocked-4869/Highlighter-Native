@@ -147,21 +147,12 @@ impl Usage {
     }
 
     pub(super) fn trend_metrics(&self, detail: bool, cx: &mut Context<Self>) -> Div {
-        let mut metrics = div().flex().flex_wrap().items_center().min_w_0().gap(px(2.))
-            .p(px(3.)).rounded(px(9.)).bg(rgb(0xf1f5fa));
+        let mut metrics = segments().min_w_0();
         for (i, metric) in TrendMetric::ALL.into_iter().enumerate() {
             let id = if detail { "usage-detail-metric" } else { "usage-trend-metric" };
             let active = self.trend_metric == metric;
             let text = u(metric.label());
-            let button = div().id((id, i)).role(Role::Button).aria_label(text.clone())
-                .aria_toggled(if active { Toggled::True } else { Toggled::False })
-                .tab_index(0).flex().items_center().justify_center().px(px(7.)).h(px(26.))
-                .rounded(general::edge(6.)).cursor_pointer().text_size(px(12.)).text_color(muted())
-                .border_1().border_color(gpui::transparent_black())
-                .font_weight(FontWeight::MEDIUM)
-                .when(active, |d| d.bg(rgb(0xffffff)).text_color(primary()).shadow_sm())
-                .hover(|d| d.bg(rgb(0xe8f1fb)).text_color(primary())).focus_visible(|d| d.border_color(ink()))
-                .child(text)
+            let button = segment((id, i), text, active).px(px(7.)).h(px(26.)).text_size(px(12.))
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.trend_metric = metric;
                     this.trend_cursor = None;

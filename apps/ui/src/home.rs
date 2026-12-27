@@ -84,6 +84,8 @@ pub(super) fn open(cx: &mut App) -> gpui::Task<()> {
 
 mod capture;
 mod chrome;
+mod controls;
+use controls::{disclosure, page_heading, segment, segments};
 mod shots;
 use highlighter_host::gallery;
 mod custom;
@@ -1168,7 +1170,7 @@ impl Render for Home {
                 div()
                     .flex().items_center().justify_between()
                     .mb(px(10.))
-                    .child(div().text_size(px(if width < 800. { 20. } else { 22. })).font_weight(gpui::FontWeight::SEMIBOLD).child(heading))
+                    .child(page_heading(heading, width))
                     .when(self.page == 0 && self.tab != SHORTCUTS_TAB, |d| d.child(
                         div().id("manage-shortcuts").role(Role::Button).tab_index(0)
                             .aria_label(tr("管理快捷键")).flex().items_center().gap(px(7.)).cursor_pointer()

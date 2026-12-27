@@ -163,8 +163,7 @@ impl Usage {
             .child(button("usage-modal-close", u("config.usage.trend.close"), false, true)
                 .track_focus(&self.close_focus).focus_visible(|d| d.border_color(accent()))
                 .on_click(cx.listener(|this, _, w, cx| this.close_detail(w, cx))));
-        let mut scale = div().flex().items_center().gap(px(2.)).p(px(2.))
-            .rounded(px(8.)).bg(rgb(0xeef3f8));
+        let mut scale = segments();
         for (i, (step, key)) in [
             (ModalGranularity::Hour, "config.usage.trend.granularity-hour"),
             (ModalGranularity::Day, "config.usage.trend.granularity-day"),

@@ -215,11 +215,10 @@ impl Dialog {
         let (label, mut body) = match self {
             Self::Add(add) => {
                 let query = value(&add.filter, cx).to_lowercase();
-                let groups = line().flex_wrap().gap(px(4.)).children(
+                let groups = segments().children(
                     presets::GROUPS.iter().enumerate().map(|(k, &label)| {
-                        control(("group", k), label, add.group == k)
+                        segment(("group", k), tr(label), add.group == k)
                             .px_2()
-                            .h(px(28.))
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 if let Some(Dialog::Add(a)) = &mut this.dialog {
                                     a.group = k;
@@ -489,9 +488,8 @@ impl Catalog {
                 });
             list = list.child(option);
         }
-        let apply = control("import", "导入所选模型", true)
+        let apply = action_button("import", tr("导入所选模型").into(), true, total > 0)
             .child(format!("（{total}）"))
-            .when(total == 0, |d| d.opacity(0.5))
             .when(total > 0, |d| {
                 d.on_click(cx.listener(|this, _, w, cx| this.import(w, cx)))
             });

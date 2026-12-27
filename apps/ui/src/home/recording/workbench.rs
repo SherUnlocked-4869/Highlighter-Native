@@ -24,6 +24,7 @@ fn strong(text: String) -> Div {
         .child(text)
 }
 fn card(id: &'static str, index: usize, name: String, selected: bool) -> Stateful<Div> {
+    let t = general::colors();
     div()
         .id((id, index))
         .role(Role::Button)
@@ -38,9 +39,13 @@ fn card(id: &'static str, index: usize, name: String, selected: bool) -> Statefu
         .cursor_pointer()
         .rounded(general::radius())
         .border_1()
-        .border_color(rgb(if selected { 0x155fb0 } else { 0xd7e1ec }))
-        .bg(rgb(if selected { 0xe5f1ff } else { 0xfafcfe }))
-        .hover(|v| v.border_color(rgb(0x4184cd)))
+        .border_color(rgb(0xd7e1ec))
+        .bg(rgb(0xffffff))
+        .when(selected, |d| {
+            d.bg(gpui::rgb(t.selected)).text_color(selected_text()).border_color(field_focus_color())
+        })
+        .hover(|v| v.border_color(field_focus_color()))
+        .focus_visible(move |v| v.border_color(gpui::rgb(if selected { t.selected_ink } else { t.ink })))
 }
 fn badge(label: &'static str) -> Div {
     note(label)
@@ -48,8 +53,8 @@ fn badge(label: &'static str) -> Div {
         .rounded_md()
         .px(px(6.))
         .py(px(2.))
-        .bg(rgb(0xe5f1ff))
-        .text_color(rgb(0x155fb0))
+        .bg(gpui::rgb(general::colors().selected))
+        .text_color(selected_text())
 }
 fn display_name(index: usize, display: &host_recording::MonitorInfo) -> String {
     if display.name.is_empty() {
@@ -106,7 +111,8 @@ impl Page {
     }
 
     pub(super) fn mode_cards(&self, width: f32, cx: &mut Context<Self>) -> Div {
-        let mut cards = grid(width, 254., 2);
+        let mut cards = div().grid().grid_cols(if width >= 552. { 3 } else { 1 })
+            .gap(px(10.)).w_full();
         for (index, (mode, glyph, label, hint)) in [
             ("region", "\u{e8c8}", "区域录制", "框选屏幕的一部分"),
             ("display", "\u{e7f4}", "全屏录制", "录制一台显示器"),
@@ -121,19 +127,14 @@ impl Page {
                     .flex_row()
                     .items_center()
                     .gap(px(10.))
-                    .bg(rgb(if active { 0xe5f1ff } else { 0xffffff }))
-                    .when(active, |v| v.border_color(super::super::field_focus_color()))
-                    .child(icon(glyph).text_size(px(21.)).text_color(rgb(if active {
-                        0x155fb0
-                    } else {
-                        0x486783
-                    })))
+                    .debug_selector(|| format!("record-mode-{index}"))
+                    .child(icon(glyph).text_size(px(21.)).when(active, |d| d.text_color(selected_text())))
                     .child(
                         div()
                             .flex_1()
                             .min_w_0()
                             .child(strong(tr(label).to_owned()))
-                            .child(note(hint)),
+                            .child(note(hint).when(active, |d| d.text_color(selected_text()))),
                     )
                     .on_click(cx.listener(move |this, _, _, cx| this.select_mode(mode, cx))),
             );
@@ -192,7 +193,7 @@ impl Page {
                 cards = cards.child(
                     card("record-window", index, item.title.clone(), selected)
                         .child(strong(item.title.clone()))
-                        .child(note(meta).truncate())
+                        .child(note(meta).truncate().when(selected, |d| d.text_color(selected_text())))
                         .when(selected, |card| card.child(row().child(badge("已选中"))))
                         .on_click(cx.listener(move |this, _, _, cx| this.select_window(index, cx))),
                 );
@@ -211,7 +212,7 @@ impl Page {
                         .child(note(format!(
                             "{} × {}  ·  {}%",
                             item.width, item.height, item.scale_percent
-                        )))
+                        )).when(selected, |d| d.text_color(selected_text())))
                         .child(
                             row()
                                 .when(item.primary, |line| line.child(badge("主屏")))
@@ -241,12 +242,11 @@ impl Page {
             .child(
                 row()
                     .child(
-                        search::mark(self.hit.as_ref(), &["选择录制保存目录"], control("record-choose-dir", "选择录制保存目录", false))
-                            .tab_index(0)
-                            .when(self.picking_directory, |button| button.opacity(0.55))
-                            .on_click(
-                                cx.listener(|this, _, w, cx| this.choose_save_directory(w, cx)),
-                            ),
+                        search::mark(self.hit.as_ref(), &["选择录制保存目录"], action_button(
+                            "record-choose-dir", tr("选择录制保存目录").into(), false, !self.picking_directory,
+                        )).when(!self.picking_directory, |button| {
+                            button.on_click(cx.listener(|this, _, w, cx| this.choose_save_directory(w, cx)))
+                        }),
                     )
                     .child(
                         search::mark(self.hit.as_ref(), &["打开保存目录"], control("record-open-dir", "打开保存目录", false))
@@ -293,18 +293,17 @@ impl Page {
     pub(super) fn history_cards(&mut self, width: f32, cx: &mut Context<Self>) -> Div {
         let all = self.history_all;
         let filter = self.history_filter;
-        let mut bar = row();
+        let mut scope = segments();
         for (i, (selected, label)) in [(false, "最近"), (true, "全部")].into_iter().enumerate()
         {
-            bar = bar.child(
-                control(("rec-scope", i), label, all == selected)
-                    .tab_index(0)
+            scope = scope.child(
+                segment(("rec-scope", i), tr(label), all == selected)
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.change_history(selected, filter, 0, cx)
                     })),
             );
         }
-        bar = bar.child(div().flex_1());
+        let mut bar = row().child(scope).child(div().flex_1());
         let modes = [
             ("", "全部类型"),
             ("display", "全屏录制"),
