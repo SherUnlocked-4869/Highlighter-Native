@@ -1,5 +1,19 @@
 # 开发进度 · Windows 11 x64
 
+<a id="github-first-three-20261227"></a>
+## 2026-12-27 · GitHub 调研前三批 28 项
+
+**授权和顺序**　用户要求将[调研排序](github-exploration-20261227/README.md#all)前三批共 8 + 10 + 10 项全部先纳入开发计划，再直接并行开发。基于 `1e6a316`，先行提交 `aed3ce4` 的[总计划](github-exploration-20261227/development-plan.md)和三份分项设计，随后完成四路实现并交叉复核。[逐项提交和复验条件](github-exploration-20261227/validation.md)按原始顺序登记。后两批未开发。
+
+- [桌面和本地搜索 7 项](github-exploration-20261227/validation-desktop.md)　复制文件、保留 JSON 拼写、托盘提示与穿透定位、隐藏缓存、附件暂存、快捷键诊断、名称预演。
+- [待办与文本 6 项](github-exploration-20261227/validation-text.md)　通知时间依据、剪贴板比较、翻译核对、本地时间、重复预演、划词单位换算。
+- [截图历史 5 项](github-exploration-20261227/validation-gallery.md)　普通预览可取消、竖长图分页、核对待办引用、编号拼图、按色读图。另补了换版和另存竞争回归、4K 合成图逐像素核对。
+- [表格、识字、截图与录屏 10 项](github-exploration-20261227/validation-native.md)　表格保值和行列跟读、单图仔细识字、按位置选码、长贴图翻页交界、两色比较、像素间距、联合查停顿、剪辑章节和原片标记间隔。
+
+**验证**　产品源码 `35b2aa438585`。全目标编译检查与 Release 构建通过。Debug 1,215 通过、35 默认忽略，Release 1,215 通过、38 默认忽略，失败均为 0。另测 GPUI 145 项和 Release 合成音视频 8 项，均通过。启动产品的两组集成测试只编译。Clippy 162 条不同警告均未定位到增改行。新增 68 个 Rust 文件格式检查通过，40 个既有文件仍有格式差异。详见[范围、可选测试与限制](github-exploration-20261227/validation.md#合并验证)。
+
+**交付**　未改版本、制包、安装、启动产品、访问设备、调用真实模型或推送。最近[安装包 0.9.4.8](#todo-transfer-setup-20261227)早于本轮和下方的原清单改动。已补[操作说明](tools-guide.txt)与[离线实机复验样本](github-exploration-20261227/samples.html)。新构建的真实输入、性能与界面效果均待确认。
+
 <a id="todo-list-completions-20261227"></a>
 ## 2026-12-27 · 原清单保留已完成任务
 
