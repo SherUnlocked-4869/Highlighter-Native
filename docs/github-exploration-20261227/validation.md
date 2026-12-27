@@ -6,7 +6,7 @@
 
 [Windows x64 Setup](../../dist/history/0.9.4-20261227.1856.00009/Highlighter-Native-Setup-0.9.4-x64.exe) 的构建号为 `20261227.1856.00009`，制包源码 `573ef868f0f8`，包含[原清单已完成分组](../progress.md#todo-list-completions-20261227)。上一版 [0.9.4.8](../progress.md#todo-transfer-setup-20261227) 不含这些改动。未安装、启动产品、推送或运行远端 CI。
 
-**安装包之后的界面修订**　[28 项界面复核和 7 张样图](interface/README.md)记录了表格预览、取色和量间距等后续调整。这里的 0.9.4.9 不含这些修订。
+**界面修订已纳入 [0.9.4.10](../progress.md#github-ui-setup-20261227)**　复验表格预览、取色和量间距请使用新包，参见[28 项界面复核和 7 张样图](interface/README.md)。上面的 0.9.4.9 不含这些修订。
 
 ## 先从哪里试
 
