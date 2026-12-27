@@ -1,7 +1,6 @@
 //! Manual, versioned CNY prices. Missing prices are never treated as zero.
 use super::time;
 use super::types::{PriceVersion, Totals};
-use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 
 pub const MAX_PRICES: usize = 100;
@@ -137,26 +136,6 @@ impl PriceTable {
                 + totals.cached_input_tokens as f64 * price.cached
                 + totals.output_tokens as f64 * price.output
         ) / 1_000_000.0)
-    }
-}
-
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-#[serde(default)]
-pub struct CostFields {
-    pub cost_cny: Option<f64>,
-    pub unpriced_models: u64,
-}
-
-impl CostFields {
-    pub fn add(&mut self, cost: Option<f64>, model: &str, unpriced: &mut BTreeSet<String>) {
-        match cost {
-            Some(value) => self.cost_cny = Some(self.cost_cny.unwrap_or(0.0) + value),
-            None => { unpriced.insert(model.to_owned()); }
-        }
-    }
-    pub fn finish(mut self, unpriced: &BTreeSet<String>) -> Self {
-        self.unpriced_models = unpriced.len() as u64;
-        self
     }
 }
 

@@ -17,7 +17,7 @@ pub mod time;
 pub mod types;
 pub use details::{ActivityRow, DetailStatus, DetailsIndex, SessionBucket};
 pub use store::{CachedFile, SourceCache, Store, StoreError, UsageData};
-pub use pricing::{CostFields, CostState, PriceError, PriceTable, cost_state, validate_prices};
+pub use pricing::{CostState, PriceError, PriceTable, cost_state, validate_prices};
 pub use query::QuerySpec;
 pub use scan::{ParsedFile, ScanEnv, ScanProgress, ScanReport, scan_all, scan_source};
 pub use time::{DayRange, Period, RangeError, TimeZone};
