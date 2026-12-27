@@ -1,6 +1,8 @@
 pub(super) use platform_win::selection::Target;
 use platform_win::selection::{Tool, ToolbarSettings};
 use std::sync::OnceLock;
+#[path = "units.rs"]
+pub(super) mod units;
 
 // A toolbar process handles a single selection. Labels stay bound to its
 // validated snapshot for both hit testing and painting.
@@ -48,6 +50,7 @@ impl Area {
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(super) enum Action {
     Copy,
+    Convert(u8),
     Search,
     Translate,
     ImageTranslate,
@@ -109,6 +112,7 @@ impl Action {
     pub fn text(self, selection: &str) -> Option<String> {
         match self {
             Self::Copy => Some(selection.to_owned()),
+            Self::Convert(i) => Some(units::choices(selection)?.get(i as usize)?.text()),
             Self::SingleLine => Some(
                 selection
                     .split(['\r', '\n', '\u{85}', '\u{2028}', '\u{2029}'])
@@ -149,6 +153,7 @@ pub(super) struct Layout {
     anchor: Option<Anchor>,
     preview_lines: usize,
     preview_width: i32,
+    conversions: Option<([units::Label; 2], i32)>,
 }
 impl Layout {
     const INSET: i32 = 6;
@@ -163,6 +168,7 @@ impl Layout {
             anchor: None,
             preview_lines: 0,
             preview_width: 0,
+            conversions: None,
         }
     }
 
@@ -202,12 +208,61 @@ impl Layout {
     pub fn width(self) -> i32 {
         let buttons =
             self.buttons().map(|(_, area, _)| area.2).max().unwrap_or(0) + self.px(Self::INSET);
-        buttons.max(self.preview_width)
+        let values = self
+            .conversions
+            .map_or(0, |(_, w)| 2 * w + self.px(2 * Self::INSET + 6));
+        buttons.max(self.preview_width).max(values)
     }
     pub fn height(self) -> i32 {
         self.buttons().map(|(_, area, _)| area.3).max().unwrap_or(0)
             + self.px(Self::INSET)
             + self.preview_height()
+            + if self.conversions.is_some() {
+                self.px(self.button_height + 6)
+            } else {
+                0
+            }
+    }
+
+    /// Supplement an already fitted layout. Do not wrap or move any original
+    /// button within the strip in order to accommodate a conversion.
+    pub fn with_conversions(
+        self,
+        work: Area,
+        selection: Area,
+        labels: [units::Label; 2],
+        widest: i32,
+    ) -> Option<(Self, Area)> {
+        if !(1..=self.px(540)).contains(&widest)
+            || !self.buttons().any(|(a, _, _)| a == Action::Copy)
+        {
+            return None;
+        }
+        let layout = Self {
+            conversions: Some((labels, widest + self.px(44))),
+            ..self
+        };
+        let area = layout.position(work, selection)?;
+        (!super::intersects(area, selection)).then_some((layout, area))
+    }
+
+    pub fn conversions(self) -> impl Iterator<Item = (Action, Area, units::Label)> {
+        self.conversions
+            .into_iter()
+            .flat_map(move |(labels, width)| {
+                let gap = self.px(6);
+                let left = (self.width() - 2 * width - gap) / 2;
+                let bottom = self.height() - self.preview_height() - self.px(Self::INSET);
+                let top = bottom - self.px(self.button_height);
+                labels.into_iter().enumerate().map(move |(i, text)| {
+                    let x = left + i as i32 * (width + gap);
+                    (
+                        Action::Convert(i as u8),
+                        Area(x, top, x + width, bottom),
+                        text,
+                    )
+                })
+            })
     }
 
     pub fn fit(self, work: Area, selection: Area) -> Option<(Self, Area)> {
@@ -274,9 +329,13 @@ impl Layout {
     }
 
     pub fn hit(self, x: i32, y: i32) -> Option<Action> {
-        self.buttons().find_map(|(action, Area(l, t, r, b), _)| {
+        let hit = |(action, Area(l, t, r, b))| {
             ((l..r).contains(&x) && (t..b).contains(&y)).then_some(action)
-        })
+        };
+        self.buttons()
+            .map(|(a, r, _)| (a, r))
+            .find_map(hit)
+            .or_else(|| self.conversions().map(|(a, r, _)| (a, r)).find_map(hit))
     }
 
     pub fn buttons(self) -> impl Iterator<Item = (Action, Area, &'static str)> {
@@ -366,6 +425,64 @@ impl Layout {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn conversion_hits_keep_regular_buttons_and_ocr_preview_separate() {
+        for dpi in [96, 120, 144, 192, 288] {
+            let work = Area(-3200, -80, 0, 1600);
+            let source = Area(-1700, 700, -1500, 750);
+            let (base, _) = Layout::new(dpi, true)
+                .with_preview(1, 220)
+                .fit(work, source)
+                .unwrap();
+            let values = units::choices("5 MiB").unwrap();
+            let (layout, area) = base
+                .with_conversions(work, source, values, base.px(122))
+                .unwrap();
+            assert!(work.contains(area) && !crate::intersects(area, source));
+            assert_eq!(
+                base.buttons().collect::<Vec<_>>(),
+                layout.buttons().collect::<Vec<_>>()
+            );
+            assert_eq!(layout.conversions().count(), 2);
+            for (action, rect, label) in layout.conversions() {
+                assert_eq!(layout.hit(rect.0, rect.1), Some(action));
+                assert_eq!(layout.hit(rect.2 - 1, rect.3 - 1), Some(action));
+                assert_eq!(layout.hit(rect.2, rect.1), None);
+                assert!(
+                    layout
+                        .hit(rect.0, layout.height() - layout.preview_height())
+                        .is_none()
+                );
+                assert!(!action.uses_panel() && action.answer().is_none());
+                assert_eq!(action.text("5 MiB"), Some(label.text()));
+                assert!(action.text("5 Mb").is_none());
+            }
+        }
+        assert!(Action::Convert(2).text("2 GB").is_none());
+    }
+
+    #[test]
+    fn conversions_never_force_an_offscreen_or_disabled_copy_action() {
+        let values = units::choices("5 MiB").unwrap();
+        let small = Area(0, 0, 255, 200);
+        let source = Area(10, 100, 60, 120);
+        let (layout, _) = Layout::new(96, false).fit(small, source).unwrap();
+        assert!(
+            layout
+                .with_conversions(small, source, values, 144)
+                .is_none()
+        );
+        assert_eq!(layout.conversions().count(), 0);
+        let mut settings = ToolbarSettings::default();
+        settings.toggle(Tool::Copy);
+        let disabled = Layout::new(96, true).with_options(settings.encode() as usize);
+        assert!(
+            disabled
+                .with_conversions(Area(0, 0, 1920, 1080), source, values, 90)
+                .is_none()
+        );
+    }
 
     #[test]
     fn keyboard_a_side_placement_and_compact_buttons_stay_clear_at_200_percent() {

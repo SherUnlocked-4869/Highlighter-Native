@@ -1,4 +1,4 @@
-use super::model::{Action, Anchor, Area, Layout, Target};
+use super::model::{Action, Anchor, Area, Layout, Target, units};
 use super::watch::Source;
 use platform_win::appearance::ToolbarTheme;
 use std::{
@@ -304,7 +304,19 @@ impl Tooltips {
                 return None;
             }
             let mut labels = Vec::new();
-            for (index, (_, Area(left, top, right, bottom), label)) in layout.buttons().enumerate()
+            let hints = layout.conversions().map(|(action, rect, _)| {
+                (
+                    action,
+                    rect,
+                    platform_win::locale::pick(
+                        "复制换算结果，按住 Shift 标记跳过历史",
+                        "Copy conversion. Hold Shift to skip history",
+                        "複製換算結果，按住 Shift 標記跳過歷史",
+                    ),
+                )
+            });
+            for (index, (_, Area(left, top, right, bottom), label)) in
+                layout.buttons().chain(hints).enumerate()
             {
                 let mut text = platform_win::wide(label);
                 let info = TTTOOLINFOW {
@@ -333,6 +345,23 @@ impl Tooltips {
 }
 
 pub(super) struct Bar(pub HWND, Option<Tooltips>);
+
+fn converted_layout(
+    layout: Layout,
+    work: Area,
+    bounds: Area,
+    text: &str,
+) -> Option<(Layout, Area)> {
+    let labels = units::choices(text)?;
+    // A wrapped or truncated number must not become a clipboard action.
+    let lines = format!("{}\n{}", labels[0].text(), labels[1].text());
+    let (measured, widest) = paint::preview(layout, &lines)?;
+    if measured.len() != 2 {
+        return None;
+    }
+    layout.with_conversions(work, bounds, labels, widest)
+}
+
 impl Drop for Bar {
     fn drop(&mut self) {
         PREVIEW.with_borrow_mut(Vec::clear);
@@ -440,7 +469,7 @@ impl Bar {
             connected,
             Some(proc),
             selection.toolbar_anchor(),
-            selection.is_optical().then_some(selection.text.as_str()),
+            Some((selection.text.as_str(), selection.is_optical())),
         )
         .or_else(|| {
             PREVIEW.with_borrow_mut(Vec::clear);
@@ -482,7 +511,7 @@ impl Bar {
         connected: bool,
         procedure: WNDPROC,
         anchor: Option<Anchor>,
-        preview: Option<&str>,
+        content: Option<(&str, bool)>,
     ) -> Option<Self> {
         unsafe {
             let handle = MonitorFromPoint(
@@ -509,13 +538,18 @@ impl Bar {
                 .with_button_height(THEME.with(|theme| theme.side))
                 .with_options(options)
                 .with_anchor(anchor);
-            if let Some(text) = preview {
+            if let Some((text, true)) = content {
                 let (lines, width) = paint::preview(layout, text)?;
                 layout = layout.with_preview(lines.len(), width);
                 layout.buttons().next()?;
                 PREVIEW.set(lines);
             }
-            let (layout, area) = layout.fit(Area(w.left, w.top, w.right, w.bottom), bounds)?;
+            let work = Area(w.left, w.top, w.right, w.bottom);
+            let (layout, area) = layout.fit(work, bounds)?;
+            let (layout, area) = content
+                .and_then(|(text, _)| converted_layout(layout, work, bounds, text))
+                .filter(|(_, area)| monitor.contains(*area))
+                .unwrap_or((layout, area));
             if !monitor.contains(area) {
                 return None;
             }

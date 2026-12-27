@@ -140,7 +140,7 @@ fn glyph(action: Action, x: f32, y: f32) -> f32 {
         d.abs() - 0.56
     };
     match action {
-        Action::Copy => frame(10., 6., 5.5).min(stroke(&[
+        Action::Copy | Action::Convert(_) => frame(10., 6., 5.5).min(stroke(&[
             (2.6, 4.5),
             (1.5, 4.5),
             (0.5, 5.5),
@@ -207,8 +207,7 @@ fn glyph(action: Action, x: f32, y: f32) -> f32 {
         Action::Collect => frame(8., 8., 6.5)
             .min(stroke(&[(5., 8.), (11., 8.)]))
             .min(stroke(&[(8., 5.), (8., 11.)])),
-        Action::Todo => ring(8., 8., 7.)
-            .min(stroke(&[(4., 8.), (7., 11.), (12., 5.5)])),
+        Action::Todo => ring(8., 8., 7.).min(stroke(&[(4., 8.), (7., 11.), (12., 5.5)])),
         Action::Close => f32::INFINITY,
     }
 }
@@ -404,6 +403,27 @@ fn paint(dc: HDC, canvas: &mut Canvas<'_>, view: View, theme: ToolbarTheme) -> b
                 });
             }
             let mut previous: Option<(Action, Area)> = None;
+            for (action, area, label) in view.layout.conversions() {
+                let hover = view.hover == Some(action);
+                let pressed = view.pressed.is_some_and(|p| p.action == action);
+                let button = theme.button(false, true, hover, pressed, false);
+                canvas.pill(
+                    area,
+                    px(theme.button_radius),
+                    border,
+                    button.edge,
+                    button.fill,
+                );
+                let top = (area.1 + area.3 - px(16)) / 2;
+                canvas.icon(action, area.0 + px(9), top, px(16), button.ink);
+                labels.push((
+                    platform_win::wide(&label.text()),
+                    Area(area.0 + px(30), area.1, area.2 - px(8), area.3),
+                    button.ink,
+                    font,
+                    DT_CENTER | single,
+                ));
+            }
             for (action, area, text) in view.layout.buttons() {
                 let middle = (area.1 + area.3) / 2;
                 if let Some((before, rect)) = previous
@@ -685,6 +705,45 @@ mod tests {
                 assert_eq!(at(search.0 + px(3)), 0xff000000 | fill);
                 assert_eq!(at(divider), 0xff000000 | tones.divider);
                 assert_eq!(at(translate.0 + px(3)), 0xff000000 | tones.surface);
+            }
+        }
+    }
+
+    #[test]
+    fn conversions_paint_clickable_values_with_ocr_and_honor_private_release() {
+        let work = Area(-1800, 0, 0, 1080);
+        let source = Area(-900, 520, -780, 560);
+        for (dpi, dark) in [(96, false), (144, true), (192, false)] {
+            let tones = Tones::resolve(dark, 0x7357bf);
+            let theme = ToolbarTheme::new(tones, 10, true);
+            let base = Layout::new(dpi, true).with_button_height(theme.side);
+            let (lines, width) = preview(base, "5 MiB").unwrap();
+            let base = base.with_preview(lines.len(), width);
+            let (layout, area) = converted_layout(base, work, source, "5 MiB").unwrap();
+            assert!(work.contains(area));
+            assert!(converted_layout(base, work, source, "5 Mb").is_none());
+            PREVIEW.set(lines);
+            let frame = pixels(
+                View {
+                    layout,
+                    ..VIEW.get()
+                },
+                theme,
+            );
+            PREVIEW.with_borrow_mut(Vec::clear);
+            for (action, rect, label) in layout.conversions() {
+                let hit = layout.hit((rect.0 + rect.2) / 2, (rect.1 + rect.3) / 2);
+                let choice = Choice {
+                    action,
+                    private: true,
+                };
+                assert!(choice.released(hit, true) == Some(choice));
+                assert!(choice.released(hit, false) == Some(Choice::CANCEL));
+                assert!(choice.released(Some(Action::Copy), true).is_none());
+                assert_eq!(action.text("5 MiB"), Some(label.text()));
+                let y = (rect.1 + rect.3) / 2;
+                let sample = frame[(y * layout.width() + rect.0 + layout.px(4)) as usize];
+                assert_eq!(sample, 0xff000000 | tones.selected);
             }
         }
     }
