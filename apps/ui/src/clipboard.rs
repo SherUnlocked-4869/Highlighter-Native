@@ -99,6 +99,7 @@ enum CopyMode {
     SkipHistory,
     Minimize,
     Selection,
+    Moment(bool),
 }
 impl CopyMode {
     fn with_shift(shift: bool) -> Self {
@@ -1169,7 +1170,8 @@ impl Panel {
                     // Copy and Paste share a row action. Only the button that
                     // armed this press may cancel it on an outside release.
                     if this.pending_copy.as_ref().is_some_and(|p| {
-                        p.action == action && (p.mode == CopyMode::Minimize) == paste
+                        p.action == action && !matches!(p.mode, CopyMode::Moment(_))
+                            && (p.mode == CopyMode::Minimize) == paste
                     }) {
                         this.pending_copy = None;
                     }
@@ -1195,6 +1197,17 @@ impl Panel {
     }
     fn arm_copy(&mut self, action: CopyAction, mode: CopyMode, w: &Window, cx: &mut Context<Self>) {
         self.pending_copy = None;
+        // In a conversion, Ctrl+Enter and the regular copy shortcuts must not
+        // paste or copy the entire original record. Ctrl+C still copies the selection.
+        if self.sheet.converting_time() && !matches!(mode, CopyMode::Moment(_) | CopyMode::Selection) {
+            self.status = locale::pick(
+                "请先收起时间换算，再复制或粘贴整条记录",
+                "Close the time conversion before copying or pasting the whole record",
+                "請先收起時間換算，再複製或貼上整條記錄",
+            );
+            cx.notify();
+            return;
+        }
         if isolated_mode()
             || self.merge.is_some()
             || self.publishing
@@ -1226,6 +1239,8 @@ impl Panel {
             .valid(self.selected, self.intent, self.visible_preview())
             && request.focus.is_focused(w)
             && self.search_ready(cx)
+            && (!matches!(request.mode, CopyMode::Moment(_))
+                || self.current_moment(request.action).is_some())
     }
     fn copy_now(&mut self, action: CopyAction, mode: CopyMode, w: &Window, cx: &mut Context<Self>) {
         if self.pending_copy.is_none() {
@@ -1246,6 +1261,10 @@ impl Panel {
             return;
         };
         if request.action != action || !self.copy_current(&request, w, cx) {
+            if matches!(request.mode, CopyMode::Moment(_)) {
+                self.copy_notice(action, "操作已变化，未复制");
+                cx.notify();
+            }
             return;
         }
         if request.mode != mode {
@@ -1260,6 +1279,8 @@ impl Panel {
         }
         let content = if mode == CopyMode::Selection {
             self.selected_text().map(Content::Text)
+        } else if matches!(mode, CopyMode::Moment(_)) {
+            self.current_moment(action).map(|s| Content::Text(s.to_owned()))
         } else {
             self.history
                 .get(action.row.id)
@@ -1277,7 +1298,7 @@ impl Panel {
                 let _ = this.update_in(cx, |this, w, cx| {
                     this.publishing = false;
                     if this.copy_current(&request, w, cx) {
-                        let private = request.mode == CopyMode::SkipHistory;
+                        let private = matches!(request.mode, CopyMode::SkipHistory | CopyMode::Moment(true));
                         let listening = this.recording.as_ref().map(|_| &this.read_access);
                         let published = prepared.and_then(|p| {
                             native::publish(p, &request.target, w, private, listening)

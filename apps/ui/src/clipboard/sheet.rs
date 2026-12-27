@@ -1,6 +1,7 @@
 use super::*;
 use gpui::{HighlightStyle, SharedString, StyledText};
 use std::ops::Range;
+mod moment;
 mod selection;
 
 pub(super) const MAX_HEIGHT: f32 = 0.62;
@@ -80,10 +81,12 @@ pub(super) struct Sheet {
     caret: usize,
     drag: Option<selection::Drag>,
     fixed_width: Option<gpui::Pixels>,
+    moment: Option<moment::Moment>,
 }
 
 impl Sheet {
     fn fill(&mut self, excerpt: Excerpt) {
+        self.moment = None;
         self.notice = excerpt.notice;
         self.hits = excerpt.hits;
         self.reveal = (!self.hits.is_empty()).then(|| Rc::new(Cell::new(true)));
@@ -106,6 +109,10 @@ impl Sheet {
     }
     fn range(&self) -> Range<usize> {
         self.anchor.min(self.caret)..self.anchor.max(self.caret)
+    }
+
+    pub(super) fn converting_time(&self) -> bool {
+        self.moment.is_some()
     }
 
     /// An excerpt is not the original record. Require a selection when the
@@ -307,6 +314,7 @@ impl Panel {
                 w.prevent_default();
                 w.focus(this.nav.handle(Stop::History), cx);
                 this.invalidate_intent();
+                this.sheet.moment = None;
                 this.sheet.reveal = None;
                 this.sheet.start_drag(e, layout.clone());
                 cx.notify();
@@ -368,6 +376,7 @@ impl Panel {
                         d.child(self.task_button(action, false, cx))
                     }),
             )
+            .when_some(self.moment_view(item, cx), |d, view| d.child(view))
             .child(
                 div()
                     .id(("detail-body", self.preview_revision))
@@ -625,6 +634,15 @@ impl Panel {
         let key = event.keystroke.key.as_str();
         let mods = event.keystroke.modifiers;
         let text = !self.sheet.text.is_empty();
+        if key == "escape" && !mods.modified() && self.sheet.moment.is_some() {
+            if !event.is_held {
+                self.invalidate_intent();
+                self.sheet.moment = None;
+                cx.notify();
+            }
+            cx.stop_propagation();
+            return true;
+        }
         if text
             && mods == Modifiers::control()
             && !self.search.focus_handle(cx).is_focused(w)
@@ -633,6 +651,7 @@ impl Panel {
             cx.stop_propagation();
             if key == "a" {
                 self.invalidate_intent();
+                self.sheet.moment = None;
                 self.sheet.drag = None;
                 self.sheet.anchor = 0;
                 self.sheet.caret = self.sheet.text.len();

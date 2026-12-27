@@ -21,7 +21,7 @@ pub(super) fn draft(text: &str) -> Result<Transfer, &'static str> {
     })
 }
 
-fn permitted(item: &Item, policy: &prefs::ClipboardPolicy) -> Result<(), &'static str> {
+pub(super) fn permitted(item: &Item, policy: &prefs::ClipboardPolicy) -> Result<(), &'static str> {
     if item.id == 0 || !matches!(item.kind(), Category::Text | Category::Link) {
         return Err("仅支持文字或链接");
     }
@@ -101,7 +101,12 @@ impl Panel {
             }))
     }
 
-    fn task_row(&self, action: RowAction, w: &Window, cx: &App) -> Result<&Item, &'static str> {
+    pub(super) fn text_row(
+        &self,
+        action: RowAction,
+        w: &Window,
+        cx: &App,
+    ) -> Result<&Item, &'static str> {
         if isolated_mode()
             || !w.is_window_active()
             || self.parked
@@ -126,7 +131,7 @@ impl Panel {
         w: &mut Window,
         cx: &mut Context<Self>,
     ) -> Result<(), &'static str> {
-        let item = self.task_row(action, w, cx)?;
+        let item = self.text_row(action, w, cx)?;
         let policy = prefs::ClipboardPolicy::load()?;
         permitted(item, &policy)?;
         if self.preview {
@@ -147,7 +152,7 @@ impl Panel {
             let _ = panel.update_in(cx, |this, w, cx| {
                 this.pending_task.take();
                 let show = || -> Result<(), &'static str> {
-                    let item = this.task_row(action, w, cx)?;
+                    let item = this.text_row(action, w, cx)?;
                     if this.preview
                         || item.source != source
                         || item.content != stored
