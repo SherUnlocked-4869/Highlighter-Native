@@ -109,9 +109,27 @@ impl Canvas {
 
     pub(super) fn magnify(&self, dc: HDC, start: Pt) {
         let a = self.selection;
-        let Some(((x, y), rect)) = self.lens(start, a) else {
+        let Some((point, rect)) = self.lens(start, a) else {
             return;
         };
+        self.paint_lens(dc, point, rect, &format!("{} × {}", a.w, a.h));
+    }
+
+    pub(super) fn measurement_lens(&self, point: Pt) -> Option<RECT> {
+        // Never magnify pixels hidden behind annotations.
+        if self.editor.marked() {
+            return None;
+        }
+        let a = Area {
+            x: point.0,
+            y: point.1,
+            w: 1,
+            h: 1,
+        };
+        self.lens(point, a).map(|(_, r)| r)
+    }
+
+    pub(super) fn paint_lens(&self, dc: HDC, (x, y): Pt, rect: RECT, caption: &str) {
         let (left, top) = (rect.left, rect.top);
         // Clip source explicitly so the centre marker never shifts at an edge.
         let sx = (x - SIDE / 2).max(0);
@@ -121,6 +139,14 @@ impl Canvas {
         let ix = left + SIDE / 2 * ZOOM;
         let iy = top + SIDE / 2 * ZOOM;
         unsafe {
+            let saved = SaveDC(dc);
+            if saved == 0 {
+                return;
+            }
+            SelectObject(dc, GetStockObject(DC_PEN));
+            SelectObject(dc, GetStockObject(NULL_BRUSH));
+            SetTextColor(dc, 0xffffff);
+            SetBkMode(dc, TRANSPARENT as _);
             SetDCBrushColor(dc, 0x302118);
             FillRect(dc, &rect, GetStockObject(DC_BRUSH));
             SetStretchBltMode(dc, COLORONCOLOR);
@@ -141,7 +167,7 @@ impl Canvas {
             Rectangle(dc, ix - 1, iy - 1, ix + ZOOM + 1, iy + ZOOM + 1);
             SetDCPenColor(dc, 0x47c8ff);
             Rectangle(dc, left, top, rect.right, rect.bottom);
-            let mut label = wide(&format!("{} × {}", a.w, a.h));
+            let mut label = wide(caption);
             let mut line = RECT {
                 top: top + IMAGE,
                 ..rect
@@ -153,6 +179,7 @@ impl Canvas {
                 &mut line,
                 DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX,
             );
+            RestoreDC(dc, saved);
         }
     }
 }

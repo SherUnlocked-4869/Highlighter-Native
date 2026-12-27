@@ -34,7 +34,9 @@ impl Mode {
 
     pub(super) fn available(self, action: Action) -> bool {
         match action {
-            Action::ReviewCopy | Action::RecordRegion | Action::LivePin => self == Self::Capture,
+            Action::ReviewCopy | Action::RecordRegion | Action::LivePin | Action::Measure => {
+                self == Self::Capture
+            }
             Action::Long => !self.edits_image(),
             Action::Pin => self != Self::Pin,
             _ => true,
@@ -175,6 +177,7 @@ mod tests {
                             Action::LivePin,
                             Action::RecordRegion,
                             Action::ReviewCopy,
+                            Action::Measure,
                             Action::Undo,
                             Action::Redo,
                             Action::Pin,

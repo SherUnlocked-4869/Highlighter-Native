@@ -658,7 +658,12 @@ fn dispatch(hwnd: HWND, action: Action, copy_start: Option<(u32, HWND)>, private
     let private_copy = private_copy || skip;
     if !matches!(
         action,
-        Action::Sample | Action::Compare | Action::CopyContrast | Action::More | Action::SkipHistory
+        Action::Sample
+            | Action::Compare
+            | Action::CopyContrast
+            | Action::Measure
+            | Action::More
+            | Action::SkipHistory
     ) {
         update(hwnd, |c| {
             if c.editor.sampling.take().is_some() {
@@ -751,7 +756,9 @@ fn dispatch(hwnd: HWND, action: Action, copy_start: Option<(u32, HWND)>, private
                 reannotate::close(hwnd);
                 return;
             }
-            Action::Sample | Action::Compare => update(hwnd, |c| c.switch_probe(action)),
+            Action::Sample | Action::Compare | Action::Measure => {
+                update(hwnd, |c| c.switch_probe(action))
+            }
             Action::CopyContrast => {
                 probe::copy_pair(hwnd, copy_start, private_copy);
                 return;

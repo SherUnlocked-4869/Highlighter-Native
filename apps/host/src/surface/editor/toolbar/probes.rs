@@ -30,6 +30,21 @@ fn overlaps(a: Area, b: Area) -> bool {
     a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h && b.y < a.y + a.h
 }
 
+fn ruler_line(state: probe::State) -> Option<(Pt, Pt, RECT)> {
+    if state.mode != probe::Mode::Distance || !state.locked {
+        return None;
+    }
+    let a = state.first?.0;
+    let b = state.current?.0;
+    let bounds = RECT {
+        left: a.0.min(b.0) - 1,
+        top: a.1.min(b.1) - 1,
+        right: a.0.max(b.0) + 2,
+        bottom: a.1.max(b.1) + 2,
+    };
+    Some((a, b, bounds))
+}
+
 impl Canvas {
     pub(super) fn probe_panel(&self) -> Option<Panel> {
         let state = self.editor.sampling?;
@@ -92,6 +107,15 @@ impl Canvas {
                 dirty(marker(p));
             }
         }
+        if let Some((_, _, bounds)) = ruler_line(state) {
+            dirty(bounds);
+        }
+        if state.mode == probe::Mode::Distance
+            && let Some((p, _)) = state.current
+            && let Some(lens) = self.measurement_lens(p)
+        {
+            dirty(lens);
+        }
     }
 
     pub(super) fn paint_probe_marks(&self, dc: HDC) {
@@ -102,6 +126,28 @@ impl Canvas {
         else {
             return;
         };
+        if let Some((a, b, _)) = ruler_line(state) {
+            unsafe {
+                let pen = CreatePen(PS_DOT, 1, 0xffffff);
+                if !pen.is_null() {
+                    let old = SelectObject(dc, pen);
+                    let bg = SetBkColor(dc, 0);
+                    let mode = SetBkMode(dc, OPAQUE as _);
+                    MoveToEx(dc, a.0, a.1, null_mut());
+                    LineTo(dc, b.0, b.1);
+                    SetBkMode(dc, mode);
+                    SetBkColor(dc, bg);
+                    SelectObject(dc, old);
+                    DeleteObject(pen);
+                }
+            }
+        }
+        if state.mode == probe::Mode::Distance
+            && let Some((p, _)) = state.current
+            && let Some(lens) = self.measurement_lens(p)
+        {
+            self.paint_lens(dc, p, lens, &format!("{}, {}", p.0, p.1));
+        }
         for (p, _) in [state.first, state.current].into_iter().flatten() {
             let mut r = marker(p);
             unsafe {
@@ -115,6 +161,9 @@ impl Canvas {
 
 impl Panel {
     fn buttons(&self) -> [Option<(Action, Area, &'static str)>; 2] {
+        if self.state.mode == probe::Mode::Distance {
+            return [None, None];
+        }
         let space = |v| px(v, self.dpi);
         let x = self.area.x + space(8);
         let y = self.area.y + self.area.h - space(35);
@@ -193,6 +242,37 @@ impl Panel {
             };
             round(dc, edge, color, colorref(t.outline), s(6));
         };
+        if self.state.mode == probe::Mode::Distance {
+            let points = match (self.state.first, self.state.current) {
+                (Some(((x1, y1), _)), Some(((x2, y2), _))) => {
+                    format!("A ({x1}, {y1})  →  B ({x2}, {y2})")
+                }
+                (Some(((x, y), _)), _) => format!("A ({x}, {y})"),
+                (_, Some(((x, y), _))) => format!("({x}, {y})"),
+                _ => tr("量间距").to_owned(),
+            };
+            let kind = if self.state.locked {
+                pick("点击重选", "Click to restart", "點擊重選")
+            } else if e.marked() {
+                pick("标注时不放大", "Zoom off for marks", "標註時不放大")
+            } else {
+                pick("原图坐标差", "Pixel offsets", "原圖座標差")
+            };
+            line(12, 9, 8, &format!("{points}  ·  {kind}"), t.secondary);
+            line(12, 39, 8, &self.state.distance_label(), t.ink);
+            line(
+                12,
+                70,
+                8,
+                pick(
+                    "方向键 1 px · 空格定点 · Tab 换边 · Esc 退出",
+                    "Arrows 1 px · Space set · Tab move · Esc exit",
+                    "方向鍵 1 px · 空格定點 · Tab 換邊 · Esc 退出",
+                ),
+                t.secondary,
+            );
+            return;
+        }
         if single {
             if let Some((_, color)) = self.state.current {
                 chip(12, color);
@@ -286,6 +366,75 @@ impl Panel {
             text.draw(r, &wide(tr(label)), button.ink, CENTER | DT_END_ELLIPSIS);
         }
     }
+}
+
+#[test]
+fn ruler_reachable_without_picker_unaffected_by_dpi_and_excluded_from_export() {
+    let screen = Area {
+        x: -1280,
+        y: -720,
+        w: 1280,
+        h: 720,
+    };
+    let crop = Area {
+        x: 0,
+        y: 0,
+        w: 550,
+        h: 300,
+    };
+    let mut c = Canvas::allocate_dib(screen, BitmapSource::Fill(251)).unwrap();
+    let dest = Canvas::allocate_dib(screen, BitmapSource::Fill(0)).unwrap();
+    c.editing = true;
+    c.selection = crop;
+    c.editor.show_picker = false;
+    let snapshot = |c: &Canvas| {
+        dib::Packed::render(c)
+            .unwrap()
+            .inspect(|p| p.to_vec())
+            .unwrap()
+    };
+    let before = snapshot(&c);
+    for dpi in [96, 120, 144, 192] {
+        c.editor.strip_dpi = dpi;
+        for simple in [false, true] {
+            c.editor.simple_toolbar = simple;
+            let bar = c.strip();
+            assert!(!bar.items.iter().any(|i| i.0 == Action::Sample));
+            assert!(!bar.overflow.iter().any(|i| i.0 == Action::Sample));
+            assert_eq!(
+                bar.overflow
+                    .iter()
+                    .filter(|i| i.0 == Action::Measure)
+                    .count(),
+                1
+            );
+            c.switch_probe(Action::Measure);
+            let state = c.editor.sampling.as_mut().unwrap();
+            state.first = Some(((8, 15), 0));
+            state.current = Some(((11, 19), 0));
+            state.locked = true;
+            let panel = c.probe_panel().unwrap();
+            assert!(panel.state.distance_label().contains("5.00 px"));
+            assert!(panel.buttons().iter().all(Option::is_none));
+            assert!(c.control_cursor((panel.area.x + 4, panel.area.y + 4)) == Some(IDC_ARROW));
+            for p in [(0, 0), (1279, 719), (11, 19)] {
+                let r = c.measurement_lens(p).unwrap();
+                assert!(r.left >= 0 && r.top >= 0 && r.right <= screen.w && r.bottom <= screen.h);
+            }
+            c.toolbar(dest.dc);
+            assert!(snapshot(&c) == before);
+            assert!(c.editor.escape());
+            assert_eq!(c.selection, crop);
+            assert!(c.adjustable());
+        }
+    }
+    c.editor.tool = Tool::Box;
+    c.editor.begin((6, 6));
+    assert!(c.measurement_lens((8, 8)).is_none());
+    c.editor.cancel();
+    c.editor.whiteboard = true;
+    c.switch_probe(Action::Measure);
+    assert!(c.editor.sampling.is_none());
 }
 
 #[test]

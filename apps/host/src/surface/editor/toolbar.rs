@@ -108,6 +108,7 @@ fn groups(tool: Tool) -> &'static [Group] {
 }
 const EXTRA: &[(Action, &str)] = &[
     (Action::ReviewCopy, "分享前复核…"),
+    (Action::Measure, "量间距"),
     (Action::Arrange, "层级"),
     (Action::Delete, "删除"),
     (Action::Collect, "收图"),
@@ -657,7 +658,8 @@ impl Editor {
         let style = self.current().map_or(self.style, |item| item.style);
         match action {
             Action::Pick(t) => self.sampling.is_none() && self.tool == t,
-            Action::Sample => self.sampling.is_some(),
+            Action::Sample => self.sampling.is_some_and(|s| s.mode != probe::Mode::Distance),
+            Action::Measure => self.sampling.is_some_and(|s| s.mode == probe::Mode::Distance),
             Action::Privacy => self.privacy.is_some(),
             Action::OutputStyle => self.output.enabled,
             Action::Palette => self.palette.is_some(),

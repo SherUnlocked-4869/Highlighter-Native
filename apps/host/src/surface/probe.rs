@@ -9,6 +9,7 @@ pub(super) enum Mode {
     #[default]
     Single,
     Contrast,
+    Distance,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -18,6 +19,7 @@ pub(super) struct State {
     pub current: Option<Pixel>,
     pub locked: bool,
     pub flip: bool,
+    last_mouse: Option<Pt>,
 }
 
 impl State {
@@ -54,6 +56,9 @@ impl State {
     }
 
     pub(super) fn compact_label(self, editor: &Editor, color: u32) -> String {
+        if self.mode == Mode::Distance {
+            return self.distance_label();
+        }
         if let Some((a, b)) = self.colors() {
             let value = ratio(a, b);
             return format!(
@@ -82,6 +87,48 @@ impl State {
         )
     }
 
+    pub(super) fn distance_label(self) -> String {
+        let (Some((a, _)), Some((b, _))) = (self.first, self.current) else {
+            return pick(
+                "原图坐标差 · 点选两个位置",
+                "Source pixels · Pick two points",
+                "原圖座標差 · 點選兩個位置",
+            )
+            .into();
+        };
+        let (dx, dy, length) = distance(a, b);
+        platform_win::tr_format!(
+            "水平 {dx} px    垂直 {dy} px    直线 {length:.2} px",
+            "X {dx} px    Y {dy} px    Distance {length:.2} px",
+            "水平 {dx} px    垂直 {dy} px    直線 {length:.2} px"
+        )
+    }
+
+    fn nudge(&mut self, key: u16, screen: Area, crop: Area) {
+        if self.mode != Mode::Distance || screen.w <= 0 || screen.h <= 0 {
+            return;
+        }
+        let (x, y) = self
+            .current
+            .or(self.first)
+            .map(|s| s.0)
+            .unwrap_or((crop.x + crop.w / 2, crop.y + crop.h / 2));
+        let (dx, dy) = match key {
+            VK_LEFT => (-1, 0),
+            VK_RIGHT => (1, 0),
+            VK_UP => (0, -1),
+            VK_DOWN => (0, 1),
+            _ => return,
+        };
+        self.current = Some((
+            (
+                (x + dx).clamp(0, screen.w - 1),
+                (y + dy).clamp(0, screen.h - 1),
+            ),
+            0,
+        ));
+    }
+
     pub fn summary(self) -> Option<String> {
         if !self.locked {
             return None;
@@ -94,6 +141,11 @@ impl State {
             ratio_text(ratio(a, b))
         ))
     }
+}
+
+fn distance(a: Pt, b: Pt) -> (u32, u32, f64) {
+    let (dx, dy) = (a.0.abs_diff(b.0), a.1.abs_diff(b.1));
+    (dx, dy, f64::from(dx).hypot(f64::from(dy)))
 }
 
 fn luminance(color: u32) -> f64 {
@@ -143,11 +195,23 @@ impl Canvas {
     pub(super) fn switch_probe(&mut self, action: Action) {
         let previous = self.editor.sampling;
         let mode = match action {
-            Action::Sample if previous.is_some() => {
+            Action::Sample if previous.is_some_and(|s| s.mode != Mode::Distance) => {
                 self.editor.sampling = None;
                 return;
             }
             Action::Sample if self.editor.show_picker => Mode::Single,
+            Action::Measure
+                if !self.pinned
+                    && self.editing
+                    && !self.editor.whiteboard
+                    && self.editor.reedit.is_none() =>
+            {
+                if previous.is_some_and(|s| s.mode == Mode::Distance) {
+                    self.editor.sampling = None;
+                    return;
+                }
+                Mode::Distance
+            }
             Action::Compare if self.editor.can_compare() => {
                 if previous.is_some_and(|s| s.mode == Mode::Contrast) {
                     Mode::Single
@@ -177,7 +241,25 @@ impl Canvas {
         if state.locked && !accept {
             return;
         }
-        state.point(p.and_then(|p| self.read_pixel(p)), accept);
+        if state.mode == Mode::Distance {
+            // Windows may replay the same mouse move after a repaint. Keep
+            // keyboard refinements until the pointer really changes.
+            if !accept && state.last_mouse == p {
+                return;
+            }
+            state.last_mouse = p;
+            let point = p.map(|p| self.source_point(p)).filter(|&(x, y)| {
+                (0..self.screen.w).contains(&x) && (0..self.screen.h).contains(&y)
+            });
+            // Geometry alone is sufficient. Do not read the color channel.
+            state.point(point.map(|q| (q, 0)), accept);
+        } else {
+            state.point(p.and_then(|p| self.read_pixel(p)), accept);
+        }
+        self.update_probe(hwnd, state);
+    }
+
+    fn update_probe(&mut self, hwnd: HWND, state: State) {
         if self.editor.sampling != Some(state) {
             self.invalidate_probe(hwnd);
             self.editor.sampling = Some(state);
@@ -228,10 +310,30 @@ pub(super) fn key(hwnd: HWND, key: u16, first: bool) {
     }) else {
         return;
     };
-    if !first || !session::foreground(hwnd) {
+    if !session::foreground(hwnd) {
+        return;
+    }
+    if state.mode == Mode::Distance && matches!(key, VK_LEFT | VK_RIGHT | VK_UP | VK_DOWN) {
+        update(hwnd, |c| {
+            let mut next = state;
+            next.nudge(key, c.screen, c.selection);
+            c.update_probe(hwnd, next);
+        });
+        return;
+    }
+    if !first {
         return;
     }
     match key {
+        VK_RETURN | VK_SPACE if state.mode == Mode::Distance => {
+            if state.current.is_some() {
+                update(hwnd, |c| {
+                    let mut next = state;
+                    next.point(state.current, true);
+                    c.update_probe(hwnd, next);
+                });
+            }
+        }
         VK_RETURN
             if unsafe { GetKeyState(VK_CONTROL.into()) } < 0 && state.mode == Mode::Contrast =>
         {
@@ -267,7 +369,7 @@ pub(super) fn key(hwnd: HWND, key: u16, first: bool) {
                 }
             });
         }
-        VK_C if unsafe { GetKeyState(VK_CONTROL.into()) } >= 0 => {
+        VK_C if state.mode != Mode::Distance && unsafe { GetKeyState(VK_CONTROL.into()) } >= 0 => {
             execute(hwnd, Action::Compare);
         }
         VK_SPACE if state.mode != Mode::Single => {
@@ -345,6 +447,43 @@ mod tests {
         e.tool = Tool::Box;
         e.begin((4, 4));
         assert!(!e.can_compare());
+    }
+
+    #[test]
+    fn ruler_measures_coordinate_differences_and_never_copies_a_color() {
+        let a = (8, 15);
+        let b = (11, 19);
+        assert_eq!(distance(a, b), (3, 4, 5.));
+        assert_eq!(distance(a, b), distance(b, a));
+        assert_eq!(distance(a, a), (0, 0, 0.));
+        let screen = Area {
+            x: -1536,
+            y: -175,
+            w: 12,
+            h: 20,
+        };
+        let mut s = State {
+            mode: Mode::Distance,
+            ..Default::default()
+        };
+        s.point(Some((a, 0)), true);
+        s.point(Some(((10, 18), 0)), false);
+        s.nudge(VK_RIGHT, screen, screen);
+        s.nudge(VK_DOWN, screen, screen);
+        s.point(s.current, true);
+        assert!(s.locked);
+        assert_eq!(s.current, Some((b, 0)));
+        s.nudge(VK_RIGHT, screen, screen);
+        s.nudge(VK_DOWN, screen, screen);
+        assert_eq!(s.current, Some((b, 0)));
+        assert!(s.colors().is_none() && s.summary().is_none());
+        assert!(s.distance_label().contains("5.00 px"));
+        for _ in 0..22 {
+            s.nudge(VK_LEFT, screen, screen);
+            s.nudge(VK_UP, screen, screen);
+        }
+        assert_eq!(s.first, Some((a, 0)));
+        assert_eq!(s.current, Some(((0, 0), 0)));
     }
 
     #[test]

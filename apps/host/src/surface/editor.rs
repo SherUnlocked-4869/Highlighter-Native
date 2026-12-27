@@ -113,6 +113,7 @@ pub(super) enum Action {
     Sample,
     Compare,
     CopyContrast,
+    Measure,
     PinCopy,
     OutputStyle,
     Split,
