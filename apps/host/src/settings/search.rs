@@ -170,7 +170,7 @@ mod tests {
         let mut duplicate = value.clone();
         duplicate.categories[1].id = "all".into();
         assert!(normalize(duplicate).is_none());
-        let mut blank = value.clone();
+        let mut blank = value;
         blank.categories[0].label = "   ".into();
         assert!(normalize(blank).is_none());
     }

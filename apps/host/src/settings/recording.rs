@@ -228,7 +228,7 @@ mod tests {
         let mut bad = value.clone();
         bad.countdown = 4;
         assert!(validate(bad).is_none());
-        let mut bad = value.clone();
+        let mut bad = value;
         bad.audio_microphone_gain = 999;
         assert!(validate(bad).is_none());
         assert_eq!(quality_key("standard"), "标准画质");
