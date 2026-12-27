@@ -5,7 +5,9 @@
 <a id="todo-analysis-20261227"></a>
 ## 12 月 27 日 · 待办与 AI 转入复验
 
-**版本**　以下改动在 0.9.4.5 之后的源码中，尚未制包。现有 [Setup 0.9.4.5](../progress.md#todo-feedback-setup-20261227) 不含本节功能。用户已确认桌面小窗和贴边隐藏可用，未注明实测构建号。下面各项仍待 Windows 实机复验。见[离线验证记录](../progress.md#todo-analysis-20261227)和[交接](../handoff.md#todo-analysis-20261227)。
+**复验版本**　[Setup 0.9.4.6](../../dist/history/0.9.4-20261227.1147.00006/Highlighter-Native-Setup-0.9.4-x64.exe) 包含本节改动。[制包记录](../progress.md#todo-analysis-setup-20261227)对应源码 `1d423f14fcaf`。升级前建议在「设置 → 数据与备份」勾选「待办清单」备份。安装后在「设置 → 关于与更新」核对构建号 **`20261227.1147.00006`**。
+
+用户已确认桌面小窗和贴边隐藏可用，未注明实测构建号。下面各项仍待 Windows 实机复验。见[离线验证记录](../progress.md#todo-analysis-20261227)和[交接](../handoff.md#todo-analysis-20261227)。
 
 | 项目 | 操作 | 预期结果 |
 |---|---|---|
