@@ -47,10 +47,7 @@ fn comparison_reads_complete_records_without_using_the_merge_separator() {
     let half = LIMIT / 2;
     let a = format!("{}\r\n", "x".repeat(half - 2));
     let b = format!("{}\n", "x".repeat(half - 1));
-    let records = Samples::new(
-        [Content::Text(a.clone()), Content::Text(b.clone())].into_iter(),
-        true,
-    );
+    let records = Samples::new([Content::Text(a.clone()), Content::Text(b.clone())], true);
     for h in [&records.reference, &records.saved] {
         let o = order(h, &[2, 1]);
         assert!(o.request(h, &policy()).is_err());

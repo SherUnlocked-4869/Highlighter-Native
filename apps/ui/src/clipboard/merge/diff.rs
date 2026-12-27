@@ -229,7 +229,9 @@ fn fragment(
     };
     let mut mark = 0..0;
     let mut clipped = from > 0 || stop < clusters.len();
-    for index in from..=stop {
+    // A missing final grapheme still needs a visible insertion marker.
+    for (offset, unit) in clusters[from..stop].iter().copied().chain([""]).enumerate() {
+        let index = from + offset;
         if index == first {
             mark.start = text.len();
             if first == end && line.is_some() {
@@ -237,10 +239,6 @@ fn fragment(
             }
             mark.end = text.len();
         }
-        if index == stop {
-            break;
-        }
-        let unit = clusters[index];
         if unit.len() > 512 {
             clipped = true;
             text.push_str(&format!("⟨{} B⟩", unit.len()));

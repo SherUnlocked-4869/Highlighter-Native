@@ -217,7 +217,7 @@ mod tests {
         let mut proof = TimeEvidence::new(
             &source,
             at("2032-02-28 16:00"),
-            &[t.clone()],
+            std::slice::from_ref(&t),
             &HashSet::new(),
         );
         let (_, hits) = proof.matches(&t, false).unwrap();
@@ -236,7 +236,12 @@ mod tests {
             ..Default::default()
         };
         let text = "明天16:00 至 19:00\n明天 23:00 至 01:00\n3小时后";
-        let proof = TimeEvidence::new(text, at("2032-02-28 16:00"), &[t.clone()], &HashSet::new());
+        let proof = TimeEvidence::new(
+            text,
+            at("2032-02-28 16:00"),
+            std::slice::from_ref(&t),
+            &HashSet::new(),
+        );
         assert!(proof.matches(&t, false).unwrap().1.is_empty());
         assert_eq!(proof.matches(&t, true).unwrap().1.len(), 1);
         assert_eq!(proof.minutes[&at("2032-02-28 19:00")][0].line, 2);
@@ -297,7 +302,7 @@ mod tests {
         let proof = TimeEvidence::new(
             "今日 17:00-18:00 停服",
             at("2032-02-28 16:00"),
-            &[t.clone()],
+            std::slice::from_ref(&t),
             &HashSet::new(),
         );
         assert_eq!(proof.matches(&t, false).unwrap().1.len(), 1);
