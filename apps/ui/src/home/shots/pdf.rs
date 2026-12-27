@@ -187,18 +187,27 @@ impl Gallery {
             return;
         }
         let Some(review) = &self.pdf else { return };
-        if review.pages.is_empty() || review.pages.iter().any(|p| !p.available) {
+        if review.width.is_some() || review.pages.is_empty() || review.pages.iter().any(|p| !p.available) {
             return;
         }
         let Some(owner) = handle(w).map(|hwnd| hwnd as isize) else {
             return;
         };
-        let items = review.pages.iter().map(|p| p.item.clone()).collect();
+        // Keep this tied to how the review started. A batch can also have
+        // just one page left after removing pages or retrying a volume.
+        let whole = review.offer_width;
+        let items: Vec<_> = review.pages.iter().map(|p| p.item.clone()).collect();
         self.busy = true;
         self.message = tr("正在导出 PDF…").into();
         cx.spawn(async move |this, cx| {
             let result = cx
-                .background_spawn(async move { gallery::export_pdf(owner, items) })
+                .background_spawn(async move {
+                    if whole && let [item] = items.as_slice() {
+                        item.export_whole_pdf(owner)
+                    } else {
+                        gallery::export_pdf(owner, items)
+                    }
+                })
                 .await;
             let _ = this.update(cx, |this, cx| {
                 this.busy = false;

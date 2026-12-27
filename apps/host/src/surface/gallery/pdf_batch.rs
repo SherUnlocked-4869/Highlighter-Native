@@ -37,15 +37,44 @@ fn validate(count: usize) -> Result<(), &'static str> {
     }
 }
 
-/// The native dialog confirms a single name. For multiple volumes the
-/// selected name is a stem; every derived name must be new.
-pub fn export_pdf(owner: isize, items: Vec<Item>) -> Result<Option<usize>, PdfFailure> {
-    validate(items.len())?;
+fn choose_pdf(owner: isize) -> Result<Option<PathBuf>, PdfFailure> {
     let owner = owner as HWND;
     if owner.is_null() || unsafe { GetForegroundWindow() } != owner {
         return Err("请在前台导出截图".into());
     }
-    let Some(path) = export::file::choose_format(owner, "pdf")? else {
+    export::file::choose_format(owner, "pdf").map_err(Into::into)
+}
+
+impl Item {
+    /// Switching back from fit-width must not authorize exporting the old
+    /// head if a newer revision appeared while the review was open.
+    pub fn export_whole_pdf(&self, owner: isize) -> Result<Option<usize>, PdfFailure> {
+        let Some(path) = choose_pdf(owner)? else { return Ok(None) };
+        self.write_whole_pdf(&path).map(Some)
+    }
+
+    pub(super) fn write_whole_pdf(&self, path: &Path) -> Result<usize, PdfFailure> {
+        let target = export::file::SelectedOutput::capture(path)?;
+        let _lock = self.checked_head().map_err(|_| PdfFailure::image(0, 0))?;
+        let mut bad = None;
+        let result = target.publish(|out| {
+            let count = export::pdf::history(std::slice::from_ref(self), &mut bad, out)?;
+            if count != 1 || !self.head_unchanged() {
+                bad = Some(0);
+                return Err(io::ErrorKind::InvalidData.into());
+            }
+            Ok(())
+        });
+        if bad.is_some() { return Err(PdfFailure::image(0, 0)); }
+        result.map(|_| 1).map_err(Into::into)
+    }
+}
+
+/// The native dialog confirms a single name. For multiple volumes the
+/// selected name is a stem; every derived name must be new.
+pub fn export_pdf(owner: isize, items: Vec<Item>) -> Result<Option<usize>, PdfFailure> {
+    validate(items.len())?;
+    let Some(path) = choose_pdf(owner)? else {
         return Ok(None);
     };
     write(&path, &items).map(Some)

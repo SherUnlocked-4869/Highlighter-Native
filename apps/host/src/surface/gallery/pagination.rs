@@ -235,6 +235,32 @@ mod tests {
     }
 
     #[test]
+    fn returning_to_whole_page_cannot_export_an_obsolete_but_readable_head() {
+        let sample = fixture(12, 40, None);
+        let plan = WidthPages::scan(sample.item.clone(), || false).unwrap();
+        assert!(plan.ends().len() > 1);
+        let path = sample.path.with_file_name("整图.pdf");
+        assert_eq!(sample.item.write_whole_pdf(&path).unwrap(), 1);
+        let original = fs::read(&path).unwrap();
+        find(&original, "/Count 1 /Kids [");
+
+        let newer = sample
+            .path
+            .with_file_name(format!("{}-v00000002.png", sample.item.id()));
+        fs::copy(&sample.path, newer).unwrap();
+        assert!(sample.item.checked_png().is_ok());
+        assert!(plan.item().checked_head().is_err());
+        let changed = sample.item.write_whole_pdf(&path).unwrap_err();
+        assert_eq!((changed.invalid, changed.written), (Some(0), 0));
+        assert_eq!(fs::read(&path).unwrap(), original);
+
+        // A multi-selection trimmed down to one is still a frozen batch.
+        let pending = sample.path.with_file_name("批量剩余.pdf");
+        assert_eq!(pdf_batch::write(&pending, std::slice::from_ref(&sample.item)).unwrap(), 1);
+        assert!(fs::read(pending).unwrap().ends_with(b"%%EOF\n"));
+    }
+
+    #[test]
     fn dark_gutter_moves_the_cut_without_running_ocr() {
         let sample = fixture(120, 380, Some(150..162));
         let p = WidthPages::scan(sample.item.clone(), || false).unwrap();
