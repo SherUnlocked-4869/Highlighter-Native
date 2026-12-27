@@ -211,6 +211,7 @@ impl Gallery {
             } else {
                 this.compare_blur(cx);
                 this.hold_tone(false, cx);
+                this.cancel_cut_drag(cx);
             }
         })
         .detach();
@@ -222,6 +223,7 @@ impl Gallery {
                 this.viewer.cancel_open();
                 this.compare_blur(cx);
                 this.hold_tone(false, cx);
+                this.cancel_cut_drag(cx);
             }
         })
         .detach();

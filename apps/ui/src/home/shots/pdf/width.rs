@@ -23,6 +23,15 @@ struct Band {
     bounds: Rc<Cell<Bounds<Pixels>>>,
 }
 impl State {
+    // A one-row adjustment often reuses the same band. The reviewed cuts
+    // have still changed, so a save event for the previous render is stale.
+    fn renew_cut(&mut self) -> Arc<AtomicBool> {
+        self.drag = None;
+        self.token.store(true, Ordering::Release);
+        self.token = Arc::default();
+        self.token.clone()
+    }
+
     pub(super) fn release(mut self, cx: &mut App) {
         self.token.store(true, Ordering::Relaxed);
         self.release_band(cx);
@@ -89,6 +98,11 @@ impl Gallery {
 
     fn width_edit(&mut self) -> Option<&mut State> {
         self.pdf.as_mut()?.width.as_mut()
+    }
+    pub(in crate::home::shots) fn cancel_cut_drag(&mut self, cx: &mut Context<Self>) {
+        if self.width_edit().and_then(|s| s.drag.take()).is_some() {
+            cx.notify();
+        }
     }
     fn stop_width(&mut self, cx: &mut Context<Self>) {
         if self.busy {
@@ -160,19 +174,17 @@ impl Gallery {
         let line = plan.ends()[state.cut];
         let height = (item.width / 4).clamp(48, 384).min(item.height);
         let top = line.saturating_sub(height / 2).min(item.height - height);
-        state.drag = None;
+        let token = state.renew_cut();
         if state
             .band
             .as_ref()
             .is_some_and(|b| line >= b.top + height / 4 && line < b.top + height - height / 4)
         {
+            self.message.clear();
             cx.notify();
             return;
         }
         state.release_band(cx);
-        state.token.store(true, Ordering::Relaxed);
-        let token = Arc::new(AtomicBool::new(false));
-        state.token = token.clone();
         self.message.clear();
         cx.spawn(async move |this, cx| {
             let stop = token.clone();
@@ -381,6 +393,20 @@ impl Gallery {
             };
             let pending = p.ends()[..n - 1].iter().filter(|&&y| !p.quiet(y)).count();
             let mut actions = div().flex().gap_2().items_center().flex_wrap();
+            if ready && s.band.is_none() && !self.message.is_empty() {
+                let retry = token.clone();
+                actions = actions.child(control("pdf-retry-band", "重试", false).on_click(
+                    cx.listener(move |this, e: &gpui::ClickEvent, _, cx| {
+                        if !this.busy
+                            && this.width_edit().is_some_and(|v| {
+                                v.band.is_none() && current_click(e.click_count(), &retry, &v.token)
+                            })
+                        {
+                            this.width_band(cx);
+                        }
+                    }),
+                ));
+            }
             for (id, label, next) in [
                 ("prev", tr("上一页"), index.checked_sub(1)),
                 ("next", tr("下一页"), (i < n - 1).then_some(i)),
@@ -507,4 +533,22 @@ fn seam_uses_drawn_band_height_without_counting_the_letterbox() {
     assert_eq!(relative_row(10., 112.5, 225), Some(20));
     assert_eq!(relative_row(120., 112.5, 225), Some(225));
     assert_eq!(relative_row(1., 0., 1), None);
+}
+
+#[test]
+fn a_cached_band_adjustment_invalidates_the_previous_save_and_drag() {
+    let mut state = State {
+        token: Arc::default(),
+        cut: 1,
+        plan: None,
+        band: None,
+        drag: Some(447),
+    };
+    let before = state.token.clone();
+    let latest = state.renew_cut();
+    assert!(before.load(Ordering::Acquire));
+    assert!(state.drag.is_none());
+    assert_eq!(state.cut, 1);
+    assert!(!current_click(1, &before, &state.token));
+    assert!(current_click(1, &latest, &state.token));
 }
