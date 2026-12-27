@@ -86,6 +86,49 @@ fn click(cx: &mut VisualTestContext, id: &'static str) {
 }
 
 #[test]
+fn project_type_dropdown_preserves_scope_and_resets_pagination() {
+    let mut app = TestAppContext::single();
+    app.update(input::bind);
+    let (frame, cx) = app.add_window_view(|w, cx| {
+        let page = cx.new(|cx| {
+            let settings = RecordingSettings {
+                save_directory: ".tmp-recording-fixture".into(),
+                ..RecordingSettings::default()
+            };
+            let mut page = Page::with_settings(w, cx, std::ptr::null_mut(), settings);
+            page.history_all = true;
+            page
+        });
+        EditorFrame(page)
+    });
+    cx.simulate_resize(gpui::size(px(580.), px(2400.)));
+    cx.run_until_parked();
+    let page = cx.update(|_, cx| frame.read(cx).0.clone());
+    let before = cx.debug_bounds("rec-filter").unwrap();
+    click(cx, "rec-filter");
+    assert_eq!(before, cx.debug_bounds("rec-filter").unwrap());
+    let bounds = cx.debug_bounds("filter-panel").unwrap();
+    assert!(bounds.right() < px(580.) && bounds.bottom() < px(2400.));
+    cx.simulate_keystrokes("down escape");
+    cx.run_until_parked();
+    cx.update(|w, cx| {
+        let state = page.read(cx);
+        assert!(state.picker.trigger_focused(w));
+        assert_eq!(state.history_filter, "");
+    });
+    cx.simulate_keystrokes("down");
+    cx.run_until_parked();
+    cx.update(|_, cx| page.update(cx, |state, _| state.history_page = 2));
+    click(cx, "filter-option-2");
+    cx.update(|_, cx| {
+        let state = page.read(cx);
+        assert_eq!(state.history_filter, "region");
+        assert!(state.history_all && !state.picker.is_open());
+        assert_eq!(state.history_page, 0);
+    });
+}
+
+#[test]
 fn silent_cuts_require_review_apply_as_one_edit_and_undo() {
     let mut app = TestAppContext::single();
     let (page, cx) = editor(&mut app, project(vec![]));

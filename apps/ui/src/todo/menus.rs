@@ -5,36 +5,52 @@ use highlighter_host::home::{CLIPBOARD, REGION_TODO};
 use platform_win::locale::tr;
 use session::Then;
 
-// Index tag locations only while the menu is open. A task can have many
-// tags, so do not allocate a button or clone a string for every tag.
+// Keep one sorted index while the menu is visible. Labels stay in the
+// snapshot, including when the shared picker searches or scrolls.
+#[derive(Clone)]
 pub(super) struct Tags {
     board: Arc<Board>,
     slots: Arc<[(usize, usize)]>,
-    pub scroll: gpui::UniformListScrollHandle,
+    trash: bool,
 }
 
 impl Tags {
-    fn new(board: &Arc<Board>, trash: bool) -> Self {
-        let mut unique = std::collections::BTreeMap::new();
-        for (row, t) in board
-            .tasks
-            .iter()
-            .enumerate()
-            .filter(|(_, t)| t.trash.is_some() == trash)
+    pub(super) fn snapshot(cache: &mut Option<Self>, board: &Arc<Board>, trash: bool) -> Self {
+        if let Some(tags) = cache
+            && Arc::ptr_eq(&tags.board, board) && tags.trash == trash
         {
-            for (slot, tag) in t.tags.iter().enumerate() {
+            return tags.clone();
+        }
+        let mut unique = std::collections::BTreeMap::new();
+        for (row, task) in board.tasks.iter().enumerate().filter(|(_, t)| t.trash.is_some() == trash) {
+            for (slot, tag) in task.tags.iter().enumerate() {
                 unique.insert(tag, (row, slot));
             }
         }
-        Self {
-            board: board.clone(),
-            slots: unique.into_values().collect(),
-            scroll: gpui::UniformListScrollHandle::new(),
-        }
+        let tags = Self { board: board.clone(), slots: unique.into_values().collect(), trash };
+        *cache = Some(tags.clone());
+        tags
     }
 }
 
-const FIRST_TAG: usize = 1;
+impl home::PickerItems for Tags {
+    fn len(&self) -> usize { self.slots.len() + 1 }
+
+    fn item(&self, i: usize) -> (Option<&str>, &str) {
+        if i == 0 {
+            return (None, tr(if self.slots.is_empty() { "暂无标签" } else { "所有标签" }));
+        }
+        let (row, slot) = self.slots[i - 1];
+        let tag = self.board.tasks[row].tags[slot].as_str();
+        (Some(tag), tag)
+    }
+
+    fn prefix(&self, i: usize) -> &'static str {
+        if i == 0 { "" } else { "#" }
+    }
+
+    fn width(&self) -> f32 { 208. }
+}
 
 impl Page {
     fn menu_dialog(
@@ -46,70 +62,6 @@ impl Page {
     ) -> Button {
         choice(id, tr(name), false)
             .on_click(cx.listener(move |this, _, w, cx| this.open_dialog(dialog, w, cx)))
-    }
-
-    fn tag_menu(&mut self, high: gpui::Pixels, cx: &Context<Self>) -> Div {
-        if self
-            .menu_tags
-            .as_ref()
-            .is_some_and(|t| !Arc::ptr_eq(&t.board, &self.board))
-        {
-            self.menu_tags = None;
-        }
-        let trash = self.view == View::Trash && !self.agenda.open;
-        let tags = self
-            .menu_tags
-            .get_or_insert_with(|| Tags::new(&self.board, trash));
-        let board = tags.board.clone();
-        let slots = tags.slots.clone();
-        let count = FIRST_TAG + slots.len();
-        let owner = cx.weak_entity();
-        let height = px(if compact() { 28. } else { 32. });
-        // Only build the currently visible tag rows.
-        div().w_full().child(
-            gpui::uniform_list("filter-choices", count, move |range, _, cx| {
-                owner
-                    .update(cx, |this, cx| {
-                        range
-                            .map(|i| {
-                                let tag = i.checked_sub(FIRST_TAG).map(|j| {
-                                    let (row, slot) = slots[j];
-                                    board.tasks[row].tags[slot].as_str()
-                                });
-                                this.filter_row(i, tag, cx).h(height).w_full()
-                            })
-                            .collect::<Vec<_>>()
-                    })
-                    .unwrap_or_default()
-            })
-            .track_scroll(&tags.scroll)
-            .h((height * count as f32).min(high))
-            .w_full(),
-        )
-    }
-
-    fn filter_row(&self, i: usize, tag: Option<&str>, cx: &Context<Self>) -> Div {
-        let current = tag.unwrap_or_default().to_owned();
-        let label = if tag.is_none() {
-            tr("所有标签").to_owned()
-        } else {
-            format!("#{current}")
-        };
-        let chosen = self.filter.tag == current;
-        div().child(
-            choice(("todo-filter-tag", i), label, chosen).on_click(cx.listener(
-                move |this, _, w, cx| {
-                    this.filter.tag = if chosen {
-                        String::new()
-                    } else {
-                        current.clone()
-                    };
-                    this.menu = None;
-                    this.refresh(false, cx);
-                    w.focus(&this.focus, cx);
-                },
-            )),
-        )
     }
 
     fn list_menu(&self, action: Menu, cx: &Context<Self>) -> Div {
@@ -370,42 +322,11 @@ impl Page {
         let high = (space - px(26.)).clamp(px(110.), px(416.));
         let items = match menu {
             Menu::Convert => self.convert_menu(cx),
-            Menu::Tags => {
-                let mut contents = self.tag_menu(high, cx);
-                if self.menu_tags.as_ref().is_some_and(|t| t.slots.is_empty()) {
-                    contents = contents.child(muted(tr("暂无标签")).px(px(8.)).py(px(6.)));
-                }
-                contents
-            }
             Menu::Range(field) => self.range_menu(field, cx),
             Menu::Move | Menu::BatchList => self.list_menu(menu, cx),
             Menu::Saved => self.saved_menu(cx),
             Menu::Options => self.option_menu(cx),
             Menu::Detail => self.detail_menu(cx),
-            Menu::Sort => {
-                let mut d = column();
-                for (i, (sort, title)) in [
-                    (Sort::Due, "按截止时间"),
-                    (Sort::List, "按清单"),
-                    (Sort::Star, "星标优先"),
-                    (Sort::Manual, "手动排序"),
-                ]
-                .into_iter()
-                .enumerate()
-                {
-                    d = d.child(
-                        choice(("todo-sort-option", i), tr(title), self.sort == sort).on_click(
-                            cx.listener(move |this, _, _, cx| {
-                                this.sort = sort;
-                                this.menu = None;
-                                this.rows.folded.clear();
-                                this.refresh(false, cx);
-                            }),
-                        ),
-                    );
-                }
-                d
-            }
         };
         let outside =
             div()
@@ -421,7 +342,6 @@ impl Page {
                     }),
                 ));
         let (width, items) = match menu {
-            Menu::Tags => (208., items),
             Menu::Range(_) => (478., items),
             _ => (
                 219.,

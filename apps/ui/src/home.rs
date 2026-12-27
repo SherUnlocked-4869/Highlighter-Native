@@ -90,7 +90,7 @@ mod custom;
 mod about;
 mod battery;
 mod filter_popup;
-pub(crate) use filter_popup::Picker;
+pub(crate) use filter_popup::{Picker, PickerItems};
 pub(crate) mod general;
 mod output;
 use general::rgb;

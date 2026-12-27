@@ -113,29 +113,27 @@ impl Page {
         w.focus(&self.focus, cx);
     }
 
-    fn query_tag(&self, cx: &Context<Self>) -> Div {
-        let c = colors();
+    fn query_tag(&mut self, cx: &Context<Self>) -> Button {
         let selected = !self.filter.tag.is_empty();
-        let label = if selected {
-            format!("#{}", self.filter.tag)
-        } else {
-            tr("标签").into()
-        };
-        let button = tap("query-tag", tr("标签"))
-            .h(px(36.))
-            .bg(rgb(c.surface))
-            .border_color(rgb(if selected { c.link } else { c.divider }))
-            .child(text(label).flex_1().text_color(rgb(if selected {
-                c.link
-            } else {
-                c.secondary
-            })))
-            .child(glyph("\u{e70d}", 10., rgb(c.secondary)));
-        dates::trigger(button, cx, |this, anchor, w, cx| {
-            this.menu_anchor = anchor;
-            this.menu(Menu::Tags, cx);
-            w.focus(&this.focus, cx);
-        })
+        let caption = if selected { format!("#{}", self.filter.tag) } else { tr("标签").into() };
+        let trash = self.view == View::Trash && !self.agenda.open;
+        self.form.list_picker.field(
+            "query-tag",
+            tr("标签"),
+            caption,
+            None,
+            selected.then(|| self.filter.tag.clone()),
+            || menus::Tags::snapshot(&mut self.menu_tags, &self.board, trash),
+            |this, key, _, cx| {
+                this.filter.tag = key.unwrap_or_default();
+                this.rows.folded.clear();
+                this.refresh(false, cx);
+            },
+            cx,
+        )
+        .debug_selector(|| "标签".into())
+        .h(px(36.))
+        .when(selected, |d| d.border_color(rgb(colors().link)).text_color(rgb(colors().link)))
     }
 
     fn range_field(&self, field: RangeField, cx: &Context<Self>) -> Div {
@@ -192,7 +190,7 @@ impl Page {
         })
     }
 
-    pub(super) fn queries(&self, width: f32, cx: &Context<Self>) -> Div {
+    pub(super) fn queries(&mut self, width: f32, cx: &Context<Self>) -> Div {
         let c = colors();
         let narrow = width < 540.;
         let keyword = row()

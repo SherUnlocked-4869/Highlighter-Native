@@ -76,17 +76,28 @@ impl Page {
     }
 
     fn toolbar(&self, cx: &Context<Self>) -> Div {
-        let c = colors();
         row()
             .gap(px(3.))
             .flex_none()
             .child(
-                self.menu_trigger(
-                    small("todo-sort", "排序", "\u{e8cb}")
-                        .when(self.sort != Sort::Due, |d| d.bg(rgb(c.selected))),
-                    Menu::Sort,
+                self.form.list_picker.icon_button(
+                    "todo-sort",
+                    "排序",
+                    "\u{e8cb}",
+                    [
+                        (Sort::Due, "按截止时间"),
+                        (Sort::List, "按清单"),
+                        (Sort::Star, "星标优先"),
+                        (Sort::Manual, "手动排序"),
+                    ],
+                    self.sort,
                     cx,
-                ),
+                    |this, sort, cx| {
+                        this.sort = sort;
+                        this.rows.folded.clear();
+                        this.refresh(false, cx);
+                    },
+                ).debug_selector(|| "排序".into()),
             )
             .child(
                 self.menu_trigger(
@@ -263,7 +274,7 @@ impl Page {
             })
     }
 
-    fn main_page(&self, w: &Window, cx: &mut Context<Self>) -> Div {
+    fn main_page(&mut self, w: &Window, cx: &mut Context<Self>) -> Div {
         let l = layout(w);
         if let Some(g) = &self.graph {
             return self.graph_view(g, l, w, cx);
@@ -504,7 +515,7 @@ impl Render for Page {
         {
             root = root.child(self.dialog_view(dialog, w, cx));
         }
-        if self.menu != Some(Menu::Tags) {
+        if !self.form.list_picker.expanded("query-tag") {
             self.menu_tags = None;
         }
         if let Some(menu) = self.menu {

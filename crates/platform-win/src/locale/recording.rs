@@ -258,6 +258,7 @@ pub(super) fn lookup(key: &str) -> Option<(&'static str, &'static str)> {
         "最近" => ("Recent", "最近"),
         "全部" => ("All", "全部"),
         "全部类型" => ("All types", "全部類型"),
+        "录制类型" => ("Recording type", "錄製類型"),
         "正在读取录制历史…" => ("Loading recording history…", "正在讀取錄製歷史…"),
         "项目名称" => ("Project name", "專案名稱"),
         "项目名称应为 1 至 120 个字符" => ("Use 1 to 120 characters for the project name", "專案名稱應為 1 至 120 個字元"),

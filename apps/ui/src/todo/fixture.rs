@@ -363,11 +363,11 @@ fn compact_filter_reaches_the_last_tag_and_drops_the_index_when_closed() {
     click(cx, "标签");
     assert!(cx.debug_bounds("所有标签").is_some());
     assert!(cx.debug_bounds("#分类999").is_none());
-    cx.update(|_, cx| {
-        page.update(cx, |p, cx| {
-            p.menu_tags.as_ref().unwrap().scroll.scroll_to_bottom();
-            cx.notify();
-        });
+    let position = cx.debug_bounds("filter-panel").unwrap().center();
+    cx.simulate_event(gpui::ScrollEvent {
+        position,
+        delta: gpui::ScrollDelta::Pixels(gpui::point(px(0.), px(-40000.))),
+        ..Default::default()
     });
     cx.run_until_parked();
     let last = cx.debug_bounds("#分类999").unwrap();
@@ -385,6 +385,53 @@ fn compact_filter_reaches_the_last_tag_and_drops_the_index_when_closed() {
     click(cx, "清除筛选");
     cx.update(|_, cx| assert_eq!(page.read(cx).rows.ids.len(), 52));
 }
+
+#[test]
+fn tag_and_sort_use_the_shared_keyboard_menu_without_reflow() {
+    fixture();
+    LOCAL.lock().unwrap().get_mut(2).unwrap().tags =
+        (0..16).map(|i| format!("Tag{i:02}")).collect();
+    let mut app = TestAppContext::single();
+    let (page, cx) = panel(&mut app, Surface::Main);
+    cx.simulate_resize(size(px(680.), px(450.)));
+    cx.run_until_parked();
+    let before = cx.debug_bounds("todo-task-area").unwrap();
+    click(cx, "标签");
+    let panel = cx.debug_bounds("filter-panel").unwrap();
+    cx.simulate_input("#tag15");
+    cx.run_until_parked();
+    assert_eq!(cx.debug_bounds("filter-panel").unwrap(), panel);
+    assert_eq!(cx.debug_bounds("todo-task-area").unwrap(), before);
+    assert!(cx.debug_bounds("#Tag15").is_some());
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    cx.update(|w, cx| {
+        let p = page.read(cx);
+        assert_eq!(p.filter.tag, "Tag15");
+        assert!(p.menu_tags.is_none() && p.form.list_picker.trigger_focused(w));
+    });
+    click(cx, "排序");
+    cx.simulate_keystrokes("down escape");
+    cx.run_until_parked();
+    cx.update(|w, cx| {
+        let p = page.read(cx);
+        assert_eq!(p.sort, Sort::Due);
+        assert!(p.form.list_picker.trigger_focused(w));
+    });
+    cx.simulate_keystrokes("down end enter");
+    cx.run_until_parked();
+    cx.update(|_, cx| assert_eq!(page.read(cx).sort, Sort::Manual));
+    click(cx, "标签");
+    cx.simulate_click(gpui::point(px(4.), px(10.)), Default::default());
+    cx.run_until_parked();
+    cx.update(|w, cx| {
+        let p = page.read(cx);
+        assert!(p.form.list_picker.trigger_focused(w) && !p.form.list_picker.is_open());
+        assert!(p.menu_tags.is_none());
+        assert_eq!(p.filter.tag, "Tag15");
+    });
+}
+
 #[test]
 fn review_scrolls_through_every_exported_task_and_resets_for_a_new_range() {
     fixture();
@@ -820,7 +867,8 @@ fn toolbar_menus_follow_their_buttons_including_saved_filters() {
         for label in ["排序", "更多操作", "转为待办"] {
             let b = cx.debug_bounds(label).unwrap();
             click(cx, label);
-            let panel = cx.debug_bounds("todo-menu-panel").unwrap();
+            let selector = if label == "排序" { "filter-panel" } else { "todo-menu-panel" };
+            let panel = cx.debug_bounds(selector).unwrap();
             let offset = if label == "转为待办" {
                 panel.right() - b.right()
             } else {
@@ -844,7 +892,7 @@ fn toolbar_menus_follow_their_buttons_including_saved_filters() {
             cx.run_until_parked();
             cx.update(|_, cx| assert_eq!(page.read(cx).menu, None, "{width} {label}"));
             assert!(
-                cx.debug_bounds("todo-menu-panel").is_none(),
+                cx.debug_bounds(selector).is_none(),
                 "{width} {label}"
             );
         }

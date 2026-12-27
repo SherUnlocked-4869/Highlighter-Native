@@ -78,8 +78,6 @@ enum Surface {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Menu {
-    Sort,
-    Tags,
     Range(query::RangeField),
     Options,
     Convert,
@@ -367,6 +365,7 @@ impl Page {
         }
         self.file_import = None;
         let list_trigger = self.form.list_picker.close_for_modal();
+        self.menu_tags = None;
         if self.dirty(cx) {
             self.menu = None;
             self.discard = Some(to);

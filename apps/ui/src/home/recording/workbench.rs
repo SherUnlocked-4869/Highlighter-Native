@@ -305,23 +305,25 @@ impl Page {
             );
         }
         bar = bar.child(div().flex_1());
-        for (i, (mode, label)) in [
+        let modes = [
             ("", "全部类型"),
             ("display", "全屏录制"),
             ("region", "区域录制"),
             ("window", "窗口录制"),
-        ]
-        .into_iter()
-        .enumerate()
-        {
-            bar = bar.child(
-                control(("rec-filter", i), label, filter == mode)
-                    .tab_index(0)
-                    .on_click(
-                        cx.listener(move |this, _, _, cx| this.change_history(all, mode, 0, cx)),
-                    ),
-            );
-        }
+        ];
+        let current = modes.iter().position(|&(mode, _)| mode == filter).unwrap_or(0);
+        bar = bar.child(
+            self.picker.setting(
+                "rec-filter",
+                "录制类型",
+                modes.map(|(_, label)| label),
+                current,
+                platform_win::locale::pick(132., 184., 132.),
+                true,
+                cx,
+                move |this, i, _, cx| this.change_history(this.history_all, modes[i].0, 0, cx),
+            ).debug_selector(|| "rec-filter".into()),
+        );
         bar = bar.child(
             control("rec-reload", "刷新", false)
                 .tab_index(0)

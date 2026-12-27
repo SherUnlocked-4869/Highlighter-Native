@@ -17,6 +17,59 @@ use std::{
 
 pub(crate) type Key = Option<String>;
 pub(crate) type Choice = (Key, String);
+/// Large menus can borrow labels from an immutable snapshot. Only visible
+/// rows, the keyboard cursor and the committed value need owned strings.
+pub(crate) trait PickerItems: 'static {
+    fn len(&self) -> usize;
+    fn item(&self, i: usize) -> (Option<&str>, &str);
+    fn prefix(&self, _i: usize) -> &'static str { "" }
+    fn title(&self, i: usize) -> String {
+        let label = self.item(i).1;
+        match self.prefix(i) {
+            "" => label.to_owned(),
+            prefix => format!("{prefix}{label}"),
+        }
+    }
+    fn width(&self) -> f32 {
+        (0..self.len()).fold(MIN_WIDTH, |w, i| w.max(estimate(self.item(i).1) + 54.))
+    }
+    fn matches(&self, i: usize, query: &str) -> bool {
+        let label = self.item(i).1;
+        let query = query.strip_prefix(self.prefix(i)).unwrap_or(query);
+        label.contains(query) || (label.chars().any(char::is_uppercase) && label.to_lowercase().contains(query))
+    }
+}
+
+impl PickerItems for Vec<Choice> {
+    fn len(&self) -> usize { Vec::len(self) }
+    fn item(&self, i: usize) -> (Option<&str>, &str) {
+        (self[i].0.as_deref(), &self[i].1)
+    }
+}
+
+struct VisibleItems<I> {
+    source: I,
+    matches: Option<Vec<usize>>,
+}
+
+impl<I: PickerItems> VisibleItems<I> {
+    fn new(source: I, query: &str) -> Self {
+        let matches = (!query.is_empty()).then(|| {
+            (0..source.len()).filter(|&i| source.matches(i, query)).collect()
+        });
+        Self { source, matches }
+    }
+    fn len(&self) -> usize {
+        self.matches.as_ref().map_or(self.source.len(), Vec::len)
+    }
+    fn index(&self, i: usize) -> usize {
+        self.matches.as_ref().map_or(i, |rows| rows[i])
+    }
+    fn key(&self, i: usize) -> Option<&str> {
+        self.source.item(self.index(i)).0
+    }
+}
+
 type Session = Rc<RefCell<Option<Menu>>>;
 type Choose = Rc<dyn Fn(&Key, &mut Window, &mut App)>;
 
@@ -121,6 +174,10 @@ impl Picker {
         self.menu.borrow().is_some()
     }
 
+    pub(crate) fn expanded(&self, id: &str) -> bool {
+        self.menu.borrow().as_ref().is_some_and(|m| m.id.as_ref() == id)
+    }
+
     /// Dynamic settings can drop the active trigger while other buttons
     /// remain. A trigger that reappears later must not reopen its old menu.
     pub(super) fn retain_trigger(&self, visible: impl FnOnce(&str) -> bool) {
@@ -183,14 +240,14 @@ impl Picker {
     /// Form fields fill their column. The measured trigger anchors the menu
     /// even when the column is resized or the form is scrolled.
     #[allow(clippy::too_many_arguments)]
-    pub(crate) fn field<P: 'static>(
+    pub(crate) fn field<P: 'static, I: PickerItems>(
         &self,
         id: impl Into<SharedString>,
         label: &'static str,
         caption: String,
         leading: Option<Div>,
         selected: Key,
-        choices: impl FnOnce() -> Vec<Choice>,
+        choices: impl FnOnce() -> I,
         on_select: impl Fn(&mut P, Key, &mut Window, &mut Context<P>) + 'static,
         cx: &Context<P>,
     ) -> Stateful<Div> {
@@ -198,6 +255,37 @@ impl Picker {
             id, label.to_owned(), caption, MIN_WIDTH, true, selected, choices, on_select,
             Indicator::Chevron, leading, cx,
         ).w_full().min_w_0()
+    }
+
+    /// An icon-only trigger keeps the toolbar's footprint. Its current
+    /// choice remains available to screen readers and in the tooltip.
+    pub(crate) fn icon_button<P: 'static, T: Copy + Eq + 'static, const N: usize>(
+        &self,
+        id: &'static str,
+        label: &'static str,
+        glyph: &'static str,
+        options: [(T, &'static str); N],
+        current: T,
+        cx: &Context<P>,
+        select: impl Fn(&mut P, T, &mut Context<P>) + 'static,
+    ) -> Stateful<Div> {
+        use platform_win::locale::tr;
+        let active = options.iter().position(|&(value, _)| value == current).unwrap_or(0);
+        self.button_with_indicator(
+            id, tr(label).to_owned(), tr(options[active].1).to_owned(), 28., true,
+            Some(active.to_string()),
+            || options.iter().enumerate().map(|(i, &(_, name))| {
+                (Some(i.to_string()), tr(name).to_owned())
+            }).collect::<Vec<_>>(),
+            move |owner, value, _, cx| {
+                if let Some(index) = value.and_then(|v| v.parse::<usize>().ok())
+                    && let Some(&(value, _)) = options.get(index)
+                {
+                    select(owner, value, cx);
+                }
+            },
+            Indicator::Icon(glyph, active != 0), None, cx,
+        )
     }
 
     /// The search window's sort control uses the shared dropdown shell and
@@ -222,7 +310,7 @@ impl Picker {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn button_with_indicator<P: 'static>(
+    fn button_with_indicator<P: 'static, I: PickerItems>(
         &self,
         id: impl Into<SharedString>,
         label: String,
@@ -230,7 +318,7 @@ impl Picker {
         width: f32,
         enabled: bool,
         selected: Key,
-        choices: impl FnOnce() -> Vec<Choice>,
+        choices: impl FnOnce() -> I,
         on_select: impl Fn(&mut P, Key, &mut Window, &mut Context<P>) + 'static,
         indicator: Indicator,
         leading: Option<Div>,
@@ -240,10 +328,12 @@ impl Picker {
         let trigger = self.triggers.borrow_mut().entry(id.clone())
             .or_insert_with(|| cx.focus_handle().tab_index(0).tab_stop(true))
             .clone();
-        let expanded = self.menu.borrow().as_ref().is_some_and(|m| m.id == id);
-        if expanded && !enabled {
+        if !enabled && self.expanded(&id) {
             self.close();
         }
+        let expanded = enabled && self.expanded(&id);
+        let icon_only = matches!(indicator, Indicator::Icon(..));
+        let t = super::general::colors();
         let owner = cx.entity_id();
         let geometry = Rc::new(Cell::new(None));
         let measured = geometry.clone();
@@ -287,28 +377,36 @@ impl Picker {
             .id(id.clone())
             .role(Role::Button)
             .aria_label(format!("{label}，{caption}"))
-            .aria_expanded(enabled && expanded)
+            .aria_expanded(expanded)
             .flex_none()
             .w(px(width))
             .max_w_full()
-            .h(px(if super::general::compact() { 28. } else { 32. }))
+            .h(px(if icon_only || super::general::compact() { 28. } else { 32. }))
             .border_1()
             .border_color(if expanded { super::field_focus_color() } else { rgb(0xe0e6ee) })
             .rounded(super::general::edge(7.))
             .bg(rgb(if enabled && expanded { 0xe2e9f2 } else { 0xfafcfe }))
-            .text_color(rgb(if enabled { 0x152d47 } else { 0x7b8797 }))
-            .text_size(px(13.))
-            .child(
-                div().size_full().px(px(9.)).flex().items_center().gap(px(7.))
+            .text_color(rgb(if enabled { 0x152d47 } else { 0x637486 }))
+            .text_size(px(13.));
+        let inner = div().size_full().flex().items_center();
+        let base = match indicator {
+            Indicator::Icon(mark, active) => base
+                .border_color(if expanded { super::field_focus_color() } else { gpui::rgba(0) })
+                .bg(if expanded || active { gpui::rgb(t.selected) } else { gpui::rgba(0) })
+                .text_color(gpui::rgb(if expanded || active { t.selected_ink } else { t.secondary }))
+                .child(inner.justify_center().child(icon(mark, 15.))),
+            _ => base.child(
+                inner.px(px(9.)).gap(px(7.))
                     .children(leading)
                     .child(div().flex_1().min_w_0().text_ellipsis().child(caption.clone()))
                     .child(match indicator {
-                        Indicator::Chevron => crate::motion::chevron(expanded, rgb(0x637486)),
                         Indicator::Sort(ascending) => sort_indicator(ascending),
+                        _ => crate::motion::chevron(expanded, rgb(0x637486)),
                     }),
-            );
+            ),
+        };
         if !enabled {
-            return base.opacity(0.68);
+            return base.bg(gpui::rgb(t.raised)).cursor_default();
         }
         let menu = self.menu.clone();
         let focus = self.focus.clone();
@@ -341,8 +439,8 @@ impl Picker {
         let mut button = base
             .track_focus(&trigger)
             .cursor_pointer()
-            .hover(|d| d.bg(rgb(0xe2e9f2)))
-            .active(|d| d.bg(gpui::rgb(super::general::colors().pressed)))
+            .hover(|d| d.bg(rgb(0xe2e9f2)).text_color(rgb(0x152d47)))
+            .active(|d| d.bg(gpui::rgb(super::general::colors().pressed)).text_color(rgb(0x152d47)))
             .focus_visible(|d| d.border_color(rgb(0x20344a)))
             .on_click(move |e, w, cx| {
                 // The deferred list is a child in the dispatch tree, but isn't
@@ -359,7 +457,8 @@ impl Picker {
                 }
             });
         if !expanded {
-            if estimate(&caption) > width - 38. {
+            if icon_only || estimate(&caption) > width - 38. {
+                let caption = if icon_only { format!("{label} · {caption}") } else { caption };
                 button = button.tooltip(move |_, cx| cx.new(|_| Hint(caption.clone())).into());
             }
             if self.last.borrow().as_ref() == Some(&id) && self.menu.borrow().is_none() {
@@ -382,7 +481,7 @@ impl Picker {
             }
             cx.notify();
         });
-        button.child(self.panel(label, trigger, selected, choices(), Rc::new(choose), cx))
+        button.child(self.panel(label, trigger, selected, choices(), icon_only, Rc::new(choose), cx))
     }
 
     fn panel<P: 'static>(
@@ -390,7 +489,8 @@ impl Picker {
         label: String,
         trigger: FocusHandle,
         selected: Key,
-        mut items: Vec<Choice>,
+        items: impl PickerItems,
+        align_left: bool,
         choose: Choose,
         cx: &Context<P>,
     ) -> gpui::Deferred {
@@ -398,19 +498,15 @@ impl Picker {
         let m = session.as_mut().expect("expanded filter");
         let searchable = items.len() >= SEARCH_AT || !m.query.is_empty();
         let focus_search = searchable && m.index.is_none() && m.query.is_empty();
-        let width = items.iter().fold(MIN_WIDTH, |width, (_, text)| {
-            width.max(estimate(text) + 54.)
-        });
         // Size from the entire set so typing a search never moves the field.
-        let (origin, width, body_h) = m.placement.fit(width, items.len(), searchable);
-        if !m.query.is_empty() {
-            items.retain(|(_, name)| name.to_lowercase().contains(&m.query));
-        }
-        let active = items.iter().position(|(key, _)| *key == m.cursor)
-            .or_else(|| (!items.is_empty()).then_some(0));
+        let (origin, width, body_h) = m.placement.fit(items.width(), items.len(), searchable, align_left);
+        let items = Rc::new(VisibleItems::new(items, &m.query));
+        let n = items.len();
+        let active = (0..n).find(|&i| items.key(i) == m.cursor.as_deref())
+            .or_else(|| (n > 0).then_some(0));
         if active != m.index {
             if let Some(i) = active {
-                m.cursor = items[i].0.clone();
+                m.cursor = items.key(i).map(str::to_owned);
                 m.scroll.scroll_to_item(i, ScrollStrategy::Nearest);
             }
             m.index = active;
@@ -422,9 +518,10 @@ impl Picker {
         drop(session);
 
         let owner = cx.entity_id();
-        let items = Rc::new(items);
         let keys = items.clone();
+        let page_step = (f32::from(body_h) / ROW).floor().max(1.) as usize;
         let dismiss = self.menu.clone();
+        let restore = trigger.clone();
         let session = self.menu.clone();
         let field = self.search.clone();
         let commit = choose.clone();
@@ -468,6 +565,7 @@ impl Picker {
                 if event.button == MouseButton::Left && rect.contains(&event.position) {
                     w.prevent_default();
                 } else if dismiss.borrow_mut().take().is_some() {
+                    w.focus(&restore, cx);
                     w.prevent_default();
                     cx.stop_propagation();
                     cx.notify(owner);
@@ -504,18 +602,18 @@ impl Picker {
                         let mut open = session.borrow_mut();
                         if let Some(m) = open.as_mut().filter(|m| m.id == id)
                             && let Some(i) = m.index
-                            && !keys.is_empty()
+                            && n > 0
                         {
-                            let last = keys.len() - 1;
+                            let last = n - 1;
                             let next = match key {
                                 "home" => 0,
                                 "end" => last,
                                 "up" => i.saturating_sub(1),
                                 "down" => i + 1,
-                                "pageup" => i.saturating_sub(7),
-                                _ => i + 7,
+                                "pageup" => i.saturating_sub(page_step),
+                                _ => i + page_step,
                             }.min(last);
-                            m.cursor = keys[next].0.clone();
+                            m.cursor = keys.key(next).map(str::to_owned);
                             m.index = Some(next);
                             m.keyboard = true;
                             m.scroll.scroll_to_item(next, ScrollStrategy::Nearest);
@@ -523,8 +621,8 @@ impl Picker {
                     }
                     "enter" | "space" => {
                         let cursor = session.borrow().as_ref().and_then(|m| m.index);
-                        if let Some((key, _)) = cursor.and_then(|i| keys.get(i)) {
-                            commit(key, w, cx);
+                        if let Some(i) = cursor.filter(|i| *i < n) {
+                            commit(&keys.key(i).map(str::to_owned), w, cx);
                         }
                     }
                     _ => return,
@@ -535,11 +633,10 @@ impl Picker {
             });
         if searchable {
             panel = panel.child(
-                div().flex_none().mb(px(4.)).px(px(4.)).h(px(32.)).rounded(px(7.))
-                    .bg(rgb(0xf2f6fa)).child(self.search.clone()),
+                div().flex_none().mb(px(4.)).px(px(4.)).h(px(32.)).rounded(super::general::edge(7.))
+                    .bg(gpui::rgb(super::general::colors().raised)).child(self.search.clone()),
             );
         }
-        let n = items.len();
         if n == 0 {
             panel = panel.child(
                 div().h(body_h).p(px(7.)).text_color(rgb(0x637486))
@@ -548,12 +645,13 @@ impl Picker {
         } else {
             let list = uniform_list("filter-options", n, move |range, _, _| {
                 range.map(|i| {
-                    let (key, title) = &items[i];
-                    let current = key == &selected;
+                    let key = items.key(i);
+                    let title = items.source.title(items.index(i));
+                    let current = key == selected.as_deref();
                     let highlighted = active == Some(i);
                     let mut hash = DefaultHasher::new();
                     key.hash(&mut hash);
-                    let value = key.clone();
+                    let value = key.map(str::to_owned);
                     let apply = choose.clone();
                     div().id(("filter-choice", hash.finish()))
                         .debug_selector(|| format!("filter-option-{i}"))
@@ -564,15 +662,15 @@ impl Picker {
                         .aria_size_of_set(n)
                         .when(highlighted, |v| v.aria_active_descendant())
                         .w_full().h(px(ROW)).px(px(8.))
-                        .flex().items_center().gap(px(7.)).rounded(px(7.))
+                        .flex().items_center().gap(px(7.)).rounded(super::general::edge(6.))
                         .border_1().border_color(gpui::transparent_black())
                         .when(current, |d| d.bg(rgb(0xe0ecfa)).text_color(super::selected_text()))
                         .when(highlighted && keyboard, |v| v.border_color(if current {
                             super::selected_text()
                         } else { super::field_focus_color() }))
                         .cursor_pointer()
-                        .when(!current, |d| d.hover(|v| v.bg(rgb(0xeff3f8))))
-                        .when(estimate(title) > f32::from(width) - 54., |v| {
+                        .when(!current, |d| d.hover(|v| v.bg(rgb(0xe2e9f2))))
+                        .when(estimate(&title) > f32::from(width) - 54., |v| {
                             let hint = title.clone();
                             v.tooltip(move |_, cx| cx.new(|_| Hint(hint.clone())).into())
                         })
@@ -581,7 +679,7 @@ impl Picker {
                             cx.stop_propagation();
                             apply(&value, w, cx);
                         })
-                        .child(div().flex_1().min_w_0().text_ellipsis().child(title.clone()))
+                        .child(div().flex_1().min_w_0().text_ellipsis().debug_selector(|| title.clone()).child(title))
                         .child(div().flex_none().w(px(14.)).when(current, |v| {
                             v.child(icon("\u{e73e}", 12.).text_color(super::selected_text()))
                         }))
@@ -613,12 +711,12 @@ impl Placement {
             && (f32::from(self.trigger.top() - next.trigger.top()) - shift).abs() <= 1.
     }
 
-    fn fit(self, width: f32, count: usize, searchable: bool) -> (gpui::Point<Pixels>, Pixels, Pixels) {
+    fn fit(self, width: f32, count: usize, searchable: bool, align_left: bool) -> (gpui::Point<Pixels>, Pixels, Pixels) {
         let rect = self.trigger;
         let left = self.page.left() + px(8.);
         let right = self.page.right() - px(8.);
         let width = px(width.min(280.)).max(rect.size.width).min((right - left).max(px(1.)));
-        let x = if rect.right() - width >= left { rect.right() - width } else { rect.left() };
+        let x = if !align_left && rect.right() - width >= left { rect.right() - width } else { rect.left() };
         let x = x.min(right - width).max(left);
         // Keep the native title bar clear even when a parent does not clip.
         let top = self.page.top().max(px(48.)) + px(8.);
@@ -645,6 +743,7 @@ fn icon(glyph: &'static str, size: f32) -> Div {
 enum Indicator {
     Chevron,
     Sort(bool),
+    Icon(&'static str, bool),
 }
 
 fn sort_indicator(ascending: bool) -> Div {
@@ -680,7 +779,7 @@ struct Hint(String);
 
 impl Render for Hint {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        div().max_w(px(360.)).px(px(10.)).py(px(6.)).rounded(px(7.)).shadow_md()
+        div().max_w(px(360.)).px(px(10.)).py(px(6.)).rounded(super::general::edge(7.)).shadow_md()
             .bg(rgb(0xffffff)).text_color(rgb(0x152d47)).text_size(px(12.))
             .child(self.0.clone())
     }
