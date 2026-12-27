@@ -192,41 +192,10 @@ pub fn format_cost_amount_marked(cost: f64, unpriced_models: u64) -> String {
     text
 }
 
-#[cfg(test)]
-/// Floor a duration to whole minutes and split into (hours, minutes).
-/// Negative / non-finite seconds behave like zero instead of producing a
-/// negative duration (the JS helper normalised non-finite only).
+/// Invalid durations are zero. Fractional minutes are not displayed.
 pub fn duration_parts(seconds: f64) -> (u64, u64) {
-    let secs = if seconds.is_finite() && seconds > 0.0 {
-        seconds
-    } else {
-        0.0
-    };
-    let total_minutes = (secs / 60.0).floor();
-    let minutes = if total_minutes >= u64::MAX as f64 {
-        u64::MAX
-    } else {
-        total_minutes as u64
-    };
+    let minutes = if seconds.is_finite() { (seconds / 60.) as u64 } else { 0 };
     (minutes / 60, minutes % 60)
-}
-
-#[cfg(test)]
-/// "X 小时 Y 分" (Simplified Chinese default of `usageDuration`).
-pub fn duration_text(seconds: f64) -> String {
-    duration_text_lang(seconds, UsageLang::ZhCn)
-}
-
-#[cfg(test)]
-/// Localized duration template: zh-CN "{h} 小时 {m} 分", en-US "{h} h {m} min",
-/// zh-TW "{h} 小時 {m} 分" (the three `config.usage.dashboard.duration` values).
-pub fn duration_text_lang(seconds: f64, lang: UsageLang) -> String {
-    let (hours, minutes) = duration_parts(seconds);
-    match lang {
-        UsageLang::ZhCn => format!("{hours} 小时 {minutes} 分"),
-        UsageLang::EnUs => format!("{hours} h {minutes} min"),
-        UsageLang::ZhTw => format!("{hours} 小時 {minutes} 分"),
-    }
 }
 
 #[cfg(test)]
@@ -582,17 +551,15 @@ mod tests {
     }
 
     #[test]
-    fn duration_text_floors_minutes_and_localizes() {
+    fn duration_parts_floor_minutes_and_reject_nonfinite_values() {
         assert_eq!(duration_parts(0.0), (0, 0));
         assert_eq!(duration_parts(59.0), (0, 0));
         assert_eq!(duration_parts(60.0), (0, 1));
         assert_eq!(duration_parts(3661.0), (1, 1));
         assert_eq!(duration_parts(-15.0), (0, 0));
         assert_eq!(duration_parts(f64::NAN), (0, 0));
-        assert_eq!(duration_text(3661.0), "1 小时 1 分");
-        assert_eq!(duration_text(3600.0), "1 小时 0 分");
-        assert_eq!(duration_text_lang(3661.0, UsageLang::EnUs), "1 h 1 min");
-        assert_eq!(duration_text_lang(3661.0, UsageLang::ZhTw), "1 小時 1 分");
+        assert_eq!(duration_parts(3600.0), (1, 0));
+        assert_eq!(duration_parts(f64::INFINITY), (0, 0));
     }
 
     #[test]

@@ -569,3 +569,12 @@ pub(super) fn lookup3(key: &str) -> Option<(&'static str, &'static str, &'static
         _ => return None,
     })
 }
+
+#[test]
+fn duration_templates_preserve_hours_and_minutes_in_each_language() {
+    let (zh, en, tw) = lookup3("config.usage.dashboard.duration").unwrap();
+    let render = |text: &str| text.replace("{hours}", "1").replace("{minutes}", "0");
+    assert_eq!(render(zh), "1 小时 0 分");
+    assert_eq!(render(en), "1 h 0 min");
+    assert_eq!(render(tw), "1 小時 0 分");
+}

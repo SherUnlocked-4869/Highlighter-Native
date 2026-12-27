@@ -579,7 +579,7 @@ pub fn heatmap(data: &UsageData, spec: &QuerySpec, weeks: usize) -> Result<Heatm
     let last_observed = if to < today { to.clone() } else { today.clone() };
     let start = time::day_start_epoch(&from, spec.tz).ok_or(RangeError::Invalid)?;
     let end = time::day_start_epoch(&time::add_days(&last_observed, 1), spec.tz).ok_or(RangeError::Invalid)?;
-    let range = DayRange { from: from.clone(), to: last_observed.clone(), start_epoch: start, end_epoch: end };
+    let range = DayRange { from: from.clone(), to: last_observed, start_epoch: start, end_epoch: end };
     let rows = scoped_rows(data, spec, &range);
     struct DayAgg { billable: u64, total: u64, conversations: u64, models: BTreeMap<(Source, String), u64> }
     impl Default for DayAgg { fn default() -> Self { Self { billable: 0, total: 0, conversations: 0, models: BTreeMap::new() } } }

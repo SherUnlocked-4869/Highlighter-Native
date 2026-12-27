@@ -135,7 +135,6 @@ impl Usage {
                         w.paint_quad(fill(Bounds::new(origin, size(px(THUMB_WIDTH), px(bar.length))), ink)
                             .corner_radii(px(2.5)));
                         if dragging {
-                            let owner = owner.clone();
                             w.on_mouse_event(move |e: &MouseMoveEvent, phase, _, cx| {
                                 if phase != gpui::DispatchPhase::Capture { return; }
                                 let _ = owner.update(cx, |this, cx| {

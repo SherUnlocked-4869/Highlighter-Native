@@ -52,7 +52,7 @@ pub struct DayRange {
 
 impl DayRange {
     pub fn day_count(&self) -> i64 {
-        days_from_civil_str(&self.from).zip(days_from_civil_str(&self.to)).map_or(0, |(a, b)| b - a + 1)
+        parse_day(&self.from).zip(parse_day(&self.to)).map_or(0, |(a, b)| b - a + 1)
     }
     pub fn contains_epoch(&self, epoch: i64) -> bool { epoch >= self.start_epoch && epoch < self.end_epoch }
 }
@@ -116,7 +116,6 @@ pub fn parse_day(value: &str) -> Option<i64> {
     days_from_civil(y, m, d)
 }
 
-pub fn days_from_civil_str(day: &str) -> Option<i64> { parse_day(day) }
 pub fn add_days(day: &str, n: i64) -> String {
     parse_day(day).map_or_else(|| day.to_owned(), |d| day_key(d + n))
 }
@@ -226,15 +225,15 @@ pub fn today(tz: TimeZone, now: i64) -> String { zoned_day(now, tz) }
 pub fn resolve_period(period: Period, from: Option<&str>, to: Option<&str>, tz: TimeZone, now: i64) -> Result<DayRange, RangeError> {
     let today_key = today(tz, now);
     let (from_day, to_day) = match period {
-        Period::Today => (today_key.clone(), today_key.clone()),
-        Period::Last7 => (add_days(&today_key, -6), today_key.clone()),
-        Period::Last30 => (add_days(&today_key, -29), today_key.clone()),
-        Period::Last90 => (add_days(&today_key, -89), today_key.clone()),
+        Period::Today => (today_key.clone(), today_key),
+        Period::Last7 => (add_days(&today_key, -6), today_key),
+        Period::Last30 => (add_days(&today_key, -29), today_key),
+        Period::Last90 => (add_days(&today_key, -89), today_key),
         Period::All => {
             let days = parse_day(&today_key).ok_or(RangeError::Invalid)?;
             let (y, m, _) = civil_from_days(days);
             let (fy, fm) = add_months_first(y, m, -RETENTION_MONTHS);
-            (format!("{fy:04}-{fm:02}-01"), today_key.clone())
+            (format!("{fy:04}-{fm:02}-01"), today_key)
         }
         Period::Custom => {
             let (from, to) = (from.unwrap_or(""), to.unwrap_or(""));

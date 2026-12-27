@@ -71,8 +71,8 @@ fn cache_rate(totals: &Totals) -> Option<f64> {
     format::cache_hit_pct(totals.input_tokens, totals.cached_input_tokens, totals.cache_creation_input_tokens)
 }
 fn duration_text(seconds: f64) -> String {
-    let minutes = (seconds.max(0.0) / 60.0).floor() as u64;
-    uf("config.usage.dashboard.duration", &[("hours", (minutes / 60).to_string()), ("minutes", (minutes % 60).to_string())])
+    let (hours, minutes) = format::duration_parts(seconds);
+    uf("config.usage.dashboard.duration", &[("hours", hours.to_string()), ("minutes", minutes.to_string())])
 }
 fn cost_text(totals: &Totals, cost: Option<f64>, unpriced: u64) -> String {
     match cost_state(totals, cost, unpriced) {
@@ -151,7 +151,7 @@ impl Usage {
 
     pub(super) fn load_error_page(&mut self, cx: &mut Context<Self>) -> Div {
         let body = self.load_error.as_deref().map(platform_win::locale::tr_error).unwrap_or_else(|| u("config.usage.state.error-body"));
-        div().w_full().flex().flex_col().gap(px(12.)).child(self.coverage_card(cx, false)).child(self.error_card(body.clone(), cx))
+        div().w_full().flex().flex_col().gap(px(12.)).child(self.coverage_card(cx, false)).child(self.error_card(body, cx))
     }
 
     fn error_card(&self, body: String, cx: &mut Context<Self>) -> Div {
@@ -649,14 +649,14 @@ impl Usage {
         for (i, (id, name, tokens, cost, unpriced, totals)) in project_rows.into_iter().enumerate() {
             let ratio = if project_denom > 0 { (tokens as f32 / project_denom as f32).clamp(0.0, 1.0) } else { 0.0 };
             let selected = self.project_filter.as_deref() == Some(id.as_str());
-            let id2 = id.clone(); let name2 = name.clone();
+            let name2 = name.clone();
             let row = div().id(("usage-project-rank", i)).role(Role::Button).aria_label(name.clone()).tab_index(0).flex().items_center().gap(px(6.)).h(px(28.)).px(px(4.)).rounded(px(6.))
                 .cursor_pointer().when(selected, |d| d.bg(rgb(0xe8f1fb))).hover(|d| d.bg(rgb(0xf2f7ff)))
                 .child(div().flex_1().min_w_0().text_ellipsis().text_size(px(11.5)).child(name))
                 .child(div().w(px(66.)).h(px(6.)).rounded_full().bg(chart_empty()).child(div().h_full().rounded_full().bg(chart_accent()).w(gpui::relative(ratio))))
                 .child(div().w(px(44.)).text_right().text_size(px(11.)).text_color(muted()).child(compact(tokens)))
                 .child(div().w(px(66.)).text_right().text_size(px(10.5)).text_color(muted()).text_ellipsis().child(cost_text(&totals, cost, unpriced)))
-                .on_click(cx.listener(move |this, _, _, cx| this.set_project(Some((id2.clone(), name2.clone())), cx)));
+                .on_click(cx.listener(move |this, _, _, cx| this.set_project(Some((id.clone(), name2.clone())), cx)));
             project_list = project_list.child(row);
         }
         let mut model_list = div().flex().flex_col().gap(px(2.));
