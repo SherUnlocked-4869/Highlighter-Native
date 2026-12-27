@@ -53,7 +53,7 @@ impl Panel {
         &mut self,
         action: RowAction,
         unit: Unit,
-        w: &Window,
+        w: &mut Window,
         cx: &mut Context<Self>,
     ) -> Result<(), &'static str> {
         if self.detail_id() != Some(action.id) {
@@ -80,8 +80,28 @@ impl Panel {
             result: time::convert(text, unit),
         };
         self.invalidate_intent();
+        if self.nav.focused(w) == Some(Stop::Moment) {
+            let next = match &moment.result {
+                Ok(_) => Stop::MomentCopy,
+                Err(Problem::Choice) => Stop::UnixSeconds,
+                Err(_) => Stop::MomentClose,
+            };
+            w.focus(self.nav.handle(next), cx);
+        }
         self.sheet.moment = Some(moment);
         Ok(())
+    }
+
+    pub(super) fn close_moment(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        self.invalidate_intent();
+        self.sheet.moment = None;
+        if matches!(
+            self.nav.focused(w),
+            Some(Stop::UnixSeconds | Stop::UnixMillis | Stop::MomentCopy | Stop::MomentClose)
+        ) {
+            w.focus(self.nav.handle(Stop::Moment), cx);
+        }
+        cx.notify();
     }
 
     pub(in crate::clipboard) fn current_moment(&self, action: CopyAction) -> Option<&str> {
@@ -104,20 +124,26 @@ impl Panel {
         let p = self.nav.palette;
         let view = self.sheet.moment_for(item);
         let choice = |key, label, unit| {
-            button(
-                p,
-                action.row.key(key),
-                label,
-                view.is_some_and(|v| v.unit == unit),
-            )
-            .h(px(24.))
-            .flex_none()
-            .on_click(cx.listener(move |this, _, w, cx| {
-                if let Err(reason) = this.show_moment(action.row, unit, w, cx) {
-                    this.status = reason;
-                }
-                cx.notify();
-            }))
+            let stop = match unit {
+                Unit::Date => Stop::Moment,
+                Unit::Seconds => Stop::UnixSeconds,
+                Unit::Millis => Stop::UnixMillis,
+            };
+            self.nav
+                .button(
+                    stop,
+                    action.row.key(key),
+                    label,
+                    view.is_some_and(|v| v.unit == unit),
+                )
+                .h(px(24.))
+                .flex_none()
+                .on_click(cx.listener(move |this, _, w, cx| {
+                    if let Err(reason) = this.show_moment(action.row, unit, w, cx) {
+                        this.status = reason;
+                    }
+                    cx.notify();
+                }))
         };
         let mut row = div()
             .flex()
@@ -162,62 +188,66 @@ impl Panel {
                     view.input.trim(),
                     value.local
                 )));
-                let copy = button(
-                    p,
-                    action.row.key("copy-moment"),
-                    pick("复制结果", "Copy result", "複製結果"),
-                    true,
-                )
-                .h(px(24.))
-                .flex_none()
-                .aria_label(pick(
-                    "复制结果，按住 Shift 标记跳过历史",
-                    "Copy result. Shift to skip history",
-                    "複製結果，按住 Shift 標記跳過歷史",
-                ))
-                .on_mouse_down(
-                    MouseButton::Left,
-                    cx.listener(move |this, e: &gpui::MouseDownEvent, w, cx| {
-                        this.arm_copy(action, CopyMode::Moment(e.modifiers.shift), w, cx)
-                    }),
-                )
-                .on_mouse_up_out(
-                    MouseButton::Left,
-                    cx.listener(move |this, _, _, _| {
-                        if this.pending_copy.as_ref().is_some_and(|p| {
-                            p.action == action && matches!(p.mode, CopyMode::Moment(_))
-                        }) {
-                            this.pending_copy = None;
-                        }
-                    }),
-                )
-                .on_click(cx.listener(move |this, event, w, cx| match event {
-                    gpui::ClickEvent::Mouse(mouse) => {
-                        this.release_copy(action, CopyMode::Moment(mouse.up.modifiers.shift), w, cx)
-                    }
-                    _ => this.copy_now(action, CopyMode::Moment(false), w, cx),
-                }));
+                let copy = self
+                    .nav
+                    .button(
+                        Stop::MomentCopy,
+                        action.row.key("copy-moment"),
+                        pick("复制结果", "Copy result", "複製結果"),
+                        true,
+                    )
+                    .h(px(24.))
+                    .flex_none()
+                    .aria_label(pick(
+                        "复制结果，按住 Shift 标记跳过历史",
+                        "Copy result. Shift to skip history",
+                        "複製結果，按住 Shift 標記跳過歷史",
+                    ))
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |this, e: &gpui::MouseDownEvent, w, cx| {
+                            this.arm_copy(action, CopyMode::Moment(e.modifiers.shift), w, cx)
+                        }),
+                    )
+                    .on_mouse_up_out(
+                        MouseButton::Left,
+                        cx.listener(move |this, _, _, _| {
+                            if this.pending_copy.as_ref().is_some_and(|p| {
+                                p.action == action && matches!(p.mode, CopyMode::Moment(_))
+                            }) {
+                                this.pending_copy = None;
+                            }
+                        }),
+                    )
+                    .on_click(cx.listener(move |this, event, w, cx| match event {
+                        gpui::ClickEvent::Mouse(mouse) => this.release_copy(
+                            action,
+                            CopyMode::Moment(mouse.up.modifiers.shift),
+                            w,
+                            cx,
+                        ),
+                        _ => this.copy_now(action, CopyMode::Moment(false), w, cx),
+                    }));
                 row = row.child(copy);
             }
             Err(problem) => row = row.child(problem.label()),
         }
         Some(
             row.child(
-                button(
-                    p,
-                    action.row.key("close-moment"),
-                    pick("收起", "Close", "收起"),
-                    false,
-                )
-                .h(px(24.))
-                .flex_none()
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    if action.row.valid(this.selected, this.intent) {
-                        this.invalidate_intent();
-                        this.sheet.moment = None;
-                        cx.notify();
-                    }
-                })),
+                self.nav
+                    .button(
+                        Stop::MomentClose,
+                        action.row.key("close-moment"),
+                        pick("收起", "Close", "收起"),
+                        false,
+                    )
+                    .h(px(24.))
+                    .flex_none()
+                    .on_click(cx.listener(move |this, _, w, cx| {
+                        if action.row.valid(this.selected, this.intent) {
+                            this.close_moment(w, cx);
+                        }
+                    })),
             ),
         )
     }

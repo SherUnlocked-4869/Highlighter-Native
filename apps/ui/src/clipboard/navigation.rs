@@ -21,6 +21,11 @@ pub(super) enum Stop {
     DesktopPin,
     KeepText,
     CopyText,
+    Moment,
+    UnixSeconds,
+    UnixMillis,
+    MomentCopy,
+    MomentClose,
     More,
     Copy,
     Paste,
@@ -51,7 +56,8 @@ impl Navigation {
         use Stop::*;
         let handles = [
             Listen, Close, PinnedJump, Repair, Refresh, Search, Category, Pinned, Recent, History,
-            Recognize, Table, DesktopPin, KeepText, CopyText, More, Copy, Paste, Preview, Todo, Pin,
+            Recognize, Table, DesktopPin, KeepText, CopyText, Moment, UnixSeconds, UnixMillis,
+            MomentCopy, MomentClose, More, Copy, Paste, Preview, Todo, Pin,
             Remove, Clear, Merge, MergeLine, MergeBlank, MergeSpace, MergeComma, MergeBack,
             MergeReset, MergeStart, ClearBack,
         ]
@@ -338,6 +344,11 @@ fn keyboard_a_clipboard_actions_categories_and_preview_pages() {
         Stop::Table,
         Stop::DesktopPin,
         Stop::KeepText,
+        Stop::Moment,
+        Stop::UnixSeconds,
+        Stop::UnixMillis,
+        Stop::MomentCopy,
+        Stop::MomentClose,
         Stop::More,
         Stop::Preview,
         Stop::Todo,

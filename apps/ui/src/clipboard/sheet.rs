@@ -634,11 +634,22 @@ impl Panel {
         let key = event.keystroke.key.as_str();
         let mods = event.keystroke.modifiers;
         let text = !self.sheet.text.is_empty();
+        if matches!(key, "enter" | "space") && (!mods.modified() || mods == Modifiers::shift())
+            && self.nav.focused(w) == Some(Stop::MomentCopy)
+        {
+            // Match ordinary copy: bind the selection, target and Shift state
+            // on the first key down. Never defer this to a stale activation.
+            cx.stop_propagation();
+            if !event.is_held && self.sheet.converting_time()
+                && let Some(action) = self.copy_action(false)
+            {
+                self.copy_now(action, CopyMode::Moment(mods.shift), w, cx);
+            }
+            return true;
+        }
         if key == "escape" && !mods.modified() && self.sheet.moment.is_some() {
             if !event.is_held {
-                self.invalidate_intent();
-                self.sheet.moment = None;
-                cx.notify();
+                self.close_moment(w, cx);
             }
             cx.stop_propagation();
             return true;
