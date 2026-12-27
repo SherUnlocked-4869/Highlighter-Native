@@ -121,6 +121,15 @@ impl Picker {
         self.menu.borrow().is_some()
     }
 
+    /// Dynamic settings can drop the active trigger while other buttons
+    /// remain. A trigger that reappears later must not reopen its old menu.
+    pub(super) fn retain_trigger(&self, visible: impl FnOnce(&str) -> bool) {
+        let stale = self.menu.borrow().as_ref().is_some_and(|m| !visible(&m.id));
+        if stale {
+            self.close();
+        }
+    }
+
     /// Fixed setting choices preserve the existing numeric preference values.
     pub(crate) fn setting<P: 'static>(
         &self,

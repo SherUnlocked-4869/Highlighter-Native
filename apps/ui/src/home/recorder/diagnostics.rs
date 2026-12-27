@@ -3,6 +3,9 @@
 use super::*;
 use platform_win::locale::pick;
 
+#[cfg(all(test, todo_view_tests))]
+mod fixture;
+
 type Keys = [usize; KEY_COMMANDS.len()];
 const UNREGISTERED: usize = 1 << 32;
 const ANSWERED: usize = 1 << 33;
@@ -125,6 +128,16 @@ impl<'a> Snapshot<'a> {
             .collect()
     }
 
+    fn visible_problems(self, picker: &Picker) -> Vec<QuickCommand> {
+        let rows = self.problems();
+        picker.retain_trigger(|id| {
+            id.strip_prefix("shortcut-issue-")
+                .and_then(|cmd| cmd.parse::<usize>().ok())
+                .is_some_and(|cmd| rows.iter().any(|row| row.0 == cmd))
+        });
+        rows
+    }
+
     fn related(self, i: usize) -> impl Iterator<Item = (usize, QuickCommand)> + 'a {
         let code = self.keys[i] as u32;
         quick_commands().filter_map(move |(_, row)| {
@@ -177,11 +190,8 @@ impl Home {
             };
             return (bar.child(status), Some(Vec::new()));
         };
-        let rows = snapshot.problems();
+        let rows = snapshot.visible_problems(&self.picker);
         let n = rows.len();
-        if n == 0 {
-            self.picker.close();
-        }
         let only = self.shortcut_issues;
         let count = platform_win::tr_format!("需处理 {n}", "{n} need attention", "需處理 {n}");
         let show_all = pick("显示全部", "Show all", "顯示全部");
@@ -227,46 +237,92 @@ impl Home {
         cmd: usize,
         cx: &mut Context<Self>,
     ) -> Option<Stateful<Div>> {
-        let snapshot = self.key_snapshot()?;
-        let i = index(cmd)?;
-        let problem = snapshot.at(i);
-        if !problem.warning() {
-            return None;
-        }
-        let code = self.keys[i] as u32;
-        let text = problem.describe();
-        Some(self.picker.button(
-            format!("shortcut-issue-{cmd}"),
-            text,
-            problem.summary(),
-            pick(104., 124., 104.),
+        self.key_snapshot()?.problem_button(
+            cmd,
+            &self.picker,
             self.recording.is_none(),
-            None,
-            || {
-                snapshot
-                    .related(i)
-                    .map(|(j, row)| {
-                        let description = format!("{} · {}", tr(row.1), snapshot.at(j).details());
-                        (Some(row.0.to_string()), description)
-                    })
-                    .collect()
-            },
-            move |s: &mut Home, choice, w, cx| {
-                if s.recording.is_some() || s.keys[i] as u32 != code {
+            cx,
+            |s, choice, w, cx| {
+                if s.recording.is_some() {
                     return;
                 }
-                let Some(clicked) = choice.and_then(|v| v.parse().ok()) else {
-                    return;
-                };
-                if let Some(name) = s.key_snapshot().and_then(|keys| keys.target(i, clicked)) {
-                    // Stay on this page. Do not navigate through save/recording
-                    // logic, and do not activate the command or its key field.
+                if let Some(name) = s.key_snapshot().and_then(|keys| choice.resolve(keys)) {
+                    // Locating a problem must not execute the command or
+                    // begin recording a replacement shortcut.
                     s.shortcut_issues = false;
                     s.highlight_hit(0, SHORTCUTS_TAB, name, w, cx);
                 }
             },
-            cx,
-        ))
+        )
+    }
+}
+
+struct Choice {
+    origin: usize,
+    code: u32,
+    clicked: usize,
+}
+
+impl Choice {
+    fn resolve(&self, keys: Snapshot<'_>) -> Option<&'static str> {
+        if keys.keys[self.origin] as u32 != self.code {
+            return None;
+        }
+        keys.target(self.origin, self.clicked)
+    }
+}
+
+impl Snapshot<'_> {
+    fn problem_button<P: 'static>(
+        self,
+        cmd: usize,
+        picker: &Picker,
+        enabled: bool,
+        cx: &mut Context<P>,
+        locate: impl Fn(&mut P, Choice, &mut Window, &mut Context<P>) + 'static,
+    ) -> Option<Stateful<Div>> {
+        let origin = index(cmd)?;
+        let problem = self.at(origin);
+        if !problem.warning() {
+            return None;
+        }
+        let code = self.keys[origin] as u32;
+        Some(
+            picker
+                .button(
+                    format!("shortcut-issue-{cmd}"),
+                    problem.describe(),
+                    problem.summary(),
+                    pick(104., 124., 104.),
+                    enabled,
+                    None,
+                    || {
+                        self.related(origin)
+                            .map(|(j, row)| {
+                                let description =
+                                    format!("{} · {}", tr(row.1), self.at(j).details());
+                                (Some(row.0.to_string()), description)
+                            })
+                            .collect()
+                    },
+                    move |s, key, w, cx| {
+                        if let Some(clicked) = key.and_then(|v| v.parse().ok()) {
+                            locate(
+                                s,
+                                Choice {
+                                    origin,
+                                    code,
+                                    clicked,
+                                },
+                                w,
+                                cx,
+                            );
+                        }
+                    },
+                    cx,
+                )
+                .debug_selector(move || format!("shortcut-issue-{cmd}")),
+        )
     }
 }
 
@@ -276,6 +332,33 @@ mod tests {
 
     const F2: usize = 0x71 << 16;
     const F3: usize = 0x72 << 16;
+
+    #[test]
+    fn late_issue_selection_requires_the_same_group_and_originating_chord() {
+        let mut keys = [ANSWERED; KEY_COMMANDS.len()];
+        keys[0] |= F2;
+        keys[1] |= F2 | UNREGISTERED;
+        let choice = Choice {
+            origin: 0,
+            code: F2 as u32,
+            clicked: KEY_COMMANDS[1],
+        };
+        assert!(
+            choice
+                .resolve(Snapshot::read(64, false, &keys).unwrap())
+                .is_some()
+        );
+        keys[1] = ANSWERED | F3 | UNREGISTERED;
+        assert_eq!(
+            choice.resolve(Snapshot::read(64, false, &keys).unwrap()),
+            None
+        );
+        keys[0] = ANSWERED | F3;
+        assert_eq!(
+            choice.resolve(Snapshot::read(64, false, &keys).unwrap()),
+            None
+        );
+    }
 
     #[test]
     fn the_registered_member_counts_too_and_each_command_is_listed_once() {

@@ -6,7 +6,7 @@
 [CmdletBinding()]
 param(
     [switch]$AllowFetch,
-    [ValidateSet('Todo', 'Recording', 'QR', 'Search', 'Clipboard', 'Gallery', 'Review', 'All')]
+    [ValidateSet('Todo', 'Recording', 'QR', 'Search', 'Clipboard', 'Gallery', 'Review', 'Shortcuts', 'All')]
     [string]$Suite = 'Todo'
 )
 
@@ -63,6 +63,7 @@ try {
     if ($Suite -in 'Clipboard', 'All') { $filters += 'clipboard::fixture::' }
     if ($Suite -in 'Gallery', 'All') { $filters += 'home::shots::fixture::' }
     if ($Suite -in 'Review', 'All') { $filters += 'review::fixture::' }
+    if ($Suite -in 'Shortcuts', 'All') { $filters += 'home::recorder::diagnostics::fixture::' }
     if ($Suite -in 'Recording', 'All') {
         $filters += 'home::recording::fixture::'
         $ffmpeg = (Get-Command ffmpeg.exe -CommandType Application -ErrorAction Stop | Select-Object -First 1).Source
@@ -70,9 +71,17 @@ try {
         & $ffmpeg -hide_banner -loglevel error -nostdin -n -f lavfi -i 'color=c=blue:s=96x64:r=12:d=8' -f lavfi -i 'sine=frequency=1000:duration=0.1,adelay=3000:all=1,apad=whole_dur=8' -c:a aac -c:v mpeg4 -t 8 $env:HN_RECORDING_TEST_CLIP
         if ($LASTEXITCODE -ne 0) { throw 'Could not create synthetic recording fixture.' }
     }
-    & cargo test --manifest-path $path --target-dir $target -j 5 @flags --bin todo-view-tests -- @filters --test-threads=1
+    & cargo test --manifest-path $path --target-dir $target -j 5 @flags --bin todo-view-tests -- @filters --test-threads=1 --format pretty |
+        Tee-Object -Variable results
     if ($LASTEXITCODE -ne 0) {
         throw 'GPUI checks failed. Check the test output and optional test dependencies.'
+    }
+    # Cargo succeeds if a renamed module no longer matches its filter. A
+    # missing suite must also be visible when other suites in All passed.
+    foreach ($filter in $filters) {
+        if (-not ($results -like "test $filter* ... ok*")) {
+            throw "No passing GPUI checks found for $filter"
+        }
     }
 } finally {
     $env:HN_RECORDING_TEST_CLIP = $previousClip
