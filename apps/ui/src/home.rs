@@ -85,8 +85,8 @@ pub(super) fn open(cx: &mut App) -> gpui::Task<()> {
 mod capture;
 mod chrome;
 mod controls;
-use controls::{add_button, disclosure, icon_action, page_heading, segment, segments};
-pub(crate) use controls::{check_control, check_mark};
+use controls::{add_button, disclosure, icon_action, page_heading};
+pub(crate) use controls::{check_control, check_mark, segment, segments, tab_navigation};
 mod shots;
 use highlighter_host::gallery;
 mod custom;
@@ -1231,13 +1231,7 @@ impl Render for Home {
             .capture_key_down(cx.listener(Self::key))
             // A picker or the trend dialog handles Tab first. Otherwise allow
             // traversal of the page's controls, including the chart itself.
-            .on_key_down(|event, w, cx| {
-                let mods = event.keystroke.modifiers;
-                if event.keystroke.key == "tab" && !mods.control && !mods.alt && !mods.platform {
-                    if mods.shift { w.focus_prev(cx); } else { w.focus_next(cx); }
-                    cx.stop_propagation();
-                }
-            })
+            .on_key_down(tab_navigation)
             .children(self.general.background())
             .child(self.titlebar(rail_width == 0. && !editing, w, cx))
             .child(

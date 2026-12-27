@@ -443,7 +443,7 @@ impl Document {
                         div()
                             .font_family("Consolas")
                             .border_1()
-                            .rounded_sm()
+                            .rounded(home::general::edge(6.))
                             .border_color(rgb(if invalid { 0xb54729 } else { LINE }))
                             .child(field),
                     )
@@ -460,7 +460,7 @@ impl Document {
                             .overflow_scroll()
                             .border_1()
                             .border_color(rgb(LINE))
-                            .rounded_sm()
+                            .rounded(home::general::edge(6.))
                             .min_h(px(68.))
                             .max_h(px(260.))
                             .p_2()

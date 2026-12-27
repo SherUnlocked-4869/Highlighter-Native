@@ -1,6 +1,8 @@
 //! One review session with ordered crops. Keep originals in bottom-up BGRA
 //! and share them with the current operation. Only confirmation sends crops.
 mod changes;
+#[cfg(all(test, todo_view_tests))]
+mod fixture;
 mod export;
 mod formula;
 mod local;
@@ -15,7 +17,7 @@ use gpui::{
     RenderImage, ScrollHandle, Stateful,
 };
 use highlighter_host::ai::vision::{self, Block, Destination, Kind};
-use home::{control, note};
+use home::note;
 use platform_win::{locale::tr, session::document as transfer, tr_format};
 use sources::{Region, Source};
 use std::{
@@ -118,7 +120,7 @@ fn button(id: impl Into<gpui::ElementId>, label: &'static str, enabled: bool) ->
         .flex_none()
         .h(px(28.))
         .px(px(8.))
-        .rounded_sm()
+        .rounded(home::general::edge(6.))
         .text_size(px(12.))
 }
 fn horizontal() -> Div {
@@ -158,6 +160,26 @@ impl Document {
                 false
             }).unwrap_or(true)
         });
+        Self::panel(
+            width,
+            height,
+            pixels,
+            vision::destination().ok(),
+            changes::Changes::new(w),
+            w,
+            cx,
+        )
+    }
+
+    fn panel(
+        width: u32,
+        height: u32,
+        pixels: Vec<u8>,
+        destination: Option<Destination>,
+        changes: changes::Changes,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let focus = cx.focus_handle();
         w.focus(&focus, cx);
         let picker = crate::home::Picker::new(w, cx);
@@ -191,7 +213,7 @@ impl Document {
             drag: None,
             draft: None,
             adjusting: None,
-            destination: vision::destination().ok(),
+            destination,
             rows: vec![],
             next_id: 0,
             queue: VecDeque::new(),
@@ -199,7 +221,7 @@ impl Document {
             failed: vec![],
             cancel: Arc::new(AtomicBool::new(false)),
             exporting: false,
-            changes: changes::Changes::new(w),
+            changes,
             status: String::new(),
         }
     }
@@ -484,7 +506,7 @@ impl Document {
                         .cursor_pointer()
                         .px_2()
                         .py_1()
-                        .rounded_sm()
+                        .rounded(home::general::edge(6.))
                         .bg(rgb(if index == self.region {
                             0xdcecff
                         } else {
@@ -575,9 +597,8 @@ impl Document {
                     )),
                 )
                 .child(
-                    control(("doc-start", self.sources.len()), submit, true)
+                    home::action_button(("doc-start", self.sources.len()), tr(submit).into(), true, can_submit)
                         .h(px(28.))
-                        .when(!can_submit, |v| v.opacity(0.4).cursor_default())
                         .when(can_submit, |v| {
                             v.on_click(cx.listener(move |this, _, w, cx| {
                                 if this.review
@@ -741,22 +762,22 @@ impl Render for Document {
                     )
                     .child(note(summary).text_ellipsis()),
             )
-            .when(narrow, |mut d| {
+            .when(narrow, |d| {
+                let mut views = home::segments().flex_none().flex_nowrap();
                 for (id, name, result) in
                     [("doc-before", "原图", false), ("doc-after", "结果", true)]
                 {
-                    d = d.child(
-                        control(id, name, self.show_result == result)
+                    views = views.child(
+                        home::segment(id, tr(name), self.show_result == result)
                             .occlude()
-                            .rounded_full()
-                            .h(px(25.))
+                            .px(px(8.))
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 this.show_result = result;
                                 cx.notify();
                             })),
                     );
                 }
-                d
+                d.child(views)
             })
             .child(
                 div()
@@ -838,6 +859,7 @@ impl Render for Document {
             .text_size(px(13.5))
             .text_color(rgb(0x243445))
             .on_key_down(cx.listener(Self::key))
+            .on_key_down(home::tab_navigation)
             .on_mouse_move(cx.listener(Self::moved))
             .on_mouse_up(MouseButton::Left, cx.listener(Self::up))
             .on_mouse_up_out(MouseButton::Left, cx.listener(Self::up))

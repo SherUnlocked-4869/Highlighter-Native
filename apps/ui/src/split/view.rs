@@ -24,8 +24,36 @@ impl Transform {
 fn box_at(x: f32, y: f32, w: f32, h: f32) -> Div {
     div().absolute().left(px(x)).top(px(y)).w(px(w)).h(px(h))
 }
-fn button(id: impl Into<gpui::ElementId>, label: &'static str, on: bool) -> Stateful<Div> {
-    control(id, label, on).px(px(9.)).flex_none()
+fn action(
+    id: &'static str,
+    label: &'static str,
+    enabled: bool,
+    run: impl Fn(&gpui::ClickEvent, &mut Window, &mut App) + 'static,
+) -> Stateful<Div> {
+    home::action_button(id, tr(label).into(), false, enabled)
+        .px(px(9.))
+        .flex_none()
+        .when(enabled, |d| d.on_click(run))
+}
+fn choice(
+    id: impl Into<gpui::ElementId>,
+    label: &'static str,
+    selected: bool,
+    enabled: bool,
+    run: impl Fn(&gpui::ClickEvent, &mut Window, &mut App) + 'static,
+) -> Stateful<Div> {
+    if enabled {
+        home::segment(id, tr(label), selected).on_click(run)
+    } else {
+        home::action_button(id, tr(label).into(), false, false)
+            .aria_toggled(selected.into())
+            .h(px(if home::general::compact() { 24. } else { 28. }))
+            .px(px(10.))
+            .text_size(px(12.5))
+            .when(selected, |d| {
+                d.bg(rgb(0xe5f1ff)).text_color(home::selected_text())
+            })
+    }
 }
 fn group() -> Div {
     div().flex().items_center().gap(px(6.)).flex_none()
@@ -297,7 +325,7 @@ impl Editor {
     }
     fn header(&self, cx: &mut Context<Self>) -> Div {
         let [width, height] = self.source.dim;
-        let mut row = group().h(px(HEADER)).px(px(10.)).bg(rgb(0xffffff)).child(
+        let row = group().h(px(HEADER)).px(px(10.)).bg(rgb(0xffffff)).child(
             crate::window_frame::title_region()
                 .flex_1()
                 .min_w_0()
@@ -313,69 +341,90 @@ impl Editor {
                 )
                 .child(note(format!("{width} × {height}"))),
         );
+        let enabled = !self.locked();
+        let mut modes = home::segments().flex_none().flex_nowrap();
         for (mode, label) in [
             (Mode::Smart, "智能"),
             (Mode::Equal, "均等"),
             (Mode::Precise, "精确"),
         ] {
-            row = row.child(
-                button(("mode", mode as usize), label, self.plan.mode == mode).on_click(
-                    cx.listener(move |this, _, w, cx| {
-                        if mode != this.plan.mode {
-                            let mut next = this.plan.clone();
-                            next.mode = mode;
-                            this.recompute(next, w, cx);
-                        }
+            modes = modes.child(choice(
+                ("mode", mode as usize),
+                label,
+                self.plan.mode == mode,
+                enabled,
+                cx.listener(move |this, _, w, cx| {
+                    if mode != this.plan.mode {
+                        let mut next = this.plan.clone();
+                        next.mode = mode;
+                        this.recompute(next, w, cx);
+                    }
+                }),
+            ));
+        }
+        let zoom = home::segments()
+            .flex_none()
+            .flex_nowrap()
+            .child(
+                home::segment("fit", tr("适应窗口"), self.fit).on_click(cx.listener(
+                    |this, _, _, cx| {
+                        this.fit = true;
+                        this.pan = [0.; 2];
+                        cx.notify();
+                    },
+                )),
+            )
+            .child(
+                home::segment("actual", "100%", !self.fit && self.zoom == 1.).on_click(
+                    cx.listener(|this, _, _, cx| {
+                        this.fit = false;
+                        this.zoom = 1.;
+                        this.pan = [0.; 2];
+                        cx.notify();
                     }),
                 ),
             );
-        }
-        row.child(
-            button("open-source", "打开 PNG", false)
-                .on_click(cx.listener(|this, _, w, cx| this.open_file(w, cx))),
-        )
-        .child(
-            button("fit", "适应窗口", self.fit).on_click(cx.listener(|this, _, _, cx| {
-                this.fit = true;
-                this.pan = [0.; 2];
-                cx.notify()
-            })),
-        )
-        .child(
-            button("actual", "100%", !self.fit && self.zoom == 1.).on_click(cx.listener(
-                |this, _, _, cx| {
-                    this.fit = false;
-                    this.zoom = 1.;
-                    this.pan = [0.; 2];
-                    cx.notify()
-                },
-            )),
-        )
-        .child(
-            crate::panel_chrome::close("close-split").tab_index(0)
-                .aria_label(tr("关闭拆图编辑器"))
-                .on_click(cx.listener(|this, _, w, cx| {
-                    if this.export.is_some() {
-                        this.export(cx)
-                    } else {
-                        w.remove_window()
-                    }
-                })),
-        )
+        row.child(modes)
+            .child(action(
+                "open-source",
+                "打开 PNG",
+                enabled,
+                cx.listener(|this, _, w, cx| this.open_file(w, cx)),
+            ))
+            .child(zoom)
+            .child(
+                crate::panel_chrome::close("close-split")
+                    .tab_index(0)
+                    .aria_label(tr("关闭拆图编辑器"))
+                    .on_click(cx.listener(|this, _, w, cx| {
+                        if this.export.is_some() {
+                            this.export(cx)
+                        } else {
+                            w.remove_window()
+                        }
+                    })),
+            )
     }
     fn side(&self, cx: &mut Context<Self>) -> Stateful<Div> {
-        let mut axes = group();
+        let enabled = !self.locked();
+        let mut axes = home::segments().flex_none().flex_nowrap();
         for (d, label) in ["纵向", "横向", "网格"].into_iter().enumerate() {
             axes = axes.child(
-                button(("axis", d), label, self.plan.axis == d)
-                    .flex_1()
-                    .on_click(cx.listener(move |this, _, w, cx| {
+                choice(
+                    ("axis", d),
+                    label,
+                    self.plan.axis == d,
+                    enabled,
+                    cx.listener(move |this, _, w, cx| {
                         if this.plan.axis != d {
                             let mut next = this.plan.clone();
                             next.axis = d;
                             this.recompute(next, w, cx)
                         }
-                    })),
+                    }),
+                )
+                .px(px(5.))
+                .flex_grow(1.),
             );
         }
         let precise = self.plan.mode == Mode::Precise;
@@ -397,7 +446,13 @@ impl Editor {
                     .mb(px(6.))
                     .child(div().flex_1().child(tr("单位")))
                     .child(self.picker.setting(
-                        "unit", "单位", ["像素", "百分比"], usize::from(percent), 112., true, cx,
+                        "unit",
+                        "单位",
+                        ["像素", "百分比"],
+                        usize::from(percent),
+                        112.,
+                        enabled,
+                        cx,
                         |this, idx, w, cx| {
                             if idx == usize::from(this.plan.percent[this.axis()]) {
                                 return;
@@ -428,10 +483,12 @@ impl Editor {
                 group()
                     .child(tr(if precise { "步长" } else { "份数" }))
                     .child(field(&self.amount))
-                    .child(
-                        button("apply-count", "应用", false)
-                            .on_click(cx.listener(|this, _, w, cx| this.apply_amount(w, cx))),
-                    ),
+                    .child(action(
+                        "apply-count",
+                        "应用",
+                        enabled,
+                        cx.listener(|this, _, w, cx| this.apply_amount(w, cx)),
+                    )),
             )
             .child(note(match self.plan.mode {
                 Mode::Smart => "先找段间空白，再找行间空白，并避让文字框",
@@ -439,51 +496,59 @@ impl Editor {
                 Mode::Precise => "按源图尺寸设置步长，保留最后一个分块",
             }))
             .child(title("切线坐标"))
-            .child(
-                group().child(field(&self.coordinate)).child(
-                    button("apply-cut", "应用", false)
-                        .when(self.picked.is_none(), |v| v.opacity(0.45))
-                        .on_click(cx.listener(|this, _, w, cx| this.apply_position(w, cx))),
-                ),
-            )
+            .child(group().child(field(&self.coordinate)).child(action(
+                "apply-cut",
+                "应用",
+                enabled && self.picked.is_some(),
+                cx.listener(|this, _, w, cx| this.apply_position(w, cx)),
+            )))
             .child(note("源图像素。点击标尺加线，选中后可精确输入。"))
             .child(
                 group()
                     .mt(px(14.))
-                    .child(
-                        button("undo", "撤销", false)
-                            .when(self.past.is_empty(), |v| v.opacity(0.45))
-                            .on_click(cx.listener(|this, _, w, cx| this.undo(false, w, cx))),
-                    )
-                    .child(
-                        button("redo", "重做", false)
-                            .when(self.future.is_empty(), |v| v.opacity(0.45))
-                            .on_click(cx.listener(|this, _, w, cx| this.undo(true, w, cx))),
-                    )
-                    .child(button("reset", "重置", false).on_click(cx.listener(
-                        |this, _, w, cx| {
+                    .child(action(
+                        "undo",
+                        "撤销",
+                        enabled && !self.past.is_empty(),
+                        cx.listener(|this, _, w, cx| this.undo(false, w, cx)),
+                    ))
+                    .child(action(
+                        "redo",
+                        "重做",
+                        enabled && !self.future.is_empty(),
+                        cx.listener(|this, _, w, cx| this.undo(true, w, cx)),
+                    ))
+                    .child(action(
+                        "reset",
+                        "重置",
+                        enabled,
+                        cx.listener(|this, _, w, cx| {
                             this.recompute(Plan::new(this.source.dim, this.plan.mode), w, cx)
-                        },
-                    ))),
+                        }),
+                    )),
             )
             .child(
                 group()
                     .mt(px(7.))
-                    .child(button("equal", "恢复等分", false).on_click(cx.listener(
-                        |this, _, w, cx| {
+                    .flex_wrap()
+                    .child(action(
+                        "equal",
+                        "恢复等分",
+                        enabled,
+                        cx.listener(|this, _, w, cx| {
                             let mut next = this.plan.clone();
                             next.mode = Mode::Equal;
                             this.recompute(next, w, cx)
-                        },
-                    )))
+                        }),
+                    ))
                     .child(
-                        button(
+                        home::segment(
                             "boxes",
-                            if self.boxes {
+                            tr(if self.boxes {
                                 "隐藏文字框"
                             } else {
                                 "显示文字框"
-                            },
+                            }),
                             self.boxes,
                         )
                         .on_click(cx.listener(|this, _, _, cx| {
@@ -493,21 +558,33 @@ impl Editor {
                     ),
             );
         if self.plan.pending() > 0 {
+            let selected = self
+                .picked
+                .filter(|&(d, i)| self.plan.cuts[d].get(i).is_some_and(|cut| cut.pending));
             side = side.child(title("待确认")).child(
                 group()
-                    .child(button("adopt", "采用此线", false).on_click(cx.listener(
-                        |this, _, _, cx| {
-                            if let Some((d, i)) = this.picked
+                    .flex_wrap()
+                    .child(action(
+                        "adopt",
+                        "采用此线",
+                        enabled && selected.is_some(),
+                        cx.listener(move |this, _, _, cx| {
+                            if let Some((d, i)) = selected
+                                && this.picked == selected
                                 && !this.locked()
+                                && this.plan.cuts[d].get(i).is_some_and(|cut| cut.pending)
                             {
                                 this.remember();
                                 this.plan.cuts[d][i].pending = false;
                                 cx.notify();
                             }
-                        },
-                    )))
-                    .child(button("adopt-all", "全部采用", false).on_click(cx.listener(
-                        |this, _, _, cx| {
+                        }),
+                    ))
+                    .child(action(
+                        "adopt-all",
+                        "全部采用",
+                        enabled,
+                        cx.listener(|this, _, _, cx| {
                             if !this.locked() {
                                 this.remember();
                                 for c in this.plan.cuts.iter_mut().flatten() {
@@ -515,8 +592,8 @@ impl Editor {
                                 }
                                 cx.notify();
                             }
-                        },
-                    ))),
+                        }),
+                    )),
             );
             for d in 0..2 {
                 for (i, cut) in self.plan.cuts[d]
@@ -524,19 +601,33 @@ impl Editor {
                     .enumerate()
                     .filter(|(_, c)| c.pending)
                 {
+                    let label = tr_format!(
+                        "{} {} · 可能穿过文字",
+                        "{} {} · May cut text",
+                        "{} {} · 可能穿過文字",
+                        tr(if d == 0 { "纵向" } else { "横向" }),
+                        cut.pos
+                    );
                     side = side.child(
                         div()
                             .id(("warning", d * 100 + i))
+                            .role(Role::Button)
+                            .aria_label(label.clone())
+                            .aria_selected(self.picked == Some((d, i)))
+                            .tab_index(0)
                             .cursor_pointer()
                             .py(px(5.))
+                            .px(px(4.))
+                            .rounded(home::general::edge(6.))
+                            .border_1()
+                            .border_color(gpui::transparent_black())
                             .text_color(rgb(0xb7451d))
-                            .child(tr_format!(
-                                "{} {} · 可能穿过文字",
-                                "{} {} · May cut text",
-                                "{} {} · 可能穿過文字",
-                                tr(if d == 0 { "纵向" } else { "横向" }),
-                                cut.pos
-                            ))
+                            .when(self.picked == Some((d, i)), |v| {
+                                v.bg(rgb(0xe5f1ff)).text_color(home::selected_text())
+                            })
+                            .hover(|v| v.bg(rgb(0xdceafa)).text_color(rgb(0x1e3651)))
+                            .focus_visible(|v| v.border_color(home::field_focus_color()))
+                            .child(label)
                             .on_click(cx.listener(move |this, _, w, cx| {
                                 this.picked = Some((d, i));
                                 this.sync(w, cx);
@@ -573,6 +664,7 @@ impl Render for Editor {
             .text_color(rgb(0x1e3651))
             .bg(rgb(0xf8fafc))
             .capture_key_down(cx.listener(Self::key))
+            .on_key_down(home::tab_navigation)
             .child(self.header(cx))
             .child(
                 div()

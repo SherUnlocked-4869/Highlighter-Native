@@ -91,16 +91,7 @@ impl Render for Sample {
             .px(px(12.))
             .pt(px(58.))
             .pb(px(12.))
-            .on_key_down(|e, w, cx| {
-                if e.keystroke.key == "tab" {
-                    if e.keystroke.modifiers.shift {
-                        w.focus_prev(cx);
-                    } else {
-                        w.focus_next(cx);
-                    }
-                    cx.stop_propagation();
-                }
-            })
+            .on_key_down(tab_navigation)
             .child(row)
             .child(controls)
     }

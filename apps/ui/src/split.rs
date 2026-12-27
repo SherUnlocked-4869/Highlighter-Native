@@ -1,6 +1,8 @@
 //! Standalone editor. GPUI owns the preview, workers own image processing.
 //! No transfer reads or replaces the system clipboard.
 mod geometry;
+#[cfg(all(test, todo_view_tests))]
+mod fixture;
 mod output;
 mod view;
 use super::*;
@@ -9,7 +11,7 @@ use gpui::{
     Div, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, Pixels,
     Point, RenderImage, ScrollEvent,
 };
-use home::{control, note, title};
+use home::{note, title};
 use image::{ImageDecoder, RgbaImage};
 use platform_win::{locale::tr, tr_format};
 use std::{
@@ -175,6 +177,12 @@ pub(super) fn launch() {
 impl Editor {
     fn new(source: Source, w: &mut Window, cx: &mut Context<Self>) -> Self {
         window_frame::install(w, cx, Some("Highlighter 智能拆图"));
+        let mut editor = Self::panel(source, w, cx);
+        editor.analyze(cx);
+        editor
+    }
+
+    fn panel(source: Source, w: &mut Window, cx: &mut Context<Self>) -> Self {
         let focus = cx.focus_handle();
         let picker = crate::home::Picker::new(w, cx);
         let amount = input::field(cx, w, "份数或步长", "", 1, String::new());
@@ -183,7 +191,7 @@ impl Editor {
             f.update(cx, |input, _| input.compact = true);
         }
         w.focus(&focus, cx);
-        let mut editor = Self {
+        let editor = Self {
             plan: Plan::new(source.dim, Mode::Smart),
             source,
             focus,
@@ -209,7 +217,6 @@ impl Editor {
             retry: None,
         };
         editor.sync(w, cx);
-        editor.analyze(cx);
         editor
     }
     fn analyze(&mut self, cx: &mut Context<Self>) {

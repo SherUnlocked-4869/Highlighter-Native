@@ -68,7 +68,11 @@ try {
     }
     if ($Suite -in 'Review', 'All') { $filters += 'review::fixture::' }
     if ($Suite -in 'Shortcuts', 'All') { $filters += 'home::recorder::diagnostics::fixture::' }
-    if ($Suite -in 'Controls', 'All') { $filters += 'home::controls::fixture::' }
+    if ($Suite -in 'Controls', 'All') {
+        $filters += 'home::controls::fixture::'
+        $filters += 'document::fixture::'
+        $filters += 'split::fixture::'
+    }
     if ($Suite -in 'Recording', 'All') {
         $filters += 'home::recording::fixture::'
         $ffmpeg = (Get-Command ffmpeg.exe -CommandType Application -ErrorAction Stop | Select-Object -First 1).Source

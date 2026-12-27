@@ -14,7 +14,21 @@ pub(super) fn page_heading(text: &'static str, width: f32) -> Div {
         .child(text)
 }
 
-pub(super) fn segments() -> Div {
+/// Bubble after a field, menu or modal has had the chance to consume Tab.
+pub(crate) fn tab_navigation(event: &gpui::KeyDownEvent, w: &mut Window, cx: &mut App) {
+    let mods = event.keystroke.modifiers;
+    if event.keystroke.key == "tab" && !mods.control && !mods.alt && !mods.platform {
+        if mods.shift {
+            w.focus_prev(cx);
+        } else {
+            w.focus_next(cx);
+        }
+        w.prevent_default();
+        cx.stop_propagation();
+    }
+}
+
+pub(crate) fn segments() -> Div {
     div()
         .flex()
         .items_center()
@@ -26,7 +40,7 @@ pub(super) fn segments() -> Div {
 }
 
 /// A selected view is persistent state. Reserve the solid accent for actions.
-pub(super) fn segment(
+pub(crate) fn segment(
     id: impl Into<gpui::ElementId>,
     label: impl Into<gpui::SharedString>,
     selected: bool,
@@ -34,6 +48,9 @@ pub(super) fn segment(
     let label = label.into();
     let t = general::colors();
     let ink = if selected { t.selected_ink } else { t.ink };
+    let id = id.into();
+    #[cfg(all(test, todo_view_tests))]
+    let selector = id.to_string();
     let button = div()
         .id(id)
         .role(Role::Button)
@@ -61,6 +78,8 @@ pub(super) fn segment(
         .focus_visible(move |d| d.border_color(gpui::rgb(ink)))
         .cursor_pointer()
         .child(label);
+    #[cfg(all(test, todo_view_tests))]
+    let button = button.debug_selector(|| selector);
     motion::interactive(button, gpui::rgb(ink), general::edge(6.))
 }
 

@@ -452,7 +452,7 @@ impl Document {
                 .group("doc-block")
                 .role(Role::ListItem)
                 .p(px(10.))
-                .rounded_sm()
+                .rounded(home::general::edge(6.))
                 .bg(rgb(0xffffff))
                 .border_1()
                 .border_color(rgb(if selected { PRIMARY } else { 0xffffff }))
