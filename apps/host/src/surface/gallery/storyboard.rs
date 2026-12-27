@@ -213,6 +213,7 @@ impl Sheet {
     }
 
     fn write(&self, path: PathBuf, pixels: &[u8]) -> Result<(), Problem> {
+        let target = export::file::SelectedOutput::capture(&path)?;
         if managed_name(&path) {
             return Err("不能覆盖截图历史，请改用其他文件名".into());
         }
@@ -222,8 +223,7 @@ impl Sheet {
         let _held = self.hold()?;
         let (w, h) = self.size();
         let mut stale = None;
-        // choose_format has obtained explicit overwrite approval for this single path.
-        let result = export::file::publish(path, true, |out| {
+        let result = target.publish(|out| {
             save::encode_frame((w, h, pixels), false, true, out)?;
             if let Err(error) = self.check() {
                 stale = Some(error);

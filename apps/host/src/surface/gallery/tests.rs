@@ -3,6 +3,7 @@ use std::cell::{Cell, RefCell};
 use std::time::Instant;
 mod quick_png;
 mod ocr_search;
+mod export_target;
 
 thread_local! {
     pub(super) static ROOT: RefCell<Option<PathBuf>> = const { RefCell::new(None) };

@@ -10,6 +10,10 @@ pub(super) fn lookup(key: &str) -> Option<(&'static str, &'static str)> {
             "無法讀取文字索引，已保留原始檔案",
         ),
         "截图尺寸无效" => ("Invalid screenshot dimensions.", "截圖尺寸無效"),
+        "保存目标已变化或无法核对，请重新选择文件名" => (
+            "The save target changed or could not be verified. Choose a filename again.",
+            "儲存目標已變更或無法核對，請重新選擇檔名",
+        ),
         "按宽分页最多支持 50 页" => (
             "Fit-width export supports up to 50 pages.",
             "按寬分頁最多支援 50 頁",
@@ -82,6 +86,7 @@ fn history_errors_and_field_captions_use_the_shared_lookup() {
         "截图或文字索引已变更，请重新核对",
         "文字索引无法读取，原文件已保留",
         "截图尺寸无效",
+        "保存目标已变化或无法核对，请重新选择文件名",
         "按宽分页最多支持 50 页",
         "截图版本已变化，请重新核对",
         "图片说明",

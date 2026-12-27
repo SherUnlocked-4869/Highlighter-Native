@@ -151,9 +151,10 @@ impl WidthPages {
         let Some(path) = export::file::choose_format(owner, "pdf")? else {
             return Ok(None);
         };
+        let target = export::file::SelectedOutput::capture(&path)?;
         let _lock = self.item.checked_head().map_err(|_| STALE)?;
         let mut stale = false;
-        let result = export::file::publish(path, true, |out| {
+        let result = target.publish(|out| {
             let n = export::pdf::paginated(&self.item, &self.ends, out)?;
             stale = !self.item.head_unchanged();
             if stale || n != self.ends.len() {

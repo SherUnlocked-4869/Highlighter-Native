@@ -1,9 +1,10 @@
 use super::*;
+use crate::file_identity::Identity;
 use std::{
     fs::OpenOptions,
-    io::BufWriter,
+    io::{self, BufWriter},
     os::windows::ffi::{OsStrExt, OsStringExt},
-    path::PathBuf,
+    path::{Path, PathBuf},
 };
 use windows_sys::Win32::UI::Controls::Dialogs::*;
 
@@ -142,8 +143,84 @@ pub(in crate::surface) fn publish(
     replace: bool,
     encode: impl FnOnce(BufWriter<&fs::File>) -> std::io::Result<()>,
 ) -> Result<(), &'static str> {
-    use std::os::windows::ffi::OsStrExt;
+    stage(&path, encode, |temp| {
+        install(temp, &path, replace).map_err(|_| SAVE_FAILED)
+    })
+}
+
+const SAVE_FAILED: &str = "保存失败，请检查文件占用和目录权限";
+const RESELECT: &str = "保存目标已变化或无法核对，请重新选择文件名";
+
+/// Bind a single Save As choice to the destination seen when the picker
+/// returned. Capture before expensive source validation, encoding or sync.
+pub(in crate::surface) struct SelectedOutput<'a> {
+    path: &'a Path,
+    existing: Option<(u64, Identity)>,
+}
+
+impl<'a> SelectedOutput<'a> {
+    pub(in crate::surface) fn capture(path: &'a Path) -> Result<Self, &'static str> {
+        Ok(Self { path, existing: Self::version(path)? })
+    }
+
+    fn version(path: &Path) -> Result<Option<(u64, Identity)>, &'static str> {
+        use std::os::windows::fs::OpenOptionsExt;
+        use windows_sys::Win32::Storage::FileSystem::{
+            FILE_FLAG_OPEN_NO_RECALL, FILE_FLAG_OPEN_REPARSE_POINT, FILE_READ_ATTRIBUTES,
+        };
+        let file = match OpenOptions::new()
+            .access_mode(FILE_READ_ATTRIBUTES)
+            .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_OPEN_NO_RECALL)
+            .open(path)
+        {
+            Ok(file) => file,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+            Err(_) => return Err(RESELECT),
+        };
+        let (length, id) = Identity::read(&file, false).map_err(|_| RESELECT)?;
+        if id.index == 0 || id.changed == 0 { return Err(RESELECT); }
+        Ok(Some((length, id)))
+    }
+
+    pub(in crate::surface) fn publish(
+        self,
+        encode: impl FnOnce(BufWriter<&fs::File>) -> io::Result<()>,
+    ) -> Result<(), &'static str> {
+        stage(self.path, encode, |temp| {
+            let Some(expected) = self.existing else {
+                return install(temp, self.path, false).map_err(|error| {
+                    if error.kind() == io::ErrorKind::AlreadyExists { RESELECT } else { SAVE_FAILED }
+                });
+            };
+            // Two in-process exporters cannot both recheck the same old
+            // file and then replace each other's result. Other processes
+            // can still race the final OS rename after the identity check.
+            static REPLACE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+            let _guard = REPLACE.lock().unwrap_or_else(|e| e.into_inner());
+            if Self::version(self.path)? != Some(expected) { return Err(RESELECT); }
+            install(temp, self.path, true).map_err(|_| SAVE_FAILED)
+        })
+    }
+}
+
+fn install(temp: &Path, path: &Path, replace: bool) -> io::Result<()> {
     use windows_sys::Win32::Storage::FileSystem::MoveFileW;
+    if replace {
+        return fs::rename(temp, path);
+    }
+    // No overwrite approval for a new file or a numbered sibling.
+    let utf16 = |p: &Path| p.as_os_str().encode_wide().chain([0]).collect::<Vec<_>>();
+    if unsafe { MoveFileW(utf16(temp).as_ptr(), utf16(path).as_ptr()) } == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
+}
+
+fn stage(
+    path: &Path,
+    encode: impl FnOnce(BufWriter<&fs::File>) -> io::Result<()>,
+    commit: impl FnOnce(&Path) -> Result<(), &'static str>,
+) -> Result<(), &'static str> {
     let parent = path.parent().ok_or("未选择保存位置")?;
     let temp = parent.join(format!(
         ".highlighter-{}-{}.tmp",
@@ -161,19 +238,9 @@ pub(in crate::surface) fn publish(
     let output = BufWriter::with_capacity(65536, &file);
     let result = encode(output).and_then(|_| file.sync_all());
     drop(file);
-    let published = result.is_ok()
-        && if replace {
-            fs::rename(&temp, &path).is_ok()
-        } else {
-            // A numbered sibling was never approved for overwrite. No
-            // check-then-rename race, even if another exporter won the name.
-            let utf16 =
-                |p: &std::path::Path| p.as_os_str().encode_wide().chain([0]).collect::<Vec<_>>();
-            unsafe { MoveFileW(utf16(&temp).as_ptr(), utf16(&path).as_ptr()) != 0 }
-        };
-    if !published {
+    if let Err(error) = result.map_err(|_| SAVE_FAILED).and_then(|_| commit(&temp)) {
         let _ = fs::remove_file(temp);
-        return Err("保存失败，请检查文件占用和目录权限");
+        return Err(error);
     }
     if path
         .extension()
