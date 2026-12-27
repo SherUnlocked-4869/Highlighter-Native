@@ -25,6 +25,7 @@ impl Gallery {
         let thumb = self.thumbs.get(token);
         let gallery = owner.clone();
         let pending = self.index.queued(item);
+        let inspect = handler(owner, item, Action::InspectOcr);
         let failed = item.ocr == gallery::Ocr::Failed && !pending;
         let image = div()
             .id(("capture-preview", token))
@@ -56,6 +57,9 @@ impl Gallery {
             .child(
                 div()
                     .absolute()
+                    .id(("ocr-scope", i))
+                    .role(Role::Button)
+                    .aria_label(platform_win::locale::pick("识别范围","Recognition scope","辨識範圍"))
                     .left(px(8.))
                     .bottom(px(8.))
                     .rounded_full()
@@ -78,7 +82,11 @@ impl Gallery {
                     }))
                     .text_size(px(10.5))
                     .bg(rgb(if pending { 0xe2eefe } else { 0xffffff }))
-                    .child(self.index.label(item)),
+                    .child(self.index.label(item))
+                    .when(!pending, |v| v.cursor_pointer().on_click(move |e,w,cx| {
+                        cx.stop_propagation();
+                        inspect(e,w,cx);
+                    })),
             )
             .on_click(handler(owner, item, Action::Preview));
         let mut tags = div()
@@ -501,6 +509,9 @@ impl Gallery {
 
 impl Render for Gallery {
     fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if self.inspecting_text() {
+            return self.inspection_panel(cx);
+        }
         if let Some(related) = &self.linked {
             return self.links_panel(related, cx);
         }
@@ -801,6 +812,8 @@ impl Render for Gallery {
                                 platform_win::locale::pick("请刷新重试", "Refresh to retry", "請重新整理再試")
                             } else if self.items.is_empty() {
                                 "暂无截图历史"
+                            } else if !self.search.is_empty() {
+                                platform_win::locale::pick("已检索的文字中未找到，未识别或截断的内容不在范围内。","No match in the indexed text. Unread and truncated content is excluded.","已檢索的文字中未找到，未辨識或截斷的內容不在範圍內。")
                             } else {
                                 "没有匹配的截图"
                             }))

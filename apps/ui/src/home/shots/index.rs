@@ -3,6 +3,7 @@
 use super::*;
 use gallery::Ocr;
 use std::sync::atomic::{AtomicBool, Ordering};
+mod inspection;
 
 #[derive(Default)]
 pub(super) struct State {
@@ -16,6 +17,7 @@ pub(super) struct State {
     pending: HashSet<String>,
     jobs: VecDeque<String>,
     running: bool,
+    inspection: Option<inspection::Panel>,
     // Never identify a transient status by a translated prefix.
     queued_message: Option<String>,
 }
@@ -62,14 +64,15 @@ impl State {
         if self.pending.contains(item.id()) {
             return tr("识别中…").into();
         }
-        match item.ocr {
+        let status: String = match item.ocr {
             Ocr::Missing => tr("未识别").into(),
             Ocr::Failed => tr("识别失败").into(),
             Ocr::Empty => tr("已识别 · 无文字").into(),
             Ocr::Done(n) => {
-                platform_win::tr_format!("已识别 {n} 字", "{n} characters", "已辨識 {n} 字")
+                platform_win::tr_format!("已索引 {n} 单位", "{n} units", "已索引 {n} 單位")
             }
-        }
+        };
+        inspection::badge(status, item.ocr, item.ocr_scope)
     }
     pub(super) fn progress(&self, items: &[Item]) -> Option<(String, bool)> {
         if !self.pending.is_empty() {
@@ -227,6 +230,7 @@ impl Gallery {
                     this.index.disabled = disabled;
                     if let Some(current) = this.items.iter_mut().find(|i| i.same_file(&item)) {
                         current.ocr = item.ocr;
+                        current.ocr_scope = item.ocr_scope;
                         this.refresh_pending |= this.loading;
                         match result {
                             Ok(text) if !this.search.is_empty() => {

@@ -45,6 +45,7 @@ enum Action {
     Tag,
     Remove(usize),
     Ocr,
+    InspectOcr,
 }
 struct Preview {
     document: Item,
@@ -290,6 +291,7 @@ impl Gallery {
     fn refresh(&mut self, after_capture: bool, cx: &mut Context<Self>) {
         if self.pdf.is_some() || self.cleanup.is_some() || self.comparison.is_some()
             || self.linked.is_some()
+            || self.inspecting_text()
         {
             self.refresh_pending = true;
             return;
@@ -452,6 +454,13 @@ impl Gallery {
         cx.notify();
     }
     fn key(&mut self, e: &KeyDownEvent, w: &mut Window, cx: &mut Context<Self>) {
+        if self.inspecting_text() {
+            if e.keystroke.key == "escape" {
+                self.leave_inspection(cx);
+                cx.stop_propagation();
+            }
+            return;
+        }
         if self.linked.is_some() {
             if e.keystroke.key == "escape" {
                 self.linked = None;
@@ -554,6 +563,7 @@ impl Gallery {
         match action {
             Action::Todo => self.todo_from_shot(&item, w),
             Action::Linked => self.inspect_links(item, false, w, cx),
+            Action::InspectOcr => self.inspect_text(item, w, cx),
             Action::Ocr => {
                 if self.index.can_request(&item) {
                     self.enqueue_ocr(Some(id), cx);
