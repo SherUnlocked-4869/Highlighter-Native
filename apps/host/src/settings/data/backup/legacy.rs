@@ -69,14 +69,6 @@ pub enum LegacyStatus {
 }
 
 #[derive(Clone, Debug)]
-pub struct LegacyEntry {
-    pub name: String,
-    pub bytes: u64,
-    pub status: LegacyStatus,
-    pub reason: Option<&'static str>,
-}
-
-#[derive(Clone, Debug)]
 pub struct LegacyPreview {
     pub path: PathBuf,
     pub entries: usize,
@@ -445,7 +437,7 @@ fn build_plan(path: &Path, target: Option<&(PathBuf, String)>) -> Result<Plan, &
             let label = reason.unwrap_or(READ_FAILED);
             *reasons.entry(label).or_default() += 1;
             if skipped_names.len() < SAMPLE_NAMES {
-                skipped_names.push(name.clone());
+                skipped_names.push(name);
             }
         }
         items.push(PlanEntry {
