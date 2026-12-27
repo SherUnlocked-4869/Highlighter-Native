@@ -46,6 +46,27 @@ fn heatmap_model_counts_saturate_and_borrowed_ties_keep_source_order() {
 }
 
 #[test]
+fn weekly_grid_respects_local_midnight_and_future_days_across_a_year_boundary() {
+    for tz in [TimeZone::Utc, TimeZone::Fixed(345), TimeZone::Fixed(-275)] {
+        let now = time::day_start_epoch("2027-01-01", tz).unwrap();
+        let mut data = UsageData::default();
+        for (hour_start, n) in [(now - 1, 7), (now, 5), (now + 86400, 99)] {
+            data.buckets.push(Bucket {
+                source: Source::Dsh, model: "model".into(), hour_start, usage_precision: None,
+                totals: Totals { total_tokens: n, billable_total_tokens: n, ..Default::default() },
+            });
+        }
+        let map = heatmap(&data, &QuerySpec::all(tz, now), 1).unwrap();
+        assert_eq!((map.from.as_str(), map.to.as_str()), ("2026-12-28", "2027-01-03"));
+        assert_eq!((map.max, map.active_days), (7, 2));
+        let week = &map.weeks[0];
+        assert_eq!(week[3].as_ref().unwrap().value, 7);
+        assert_eq!(week[4].as_ref().unwrap().value, 5);
+        assert!(week[5..].iter().all(Option::is_none));
+    }
+}
+
+#[test]
 fn activity_rollups_saturate_totals_categories_and_weekly_calls() {
     let now = time::day_start_epoch("2026-12-01", TimeZone::Utc).unwrap();
     let mut data = UsageData::default();

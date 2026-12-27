@@ -581,16 +581,23 @@ pub fn heatmap(data: &UsageData, spec: &QuerySpec, weeks: usize) -> Result<Heatm
     let end = time::day_start_epoch(&time::add_days(&last_observed, 1), spec.tz).ok_or(RangeError::Invalid)?;
     let range = DayRange { from: from.clone(), to: last_observed, start_epoch: start, end_epoch: end };
     let rows = scoped_rows(data, spec, &range);
-    struct DayAgg { billable: u64, total: u64, conversations: u64, models: BTreeMap<(Source, String), u64> }
-    impl Default for DayAgg { fn default() -> Self { Self { billable: 0, total: 0, conversations: 0, models: BTreeMap::new() } } }
-    let mut days: BTreeMap<String, DayAgg> = BTreeMap::new();
+    #[derive(Default)]
+    struct DayAgg<'a> {
+        billable: u64,
+        total: u64,
+        conversations: u64,
+        models: BTreeMap<(Source, &'a str), u64>,
+    }
+    let first = time::parse_day(&from).ok_or(RangeError::Invalid)?;
+    let mut calendar = Calendar::new(spec.tz);
+    let mut days: BTreeMap<i64, DayAgg<'_>> = BTreeMap::new();
     for row in rows {
-        let day = time::zoned_day(row.hour_start, spec.tz);
+        let Some((day, _)) = calendar.parts(row.hour_start) else { continue };
         let agg = days.entry(day).or_default();
         agg.billable = agg.billable.saturating_add(row.totals.billable_total_tokens);
         agg.total = agg.total.saturating_add(row.totals.total_tokens);
         agg.conversations = agg.conversations.saturating_add(row.totals.conversation_count);
-        let count = agg.models.entry((row.source, row.model.to_owned())).or_default();
+        let count = agg.models.entry((row.source, row.model)).or_default();
         *count = count.saturating_add(row.totals.total_tokens);
     }
     let max = days.values().map(|d| d.billable).max().unwrap_or(0);
@@ -599,26 +606,27 @@ pub fn heatmap(data: &UsageData, spec: &QuerySpec, weeks: usize) -> Result<Heatm
     for week in 0..weeks {
         let mut cells = Vec::with_capacity(7);
         for index in 0..7 {
-            let day = time::add_days(&from, (week * 7 + index) as i64);
+            let date = first + (week * 7 + index) as i64;
+            let day = time::day_key(date);
             if day > today { cells.push(None); continue; }
-            let agg = days.get(&day);
-            let billable = agg.map_or(0, |a| a.billable);
-            let total = agg.map_or(0, |a| a.total);
-            let conv = agg.map_or(0, |a| a.conversations);
-            if billable > 0 { active_days += 1; }
-            let mut models: Vec<HeatCellModel> = Vec::new();
-            let mut more = 0u64;
-            if let Some(agg) = agg && billable > 0 {
-                let denominator = if agg.total > 0 { agg.total } else { agg.billable.max(1) };
-                let mut all: Vec<HeatCellModel> = agg.models.iter().map(|((source, model), tokens)| HeatCellModel {
-                    model: model.clone(), source: *source, total_tokens: *tokens,
-                    share_pct: ((*tokens as f64 / denominator as f64) * 100.0).round() as u64,
+            let DayAgg { billable, total, conversations, models } = days.remove(&date).unwrap_or_default();
+            let mut cell = HeatCell {
+                day, value: billable, level: heatmap_level(billable, max),
+                total_tokens: total, conversation_count: conversations, ..Default::default()
+            };
+            if billable > 0 {
+                active_days += 1;
+                let denominator = if total > 0 { total } else { billable };
+                let mut ranked: Vec<_> = models.into_iter().collect();
+                // The old stable sort inherited source order from the map.
+                ranked.sort_unstable_by_key(|&((source, model), tokens)| (std::cmp::Reverse(tokens), model, source));
+                cell.more_models = ranked.len().saturating_sub(8) as u64;
+                cell.models = ranked.into_iter().take(8).map(|((source, model), tokens)| HeatCellModel {
+                    model: model.to_owned(), source, total_tokens: tokens,
+                    share_pct: ((tokens as f64 / denominator as f64) * 100.0).round() as u64,
                 }).collect();
-                all.sort_by(|a, b| b.total_tokens.cmp(&a.total_tokens).then_with(|| a.model.cmp(&b.model)));
-                if all.len() > 8 { more = (all.len() - 8) as u64; all.truncate(8); }
-                models = all;
             }
-            cells.push(Some(HeatCell { day, value: billable, level: heatmap_level(billable, max), total_tokens: total, conversation_count: conv, models, more_models: more }));
+            cells.push(Some(cell));
         }
         grid.push(cells);
     }
