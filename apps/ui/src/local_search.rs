@@ -647,16 +647,9 @@ impl Search {
 }
 struct SearchHint(String);
 
-#[cfg(all(test, todo_view_tests))]
-use fixture::panel_palette;
-#[cfg(not(all(test, todo_view_tests)))]
-fn panel_palette(w: &Window) -> Palette {
-    Palette::current(w)
-}
-
 impl Render for SearchHint {
     fn render(&mut self, w: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        let p = panel_palette(w);
+        let p = Palette::current(w);
         div().max_w(px(340.)).px(px(10.)).py(px(6.)).rounded(general::edge(7.))
             .border_1().border_color(p.line).shadow_md().bg(p.surface)
             .text_size(px(12.)).text_color(p.text).child(self.0.clone())
@@ -855,7 +848,7 @@ impl Search {
 
 impl Render for Search {
     fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        self.palette = panel_palette(w);
+        self.palette = Palette::current(w);
         let p = self.palette;
         if let Some(review) = self.render_names(cx) {
             return review;

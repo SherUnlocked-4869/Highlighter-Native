@@ -8,18 +8,6 @@ const JSON: &str = r#"{"a":100,"a":100}"#;
 const WIDTH: f32 = 620.;
 const HEIGHT: f32 = 420.;
 
-pub(super) fn panel_palette(w: &Window) -> Palette {
-    Palette::from_appearance(
-        highlighter_host::settings::Appearance {
-            theme: 1,
-            accent: 0x155fb0,
-            radius: 13,
-            compact: false,
-        },
-        w,
-    )
-}
-
 // Keep the real version checks and asynchronous preview reader, but only on
 // two files created inside this invocation's isolated Cargo workspace.
 struct Samples(PathBuf);
@@ -66,7 +54,7 @@ impl Samples {
         });
         let rows = vec![self.row("left"), self.row("right")];
         let (view, cx) = app.add_window_view(move |w, cx| {
-            let mut s = Search::panel(panel_palette(w), search_settings::default_settings(), w, cx);
+            let mut s = Search::panel(Palette::load(w), search_settings::default_settings(), w, cx);
             w.focus(&s.input.focus_handle(cx), cx);
             s.keyword = "合同".into();
             input::sync_text(&s.input, &s.keyword, w, cx);
