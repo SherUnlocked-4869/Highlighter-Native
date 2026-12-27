@@ -674,6 +674,8 @@
 
 ## 后续优先级
 
+**12 月 27 日补充调研，供选题。** [161 个 GitHub 项目与 55 项建议](github-exploration-20261227/README.md) · [离线筛选](github-exploration-20261227/index.html) · [六个交互示例](github-exploration-20261227/lab.html) · [隔离复核](github-exploration-20261227/evidence.md)。基线 `6a56739`，优先关注表格误合并丢值、JSON 预览失真与本地搜索文件复制。仅调研，未变更产品或制包。现有实机反馈与交付优先级不变。
+
 **先看[五批 21 项的源码进度](experience-20261226/development-plan.md#status)和[未确认项](experience-20261226/validation.md)，最近安装包以[交付记录](#latest-build)的完整构建号为准。** [12 月 25 日计划](experience-20261225/development-plan.md)与[12 月 24 日计划](experience-20261224/development-plan.md#status)保留作历史对照。 历史构建 `20261220.1313.00005` 含首屏高清缓存优先加载、高清缩略图持久化与同步清理、截图历史预览优化、首次复制前的划词修复和 A 至 D 四批改动。先读 [AGENTS.md](../AGENTS.md)，查看 `git status --short --branch` 和 `git log -5 --oneline`，保留已有改动。按用户最新指令和实际安装的构建优先处理新反馈。
 
 1. [A 数据可靠性](review-optimization-plan.md#batch-a)　已完成，保留[待实机确认项](progress.md#review-batch-a-20261219)。修复回归时注意分轨静音、旧库兼容和恢复重试去重。

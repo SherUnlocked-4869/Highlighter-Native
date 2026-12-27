@@ -1,0 +1,854 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src 'none'; base-uri 'none'; form-action 'none'">
+<title>Highlighter Native · 六个操作示例</title>
+<style>
+:root{color-scheme:light;--ink:#19362d;--soft:#536a60;--muted:#617169;--brand:#184f3e;--edge:#d6e1d9;--bg:#f6f8f4;--focus:#2662b1;--lime:#ddf18a;--warn:#8a4618;--mono:Consolas,"Cascadia Mono",monospace}
+*{box-sizing:border-box}
+[hidden]{display:none!important}
+:focus-visible{outline:3px solid var(--focus);outline-offset:3px}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.65 "Segoe UI","Microsoft YaHei UI","Microsoft YaHei",sans-serif;font-variant-numeric:tabular-nums}
+main{min-height:68vh}
+a{color:#17614a;text-underline-offset:4px;text-decoration-color:#7aa998}
+a:hover{text-decoration-thickness:2px}
+input,button{font:inherit;min-width:0;accent-color:var(--brand);color:var(--ink)}
+input[type=search],input[type=datetime-local],button{border:1px solid #c7d5c9;border-radius:8px;min-height:42px;background:#fff;padding:7px 13px}
+input[type=search],input[type=range]{width:100%;margin:10px 0 4px;display:block}
+input[type=datetime-local]{font-size:15px;max-width:100%;flex:1 1 200px}
+input[type=range]{cursor:pointer;height:26px}
+input[type=checkbox]{width:18px;height:18px;flex:0 0 auto;margin:0}
+input[type=search]::placeholder{color:#63776b}
+button,.check,nav a{cursor:pointer}
+button{font-size:14px;line-height:1.6;font-weight:560}
+button:hover:not(:disabled){background:#eef5ec;border-color:#9bbda6}
+button:disabled{cursor:default;opacity:.58}
+.primary{border-color:var(--brand);background:var(--brand);color:#fff}
+button.primary:hover:not(:disabled){background:#0d674a}
+.linkbtn{border:0;color:#185b46;padding:3px 5px;min-height:35px;font-weight:550}
+h1,h2,h3,p,figure,dl,dd,dt,pre{margin:0}
+h1,h2,h3{line-height:1.4;text-wrap:pretty}
+h1{font-size:clamp(26px,3vw,37px);margin:28px 0 4px;letter-spacing:-.8px}
+h2{font-size:clamp(20px,2vw,24px);letter-spacing:-.25px}
+h3,.caption{font-size:16px;font-weight:650}
+p{color:var(--soft);text-wrap:pretty}
+.wrap{width:min(1080px,calc(100% - 84px));margin-inline:auto}
+.skip{position:absolute;top:-80px;left:8px;padding:8px 15px;background:white}
+.skip:focus{top:10px}
+header{background:#fff;border-bottom:1px solid var(--edge)}
+.top,.brand,.flex,.buttons,nav,.sectionhead,.check,.chips,.file,.cellinfo{display:flex;align-items:center}
+.top{height:69px;gap:18px}
+.brand{text-decoration:none;color:var(--ink);font-size:19px;gap:10px;letter-spacing:-.4px;font-weight:670}
+.tag{color:var(--soft);font-size:14px;border-left:1px solid var(--edge);padding-left:18px}
+.return{margin-left:auto;text-decoration:none;font-weight:540;font-size:15px}
+.return:hover{text-decoration:underline}
+.intro{font-size:15px;line-height:1.7}
+nav{margin:17px 0 21px;gap:clamp(32px,5vw,68px);border-bottom:1px solid #c7d6cb}
+nav a{display:flex;align-items:center;gap:9px;position:relative;padding:10px 0 13px;text-decoration:none;color:var(--soft);font-weight:550;white-space:nowrap}
+nav span{font:13px var(--mono);color:#5b7166}
+nav a:is(:hover,[aria-current]){color:#153f31}
+nav a[aria-current]{font-weight:700}
+nav a[aria-current] span{color:#1e654e;font-weight:600}
+nav a[aria-current]:after{content:"";position:absolute;bottom:-1px;left:0;right:0;height:3px;background:#14694d}
+.sectionhead,.flex{justify-content:space-between;gap:12px}
+.sectionhead{margin:12px 0 17px}
+.sectionhead p{margin-top:4px;font-size:14px}
+.reset{flex-shrink:0;background:transparent}
+.panels{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:20px}
+.panel{min-width:0;border:1px solid var(--edge);border-radius:14px;padding:20px 24px;background:#fff}
+.buttons,.chips{gap:10px;flex-wrap:wrap;margin-block:13px 10px}
+.chips{gap:8px;margin:10px 0}
+.chips button{font-size:13px;border-radius:20px;min-height:34px;padding:5px 14px;background:#f7f9f6;border-color:#d8e3dc}
+.chips button[aria-pressed=true],.pagesel button[aria-current]{background:#e2f2e6;border-color:#6ea58c;color:#164934}
+.fine,.note{color:var(--soft);font-size:13px;line-height:1.68;display:block}
+.fine{margin-top:11px}
+.status{margin-top:14px;background:#edf6ec;color:#21543f;padding:11px 14px;font-size:14px;border-radius:8px;line-height:1.75}
+.status.warn{color:var(--warn);background:#fff3e1}
+aside{display:grid;grid-template-columns:auto 1fr auto;align-items:baseline;gap:15px;padding:18px 1px;font-size:14px;color:var(--soft)}
+aside b{color:#395b4d}aside a{white-space:nowrap}
+footer{border-top:1px solid var(--edge);color:var(--soft);font-size:13px;padding:16px 0 35px}
+.counter,#filecount,output{color:#28654d;font-size:14px;font-weight:580;font-variant-numeric:tabular-nums}
+.check{display:flex;gap:9px;min-height:36px;margin-top:9px;font-size:14px}
+.file{gap:11px;border-bottom:1px solid #e6ede6;padding:11px 0;min-height:64px}
+.file .meta{min-width:0;flex:1;overflow-wrap:anywhere}
+.meta b,.meta small{display:block;line-height:1.48}
+.meta b{font-size:14px;font-weight:580}
+.meta small{font-size:13px;color:var(--soft)}
+.file.stale b,.file.stale small{color:var(--warn)}
+.file .ext{font:600 11px var(--mono);display:grid;place-items:center;border:1px solid #c3d9d0;border-radius:5px;width:35px;height:40px;background:#e6f3ee;color:#1a654e}
+.ext.PDF{background:#fff1ea;border-color:#f5d4c8;color:#a44b31}
+.ext.PNG{background:#eaf1fa;border-color:#ccdcef;color:#375f93}
+.file .num{color:var(--soft);font:13px var(--mono)}
+.file button{flex-shrink:0;padding:5px 10px;font-size:13px;min-height:35px}
+#results{max-height:290px;overflow-y:auto;overscroll-behavior:contain}
+#basket{min-height:74px;max-height:226px;overflow-y:auto}
+.frows{padding-inline:4px;margin-inline:-4px}
+.frows p{font-size:14px;padding-block:16px}
+#handoff{cursor:grab}#handoff:disabled{cursor:default}
+#dropzone{display:grid;gap:4px;padding:16px 15px;margin-top:16px;background:#f7faf7;border:1px dashed #97b29e;border-radius:8px}
+#dropzone b{font-size:14px;font-weight:610}
+#dropzone span{font-size:13px;color:var(--soft);overflow-wrap:anywhere;white-space:pre-line}
+#dropzone.over{background:#f0f9d1;border-color:#517943}
+#dropzone.sent{border-color:#66a487;border-style:solid}
+.pages{grid-template-columns:minmax(0,1.25fr) minmax(0,1fr)}
+.compare{display:grid;align-content:center;background:#e4ebe6;border-color:#d5e0d7}
+.pair{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:19px}
+figure{text-align:center;min-width:0}
+figcaption{font-size:15px;margin:0 0 9px}
+figcaption b{margin-left:4px}
+figure span{font-size:13px;display:block;margin-top:10px;color:#415c50}
+canvas{display:block;max-width:100%;height:auto;background:#fff}
+figure canvas{width:100%;box-shadow:0 2px 6px #193b2c18,0 0 0 1px #d2dfd5}
+.pagesel{display:flex;flex-wrap:wrap;gap:6px;margin:15px 0 19px}
+.pagesel button{min-width:32px;min-height:36px;padding:5px 7px;font:14px var(--mono);position:relative}
+.pagesel button.conflict{border-color:#ab6528}
+.pagesel button.conflict:after{content:"";position:absolute;top:2px;right:2px;width:4px;height:4px;background:#a45115;border-radius:100%}
+#cutview{width:100%;border-radius:6px;background:#fbfcfa;border:1px solid var(--edge);margin-top:8px}
+#v01 label{font-size:14px;font-weight:600}
+#reader{border:1px solid #dce4de;border-radius:8px;margin-top:11px;padding-block:5px}
+.readrow{height:25px;line-height:25px;display:grid;align-items:center;gap:13px;grid-template-columns:29px minmax(0,1fr) auto;padding-inline:18px;font-size:14px;position:relative}
+.readrow:nth-child(even){background:#f8faf7}
+.readrow .ln{font:13px var(--mono);color:#51675c;text-align:center}
+.readrow .place{color:#50675d;font-size:13px}
+.readrow.marker:before,.readrow.marker:after{content:"";position:absolute;top:-2px;width:18px;height:4px;border-radius:2px;background:#b5581e}
+.readrow.marker:before{left:0}.readrow.marker:after{right:0}
+.metrics{margin-block:20px}
+.metrics div{display:flex;justify-content:space-between;font-size:14px;padding:11px 0;gap:10px;border-bottom:1px solid var(--edge)}
+.metrics dt{color:var(--soft)}
+.metrics dd{font-weight:560}
+.gridcase{padding-block:15px 20px}
+.tablehead,.cellinfo{flex-wrap:wrap}
+.tablehead{margin-bottom:12px}
+.cellinfo{gap:12px;font-size:14px}
+.cellinfo b{font:600 16px var(--mono);padding:3px 11px;border:1px solid var(--edge);background:#f5faf4;border-radius:5px}
+.tablehead .check{margin:0}
+.gridclip{max-height:345px;overflow:auto;overscroll-behavior:contain;border:1px solid #c5d6cb;border-radius:6px;position:relative}
+table{border-spacing:0;width:100%;table-layout:fixed;min-width:820px;background:white}
+td,th{padding:0;border-right:1px solid #dfe8e1;border-bottom:1px solid #dfe8e1;height:33px}
+th{background:#f3f6f2;font-size:13px;z-index:1;text-align:center;position:sticky;font-weight:550;color:#4c6459}
+tbody th,thead th:first-child{width:50px;left:0}
+thead th{top:0;z-index:2}
+thead th:first-child{z-index:3}
+td button{display:block;width:100%;min-height:32px;padding:3px 10px;text-align:right;border:0;font:15px var(--mono);border-radius:0;background:transparent}
+td button:hover:not(:disabled){background:transparent}
+td button:focus-visible{outline-offset:-4px;outline-width:2px}
+td.rowmark{background:#f0f7e7;box-shadow:inset 0 -1px #77a188}
+td.colmark{background:#f0f7e7;box-shadow:inset -1px 0 #77a188}
+th.track{background:#d6edb6;font-weight:750;text-decoration:underline;text-underline-offset:3px;color:#17412a}
+td.selected{background:#d3e9f8;box-shadow:none}
+td.selected.current{background:#e4f4ee;box-shadow:inset 0 0 0 2px #165b42}
+.gridfoot{display:grid;grid-template-columns:auto minmax(0,1fr);align-items:center;gap:16px;margin-top:15px;font-size:14px}
+.gridfoot .fine{margin-top:0}
+pre{max-height:126px;min-height:53px;padding:12px 15px;background:#f5f8f5;border:1px solid var(--edge);border-radius:7px;overflow:auto;font:14px/1.8 var(--mono);tab-size:10}
+.notice{padding:12px 0 15px;border-top:1px solid var(--edge);border-bottom:1px solid var(--edge);margin:12px 0}
+.notice div{display:flex;align-items:baseline;gap:12px;min-height:37px;line-height:1.8;font-size:15px;padding:4px 0}
+.notice div>span{font:13px var(--mono);color:#607167}
+.notice p{color:var(--ink)}
+mark{padding:2px;background:transparent;color:inherit}
+mark.shown{background:#e2f493;box-shadow:inset 0 -2px #4d7934}
+.draft{margin-top:12px;padding-top:12px;border-top:1px solid var(--edge)}
+.draft label{font-size:15px;font-weight:620}
+.draft label span{color:var(--soft);margin-left:8px;font-size:13px;font-weight:450}
+.draft button[aria-pressed=true]{background:#e7f5dc;border-color:#87a982}
+.draft .buttons{margin:7px 0}
+@media(max-width:900px){
+ .wrap{width:calc(100% - 44px)}.panels,.pages{gap:12px;grid-template-columns:repeat(2,minmax(0,1fr))}.panel{padding:16px}
+ nav{justify-content:space-between;gap:12px}.intro{max-width:93%}aside{gap:12px}
+ .pagesel{margin-block:10px;gap:4px}.pagesel button{min-width:29px;padding-inline:5px}
+ .readrow{gap:8px;font-size:13px}
+}
+@media(max-width:730px){
+ .wrap{width:calc(100% - 32px)}.top{height:58px;gap:8px}.brand{font-size:16px;gap:8px}.brand svg{width:31px;height:31px}.tag{display:none}.return{font-size:13px}
+ .panels,.pages{grid-template-columns:1fr}
+ h1{margin:21px 0 6px;font-size:25px}.intro{font-size:14px;max-width:none}
+ nav{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:0;margin:13px 0 17px}
+ nav a{font-size:14px;display:grid;justify-items:center;gap:3px;padding-block:8px}
+ nav span{font-size:12px}
+ .sectionhead{align-items:start;display:grid;grid-template-columns:1fr auto;gap:8px}.sectionhead>div{display:contents}
+ .sectionhead p{grid-column:1/-1;margin-top:0;font-size:13px}.sectionhead h2{align-self:center;font-size:19px}
+ .reset{font-size:13px;min-height:38px;padding:6px 9px;grid-row:1;grid-column:2}
+ .panel{border-radius:12px;padding:14px 15px}
+ .compare{padding:14px}.pair{gap:13px}figcaption,figure span{font-size:13px}
+ .gridfoot{grid-template-columns:minmax(0,1fr);gap:7px}
+ aside{grid-template-columns:1fr auto;gap:4px 12px;font-size:13px}aside span{grid-column:1/-1;grid-row:2}aside a{grid-column:2;grid-row:1}
+ .tablehead .check{min-height:30px}.tablehead{gap:5px}
+ .chips button{padding-inline:12px}.readrow .place{font-size:12px}
+ .status{font-size:13px}.file .meta b,.file .meta small{font-size:13px}.file{gap:8px}
+}
+@media(max-width:380px){
+ .wrap{width:calc(100% - 24px)}h1{font-size:22px}nav a{font-size:12px}.panel{padding:12px}.brand{font-size:15px}
+ .chips{gap:5px}.chips button{padding-inline:10px}
+ .readrow{padding-inline:13px;gap:3px;grid-template-columns:20px minmax(0,1fr) auto;font-size:12px}
+ .readrow.marker:before,.readrow.marker:after{width:12px}
+ figure span{font-size:12px}.file .ext{width:30px;height:36px}.file button{padding-inline:6px}
+}
+@media(forced-colors:active){td.selected,.readrow.marker,mark.shown{outline:2px solid Highlight;outline-offset:-2px}td.current{outline:3px solid Highlight}}
+
+.legendpanel{align-self:stretch}
+#chart{display:block;margin-block:14px 8px;width:100%;height:auto;cursor:crosshair;border-radius:6px}
+.swatches{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:9px;margin-block:16px 22px}
+.swatches button{display:flex;justify-content:flex-start;align-items:center;gap:12px;padding-inline:16px}
+.swatches i{height:15px;width:15px;border-radius:50%;box-shadow:0 0 0 1px #0001}
+.swatches button[aria-pressed=true],#original[aria-pressed=true]{background:#e4f4e4;border-color:#44785b;box-shadow:inset 0 0 0 1px #44785b}
+.swatches button[aria-pressed=true]::after{content:"✓";font-weight:700;margin-left:auto}
+#u05 label{font-size:14px}
+#u05 .check{margin:0}
+@media(max-width:900px){nav{gap:6px}nav a{gap:5px;font-size:15px}}
+@media(max-width:730px){nav{grid-template-columns:repeat(3,minmax(0,1fr));gap:0}nav a{display:flex;justify-content:center;font-size:14px;padding:10px 0}nav span{display:block;font-size:12px}nav a[aria-current]{background:#e8f0e5}}
+@media(max-width:365px){nav a{font-size:13px;gap:4px}nav span{font-size:11px}}
+</style>
+</head>
+<body>
+<a href="#play" class="skip">跳到示例</a>
+<header>
+ <div class="wrap top">
+  <a class="brand" href="index.html"><svg aria-hidden="true" width="35" height="35" viewBox="0 0 36 36"><rect x="1" y="1" width="34" height="34" rx="9" fill="#203833"/><path fill="#d7f080" d="m10 21 12-12 5 5-12 12H9z"/><path stroke="#203833" stroke-width="2" d="m13 18 5 5"/><path d="M9 28h18" stroke="#d7f080" stroke-width="2" stroke-linecap="round"/></svg> Highlighter Native</a>
+  <span class="tag">离线交互示例</span>
+  <a href="index.html" class="return">← 调研索引</a>
+ </div>
+</header>
+<main class="wrap">
+ <h1>这六个操作，用起来怎么样？</h1>
+ <p class="intro">用合成样本试试正常操作和容易出错的情况。下方均为提案，不读取个人文件，不访问剪贴板，也不会发送内容。</p>
+ <nav aria-label="选择一个示例">
+   <a href="#d03" aria-current="page"><span>D03</span> 文件篮</a>
+   <a href="#v01"><span>V01</span> 长图分页</a>
+   <a href="#f03"><span>F03</span> 翻页定位</a>
+   <a href="#f06"><span>F06</span> 表格跟读</a>
+   <a href="#t01"><span>T01</span> 时间核对</a>
+   <a href="#u05"><span>U05</span> 图例追踪</a>
+ </nav>
+ <noscript>示例需要 JavaScript。也可前往<a href="index.html">调研索引</a>展开阅读方案与证据。</noscript>
+ <div id="play" tabindex="-1">
+  <section id="d03" aria-labelledby="d03-title">
+   <div class="sectionhead"><div><h2 id="d03-title">合同已经选好，再搜两张图和一张表</h2><p>在几次搜索之间保留选择。加入附件前，试着模拟一个文件被改名。</p></div><button class="reset" id="reset-files">重来</button></div>
+   <div class="panels">
+    <div class="panel">
+     <search aria-label="查找模拟文件"><div class="flex"><label for="findfile" class="caption">本地搜索示例</label><button type="button" id="reverse" class="linkbtn">倒序排列</button></div>
+     <input type="search" id="findfile" maxlength="60" value="现场" autocomplete="off" placeholder="搜文件名或文件夹">
+     <div class="chips" id="chips"><button data-key="合同">合同</button><button data-key="现场">现场</button><button data-key="报价">报价</button><button data-key="">全部</button></div>
+     </search><div class="frows" id="results"></div>
+     <div class="fine">同名文件会列出文件夹。示例只搜索这 7 个虚构路径。</div>
+    </div>
+    <div class="panel">
+     <div class="flex"><h3>暂存文件 <span id="filecount" aria-live="polite"></span></h3><button id="empty-files" class="linkbtn">全部移出</button></div>
+     <div class="frows" id="basket"></div>
+     <div class="buttons"><button id="handoff" class="primary" draggable="true">模拟交付</button><button id="changefile">模拟首项改名</button></div>
+     <div id="dropzone"><b>模拟附件区</b><span>拖动上方「模拟交付」到这里，或直接点击按钮。</span></div>
+     <p class="status" id="file-status" role="status"></p>
+    </div>
+   </div>
+   <aside><b>借自 FileShelf 与 fzf</b><span>只暂存引用，搜索结果重排不影响加入顺序。正式方案还要核对文件版本、原生拖放、取消与隐藏超时。</span><a href="index.html#d03">D03 详情 ↗</a></aside>
+  </section>
+  <section id="v01" hidden aria-labelledby="v01-title">
+   <div class="sectionhead"><div><h2 id="v01-title">一张 1,080 × 14,040 的长图，放在 A4 上试排</h2><p>左边是现有整图比例。右边按纸宽分页，拖动切线可观察本页末尾并重算后续页。</p></div><button class="reset" id="auto-cut">重新找留白</button></div>
+   <div class="panels pages">
+    <div class="panel compare">
+     <div class="pair">
+      <figure><figcaption>整图 <b>1 页</b></figcaption><canvas id="whole" width="880" height="1245" aria-label="整张图按高度缩小到一页，内容只占纸面中央的窄条。"></canvas><span>16 px 折合约 0.96 pt</span></figure>
+      <figure><figcaption>按宽 <b id="npages"></b></figcaption><canvas id="sheet" width="880" height="1245" aria-label="按纸宽排版的一页，可切换页码查看上下文。"></canvas><span>16 px 折合约 8.82 pt</span></figure>
+     </div>
+    </div>
+    <div class="panel">
+     <div class="flex"><h3>逐页检查</h3><span class="counter" id="current-page"></span></div>
+     <div class="pagesel" id="pagesel"></div>
+     <div class="flex"><label for="cut">本页底边</label><output for="cut" id="cutval"></output></div>
+     <input type="range" id="cut" min="1288" max="1527" value="1440">
+     <canvas id="cutview" width="1080" height="228" aria-label="切线两侧放大预览。虚线穿过内容时需重新核对。"></canvas>
+     <p class="status" id="page-status" role="status"></p>
+     <p class="fine" id="coverage"></p>
+     <p class="fine">示例每 120 像素一条记录，取预设行间隙。这里仅试排，不调用识字、不生成 PDF。真实图片未必有合适的留白。</p>
+    </div>
+   </div>
+   <aside><b>借自漫画处理工具 KCC</b><span>把分格思路用在纵向长图上。分页后每行只出现一次，整图导出仍保留。</span><a href="index.html#v01">V01 详情 ↗</a></aside>
+  </section>
+  <section id="f03" hidden aria-labelledby="f03-title">
+   <div class="sectionhead"><div><h2 id="f03-title">长贴图翻到最后，哪一行才是新内容？</h2><p>先点「下一页」三次，再往回翻。最后一次只能向下移动四行，交界也应该跟着移动。</p></div><button class="reset" id="reset-read">回到首屏</button></div>
+   <div class="panels">
+    <div class="panel readerpanel">
+     <div class="flex"><h3>布展检查表</h3><span class="counter" id="spanread"></span></div>
+     <div id="reader" tabindex="0" role="region" aria-label="合成长贴图。可用空格、Page Down、Page Up 翻页。"></div>
+    </div>
+    <div class="panel">
+     <h3>翻页时保留上下文</h3>
+     <div class="buttons"><button id="prev">上一页</button><button class="primary" id="next">下一页</button></div>
+     <label class="check"><input type="checkbox" id="guides" checked>在两侧标出交界</label>
+     <p class="status" id="reading-status" role="status"></p>
+     <dl class="metrics">
+      <div><dt>本次位移</dt><dd id="moved"></dd></div>
+      <div><dt>与上屏重叠</dt><dd id="overlap"></dd></div>
+      <div><dt>从顶部算</dt><dd id="boundary"></dd></div>
+     </dl>
+     <p class="fine">把焦点放在清单上，可用空格、Page Down、Page Up 翻页。示例每屏显示 16 行，每行 25 像素。为方便核对，刻线保留到下一次翻页。正式提案中会自动消失。</p>
+    </div>
+   </div>
+   <aside><b>借自阅读器 KOReader</b><span>按真实位移算出重叠，标记只画在贴图窗口边缘，复制时不会带走。</span><a href="index.html#f03">F03 详情 ↗</a></aside>
+  </section>
+  <section id="f06" hidden aria-labelledby="f06-title">
+   <div class="sectionhead"><div><h2 id="f06-title">这些 1,280 对应的是哪一列？</h2><p>点一个单元格，用方向键移动，按住 Shift 再按方向键扩选。行列提示跟着选区活动端走。</p></div><button class="reset" id="reset-grid">定位 H39</button></div>
+   <div class="panel gridcase">
+    <div class="flex tablehead">
+     <div class="cellinfo"><b id="selection"></b><span id="active-cell"></span></div>
+     <label class="check"><input type="checkbox" id="track" checked>行列跟读</label>
+    </div>
+    <div class="gridclip"><table id="values" aria-label="虚构表格，共 44 行 10 列"></table></div>
+    <div class="gridfoot">
+     <div><b>仅预览选中内容</b><span class="fine">深色框是活动格，浅色参考线不会进入选区。</span></div>
+     <pre id="tsv" aria-live="polite" tabindex="0" aria-label="制表符分隔的复制预览"></pre>
+    </div>
+   </div>
+   <aside><b>借自钩织图与阅读尺</b><span>区分跟读和选择。试试 H39 按 Shift 加右箭头，预览中应该只剩 H39 和 I39 的内容。</span><a href="index.html#f06">F06 详情 ↗</a></aside>
+  </section>
+  <section id="t01" hidden aria-labelledby="t01-title">
+   <div class="sectionhead"><div><h2 id="t01-title">从待办时间找回原句</h2><p>「今日」和「明日」都按发起分析的时刻理解。点击核对、模拟跨日，再手动修改时间。</p></div><button class="reset" id="reset-time">恢复样例</button></div>
+   <div class="panels">
+    <div class="panel">
+     <div class="flex"><h3>已选通知</h3><span class="counter">合成文本</span></div>
+     <div class="notice">
+      <div><span>01</span><strong>资料库维护通知</strong></div>
+      <div><span>02</span><p><mark id="fromtime">今日 17:00</mark> 至<mark id="totime">明日 12:00</mark> 暂停服务。</p></div>
+      <div><span>03</span><p>请提前保存文件，恢复后核对同步结果。</p></div>
+      <div id="duplicate-line" hidden><span>04</span><p>另有例会，<mark id="also">今日 17:00</mark> 开始。</p></div>
+     </div>
+     <label class="check"><input type="checkbox" id="duplicate">示例中再选一行同一时刻的通知</label>
+     <label class="check"><input type="checkbox" id="midnight">模拟回复在午夜后到达</label>
+     <p class="fine">发起分析的本地时间为 2032-02-28 16:00。<span id="response-time"></span>示例用固定草稿展示核对过程，不解析外部文字。</p>
+    </div>
+    <div class="panel">
+     <div class="flex"><h3>两条草稿</h3><span class="counter">仅当前预览</span></div>
+     <div id="drafts">
+      <div class="draft">
+       <label for="time0">停服前保存文件 <span>截止时间</span></label>
+       <div class="buttons"><input type="datetime-local" id="time0" value="2032-02-28T17:00"><button data-match="0">核对原句</button></div>
+       <p class="note" id="hint0"></p>
+      </div>
+      <div class="draft">
+       <label for="time1">服务恢复后检查同步 <span>可做时间</span></label>
+       <div class="buttons"><input type="datetime-local" id="time1" value="2032-02-29T12:00"><button data-match="1">核对原句</button></div>
+       <p class="note" id="hint1"></p>
+      </div>
+     </div>
+     <p class="status" id="time-status" role="status"></p>
+    </div>
+   </div>
+   <aside><b>借自 Chrono 与 Time-NLP</b><span>原句提供时刻，本机推算日期。即使时刻相同也不能替你判断是哪一件事，手改后原来的依据失效。</span><a href="index.html#t01">T01 详情 ↗</a></aside>
+  </section>
+  <section id="u05" hidden aria-labelledby="u05-title">
+   <div class="sectionhead"><div><h2 id="u05-title">从图例出发，跟到折线的最后一个点</h2><p>这张图只有像素。点图例或彩色曲线，观察哪些线条和文字会一起亮起。</p></div><button class="reset" id="reset-colors">恢复灰度</button></div>
+   <div class="panels pages">
+    <div class="panel legendpanel">
+     <div class="flex"><h3>各入口排队人数</h3><span class="counter">模拟记录 · 人</span></div>
+     <canvas width="1104" height="700" id="chart" role="img" aria-label="四条交叉的排队人数折线。北门为红色，南门为绿色，东门为蓝色，西门为褐色。右下方另有同色的红字。可用旁边的按钮代替图上取样。"></canvas>
+     <p class="fine">曲线相交时只认最终可见的颜色。这里无法恢复被另一条线盖住的部分。</p>
+    </div>
+    <div class="panel">
+     <div class="flex"><h3>选择一个颜色</h3><output id="selcolor">灰度</output></div>
+     <div class="swatches" id="swatches">
+      <button data-color="#D32F2F"><i></i>北门</button><button data-color="#2E7D32"><i></i>南门</button>
+      <button data-color="#4269A6"><i></i>东门</button><button data-color="#AC6F29"><i></i>西门</button>
+     </div>
+     <div class="flex"><label for="tolerance">允许的色差</label><output id="distance" for="tolerance">只选同色</output></div>
+     <input type="range" min="0" max="110" value="0" id="tolerance">
+     <div class="buttons"><button type="button" id="original" aria-pressed="false">对照原图</button><label class="check"><input type="checkbox" id="outline" checked>标出轮廓</label></div>
+     <p id="color-result" role="status" class="status">先试「北门」。留意图表下方那条红字，它也会被选中。</p>
+     <p class="fine">示例按 RGB 三个通道中相差最多的一个判断近色。只临时改变画面，无法据此识别数据系列或模拟个人视觉。</p>
+    </div>
+   </div>
+   <aside><b>借自 DaltonLens 与 Vega-Lite</b><span>可从灰度画面点回原始颜色。调大允许色差时，注意旁边的近色曲线何时也会被选中。</span><a href="index.html#u05">U05 详情 ↗</a></aside>
+  </section>
+ </div>
+</main>
+<footer class="wrap">2026.12.27　·　研究基线 6a56739　·　只演示交互，未接入 Highlighter Native。</footer>
+<script>
+(() => {
+'use strict';
+const get = id => document.getElementById(id);
+const all = (sel, root=document) => Array.from(root.querySelectorAll(sel));
+const pad = n => String(n).padStart(2,'0');
+const text = (id,value) => { get(id).textContent = value; };
+function status(id, msg, warning=false) {
+  text(id, msg);
+  get(id).classList.toggle('warn', warning);
+}
+function node(tag, value='', cls='') {
+  const e = document.createElement(tag);
+  e.textContent = value;
+  if (cls) e.className = cls;
+  return e;
+}
+
+// The only file list in this demonstration. No file picker or file API.
+const files = [
+ ['布展合同.pdf','展览 / 确认稿','PDF'],['布展合同.pdf','展览 / 初稿','PDF'],
+ ['现场图 01.png','展览 / 北入口','PNG'],['现场图 02.png','展览 / 北入口','PNG'],
+ ['现场图 01.png','展览 / 南入口','PNG'],['搭建报价表.xlsx','展览 / 财务','XLS'],
+ ['器材报价表.xlsx','展览 / 设备','XLS']
+];
+const findfile=get('findfile');
+let chosen=[], renamed=null, descending=false, dragging=false;
+function resetDrop() {
+  get('dropzone').classList.remove('sent');
+  get('dropzone').querySelector('span').textContent='拖动上方「模拟交付」到这里，或直接点击按钮。';
+}
+function repaintFiles() {
+  const term=findfile.value.trim().toLowerCase();
+  const ids=files.map((_,i)=>i).filter(i=>files[i].slice(0,2).join('/').toLowerCase().includes(term));
+  if (descending) ids.reverse();
+  text('reverse', descending?'恢复顺序':'倒序排列');
+  for(const chip of all('[data-key]')) chip.setAttribute('aria-pressed',String(term===chip.dataset.key));
+  function makeRow(i, inBasket, pos) {
+    const [name,dir,ext]=files[i], stale=renamed===i, selected=chosen.includes(i);
+    const row=node('div','','file'+(stale?' stale':''));
+    const meta=node('div','','meta');
+    meta.append(node('b',name),node('small',dir+(stale?' · 原路径失效':'')));
+    const label=inBasket?'移出':stale?'已改名':selected?'已暂存':'暂存';
+    const button=node('button',label);
+    button.setAttribute('aria-label',label+' '+dir+' '+name);
+    button.disabled=!inBasket&&(selected||stale);
+    button.dataset.index=i;
+    button.addEventListener('click',()=>{
+      if (inBasket) {
+        chosen=chosen.filter(x=>x!==i);
+      } else if (!chosen.includes(i) && !stale) chosen.push(i);
+      resetDrop();
+      repaintFiles();
+      const owner=get(inBasket?'basket':'results');
+      const active=all('button',owner).slice(pos).find(b=>!b.disabled) || owner.querySelector('button:enabled') || findfile;
+      active.focus({preventScroll:true});
+    });
+    row.append(inBasket ? node('span',pad(pos+1),'num') : node('span',ext,'ext '+ext),meta,button);
+    return row;
+  }
+  get('results').replaceChildren(...ids.map((id,j)=>makeRow(id,false,j)));
+  get('basket').replaceChildren(...chosen.map((id,j)=>makeRow(id,true,j)));
+  if (!ids.length) get('results').append(node('p','样例中没有匹配项。试试「现场」或「报价」。'));
+  if (!chosen.length) get('basket').append(node('p','从搜索结果中选一项，切换关键词后它还在。'));
+  text('filecount',chosen.length+' 项');
+  text('handoff',chosen.length?'模拟交付 '+chosen.length+' 项':'模拟交付');
+  text('changefile',renamed===null?'模拟首项改名':'恢复模拟文件名');
+  get('handoff').disabled=!chosen.length;
+  get('empty-files').disabled=!chosen.length;
+  get('changefile').disabled=renamed===null&&!chosen.length;
+  if(chosen.includes(renamed)) status('file-status','清单中有文件已改名。请移出失效项，或在示例中恢复原文件名。',true);
+  else if (!get('dropzone').classList.contains('sent')) status('file-status',chosen.length?'已暂存 '+chosen.length+' 项。切换关键词不会重新排序，也不会自动替换同名文件。':'当前没有文件。');
+}
+function handoff() {
+  if(!chosen.length)return;
+  if(chosen.includes(renamed)) {
+    resetDrop();
+    status('file-status','已拦下整批。原路径失效，附件区没有收到任何新文件。',true);
+    return;
+  }
+  get('dropzone').classList.add('sent');
+  get('dropzone').querySelector('span').textContent=chosen.map((i,j)=>pad(j+1)+'　'+files[i][1]+' / '+files[i][0]).join('\n');
+  status('file-status','模拟一次交付 '+chosen.length+' 项，顺序与暂存列表一致。示例没有发送文件。');
+}
+function resetFiles() {
+  chosen=[0]; renamed=null; descending=false; findfile.value='现场';
+  resetDrop(); repaintFiles();
+}
+get('reset-files').onclick=resetFiles;
+findfile.oninput=repaintFiles;
+get('reverse').onclick=()=>{descending=!descending;repaintFiles();};
+for(const chip of all('[data-key]'))chip.onclick=()=>{findfile.value=chip.dataset.key;repaintFiles();};
+get('empty-files').onclick=()=>{chosen=[];resetDrop();repaintFiles();};
+get('changefile').onclick=()=>{renamed=renamed===null?chosen[0]:null;resetDrop();repaintFiles();};
+const handle=get('handoff'),drop=get('dropzone');
+handle.onclick=handoff;
+handle.ondragstart=e=>{
+  if(!chosen.length){e.preventDefault();return;}
+  dragging=true;
+  e.dataTransfer.effectAllowed='copy';
+  e.dataTransfer.setData('application/x-demo-basket','demo');
+};
+handle.ondragend=()=>{dragging=false;drop.classList.remove('over');};
+drop.ondragover=e=>{
+  if(!dragging)return;
+  e.preventDefault();
+  e.dataTransfer.dropEffect='copy';drop.classList.add('over');
+};
+drop.ondragleave=()=>drop.classList.remove('over');
+drop.ondrop=e=>{
+  e.preventDefault();
+  if(dragging)handoff();
+  drop.classList.remove('over');
+};
+window.addEventListener('dragover',e=>{if(!dragging)e.preventDefault();});
+window.addEventListener('drop',e=>e.preventDefault());
+resetFiles();
+
+// Synthetic long document. All coordinates are in source pixels, with an exclusive bottom.
+const W=1080, H=14040, STEP=120, CAP=Math.floor(841.89*W/595.28), cut=get('cut');
+let ends=[],page=0;
+const tasks=['检查入口标识','核对桌牌和座次','确认展板位置','测试讲解设备','清点资料袋','整理现场照片','记录调整意见','复核会场动线'];
+const zones=['北区','中庭','南厅','西侧','东侧','展台'];
+const label=n=>tasks[n%tasks.length];
+function paint(id,from,to,whole=false,zoom=false){
+  const canvas=get(id), c=canvas.getContext('2d');
+  const scale=zoom?1:whole?canvas.height/H:canvas.width/W;
+  const x=(canvas.width-W*scale)/2, y=zoom?0:(canvas.height-(to-from)*scale)/2;
+  c.fillStyle='#fff';c.fillRect(0,0,canvas.width,canvas.height);
+  c.save(); c.translate(x,y);c.scale(scale,scale);
+  c.beginPath();c.rect(0,0,W,to-from);c.clip();c.translate(0,-from);
+  c.fillStyle='#f5f8f5';c.fillRect(0,0,W,H);
+  for(let i=Math.max(0,Math.floor(from/STEP));i<Math.min(H/STEP,Math.ceil(to/STEP));i++){
+    const top=i*STEP;
+    c.fillStyle=i%3===0?'#d9eae2':'#e5ece7';c.fillRect(32,top+14,1016,92);
+    c.fillStyle=i%3===0?'#226749':'#527863';c.fillRect(32,top+14,9,92);
+    c.fillStyle='#294538';c.font='bold 32px "Microsoft YaHei UI", sans-serif';
+    c.fillText(String(i+1).padStart(3,'0')+'    '+label(i),70,top+55);
+    c.font='24px "Microsoft YaHei UI", sans-serif';c.fillStyle='#4b6657';
+    c.fillText(zones[(i*7)%zones.length]+'  ·  第 '+(Math.floor(i/6)+1)+' 轮布展检查',70,top+88);
+    c.font='bold 27px Consolas, monospace';c.fillText(pad(8+Math.floor(i/12))+':'+pad(i%12*5),906,top+71);
+  }
+  c.restore();
+  if(zoom) {
+    c.save();
+    c.lineWidth=5;c.setLineDash([14,7]);c.strokeStyle=unsafe(ends[page])?'#a64823':'#126349';
+    c.beginPath();c.moveTo(0,114);c.lineTo(W,114);c.stroke();c.restore();
+  }
+}
+function unsafe(pos){return pos!==H && pos%STEP>14 && pos%STEP<106;}
+function paginate(keep) {
+  ends=ends.slice(0,keep);
+  let p=ends.at(-1)||0;
+  while(p<H){
+    const next=p+CAP>=H?H:Math.floor((p+CAP)/STEP)*STEP;
+    ends.push(next);p=next;
+  }
+  page=Math.min(page,ends.length-1);
+}
+function paintPages(){
+  const a=ends[page-1]||0, b=ends[page], last=b===H;
+  paint('sheet',a,b);
+  paint('cutview',b-114,b+114,false,true);
+  text('current-page','第 '+(page+1)+' / '+ends.length+' 页');
+  text('npages',ends.length+' 页');
+  cut.min=last?Math.max(a+1,b-1):a+CAP-239;
+  cut.max=last?b:a+CAP;
+  cut.value=b;cut.disabled=last;
+  text('cutval',b.toLocaleString('en-US')+' px'+(last?' · 图末':''));
+  cut.setAttribute('aria-valuetext',b+' 像素'+(last?'，已到图末':unsafe(b)?'，穿过内容':'，留白'));
+  const buttons=get('pagesel');
+  if(buttons.childElementCount!==ends.length){
+    buttons.replaceChildren(...ends.map((end,i)=>{
+      const btn=node('button',String(i+1));
+      btn.onclick=()=>{page=i;paintPages();};return btn;
+    }));
+  }
+  all('button',buttons).forEach((btn,i)=>{
+    if(i===page)btn.setAttribute('aria-current','page');
+    else btn.removeAttribute('aria-current');
+    btn.classList.toggle('conflict',unsafe(ends[i]));
+    btn.setAttribute('aria-label','第 '+(i+1)+' 页'+(unsafe(ends[i])?'，页尾切到内容':''));
+  });
+  const up=unsafe(a), down=unsafe(b);
+  const note=down?'页尾切到内容。向左或向右调整，直到虚线落在两行之间。':up?'页首接着上一条记录的后半段，请回上一页调整切口。':last?'到达图末。最后一页保持相同纸宽，不再放大。':'切口落在留白里。把滑块移到右端，看看从文字中间切开的效果。';
+  status('page-status',note,up||down);
+  const n=ends.filter(unsafe).length;
+  text('coverage','本页覆盖第 '+(a+1)+' 至 '+b+' 像素行，合计 '+(b-a)+' 行。全图连续覆盖 14,040 行，'+n+' 处切口待核对。');
+}
+cut.oninput=()=>{
+  ends[page]=Number(cut.value);
+  paginate(page+1);paintPages();
+};
+function resetPages(){page=0;paginate(0);paintPages();}
+get('auto-cut').onclick=resetPages;
+paint('whole',0,H,true);
+resetPages();
+
+// Page turns use the clamped distance, including the shorter last step.
+let start=0, step=0;
+const reader=get('reader');
+function paintRead(){
+  const n=Math.abs(step), shared=16-n, marker=step>0?shared:n;
+  reader.replaceChildren();
+  for(let i=0;i<16;i++){
+    const row=node('div','','readrow');
+    if(step && i===marker && get('guides').checked)row.classList.add('marker');
+    row.append(node('span',pad(start+i+1),'ln'),node('span',label(start+i)),node('span',zones[(start+i)%zones.length],'place'));
+    reader.append(row);
+  }
+  text('spanread','第 '+(start+1)+'–'+(start+16)+' 行 / 48');
+  text('moved',step?(step>0?'向下 ':'向上 ')+n+' 行 · '+(n*25)+' px':'尚未翻页');
+  text('overlap',step?shared+' 行':'—');
+  text('boundary',step?marker+' 行 · '+(25*marker)+' px':'—');
+  get('prev').disabled=start===0;
+  get('next').disabled=start===32;
+  const msg=step>0?'前 '+shared+' 行上一屏已经显示。请从第 '+(start+marker+1)+' 行继续读。':step<0?'向上翻后，前 '+n+' 行是刚露出的内容，第 '+(start+marker+1)+' 行起与上一屏重叠。':'先记住最下方的第 16 行，再往下翻一屏。';
+  status('reading-status',msg);
+}
+function turn(delta){
+  const next=Math.max(0,Math.min(32,start+delta));
+  if(next===start){step=0;paintRead();status('reading-status',next?'已经到末尾，位置没有改变。':'已经在开头，位置没有改变。');return;}
+  step=next-start;start=next;paintRead();
+}
+reader.onkeydown=e=>{
+  if(e.altKey||e.ctrlKey||e.metaKey)return;
+  const delta=e.key==='PageDown'||(e.key===' '&&!e.shiftKey)?14:e.key==='PageUp'||(e.key===' '&&e.shiftKey)?-14:0;
+  if(delta){e.preventDefault();turn(delta);}
+};
+get('prev').onclick=()=>turn(-14);
+get('next').onclick=()=>turn(14);
+get('guides').onchange=paintRead;
+get('reset-read').onclick=()=>{start=0;step=0;get('guides').checked=true;paintRead();};
+paintRead();
+
+// Row/column cues never participate in the TSV preview.
+const grid=get('values'), clip=grid.parentElement, cols='ABCDEFGHIJ', rows=44;
+const cells=[], heads=[], rowheads=[];
+let cur=[38,7], anchor=cur, editingGrid=false;
+const addr=(r,c)=>cols[c]+(r+1);
+const head=grid.createTHead().insertRow();
+for(const ch of ['行',...cols]){
+  const th=node('th',ch);th.scope='col';head.append(th);
+  if(ch!=='行')heads.push(th);
+}
+const tbody=grid.createTBody();
+for(let r=0;r<rows;r++){
+  const tr=tbody.insertRow(), th=node('th',r+1);th.scope='row';tr.append(th);rowheads.push(th);
+  const row=[];
+  for(let c=0;c<10;c++){
+    const td=tr.insertCell();
+    const v=(c===7 && r>=36 && r<=40 || ((r*3+c)%4===0))?1280:1200+(r*13+c*17)%140;
+    const b=node('button',v.toLocaleString('en-US'));
+    b.tabIndex=-1;
+    b.setAttribute('aria-label',addr(r,c)+'，'+b.textContent);
+    b.onclick=e=>select(r,c,e.shiftKey);
+    b.onkeydown=e=>{
+      if(e.ctrlKey||e.metaKey||e.altKey)return;
+      const d={ArrowLeft:[0,-1],ArrowRight:[0,1],ArrowUp:[-1,0],ArrowDown:[1,0]}[e.key];
+      if(d){e.preventDefault();select(cur[0]+d[0],cur[1]+d[1],e.shiftKey);}
+    };
+    td.append(b);row.push(td);
+  }
+  cells.push(row);
+}
+function revealCell(){
+  const td=cells[cur[0]][cur[1]], rect=td.getBoundingClientRect(), box=clip.getBoundingClientRect();
+  const x0=box.left+clip.clientLeft+rowheads[0].offsetWidth;
+  const y0=box.top+clip.clientTop+heads[0].offsetHeight;
+  const x1=box.left+clip.clientWidth, y1=box.top+clip.clientHeight;
+  if(rect.top<y0)clip.scrollTop-=Math.ceil(y0-rect.top);
+  if(rect.bottom>y1)clip.scrollTop+=Math.ceil(rect.bottom-y1);
+  if(rect.left<x0)clip.scrollLeft-=Math.ceil(x0-rect.left);
+  if(rect.right>x1)clip.scrollLeft+=Math.ceil(rect.right-x1);
+}
+function paintTrack(){
+  const [r,c]=cur;
+  const box=clip.getBoundingClientRect(), t=cells[r][c].getBoundingClientRect();
+  const visible=t.bottom>box.top+heads[0].offsetHeight && t.top<box.top+clip.clientHeight && t.right>box.left+rowheads[0].offsetWidth && t.left<box.left+clip.clientWidth;
+  const on=get('track').checked && editingGrid && visible;
+  heads.forEach((th,j)=>th.classList.toggle('track',on&&j===c));
+  rowheads.forEach((th,i)=>th.classList.toggle('track',on&&i===r));
+  for(const td of all('td.rowmark,td.colmark',grid))td.classList.remove('rowmark','colmark');
+  if(on){
+    for(const td of cells[r])td.classList.add('rowmark');
+    for(const row of cells)row[c].classList.add('colmark');
+  }
+}
+function paintSelection(){
+  const [r,c]=cur, [r0,c0]=anchor, a=Math.min(r0,r), b=Math.max(r0,r), x=Math.min(c0,c), y=Math.max(c0,c);
+  const output=[];
+  for(let i=0;i<rows;i++){
+    let values=[];
+    for(let j=0;j<10;j++){
+      const td=cells[i][j], active=i===r&&j===c, selected=i>=a&&i<=b&&j>=x&&j<=y;
+      td.className=(selected?'selected':'')+(active?' current':'');
+      const button=td.firstElementChild;
+      button.tabIndex=active?0:-1;
+      button.setAttribute('aria-pressed',String(selected));
+      if(selected)values.push(button.textContent);
+    }
+    if(values.length)output.push(values.join('\t'));
+  }
+  text('tsv',output.join('\n'));
+  text('selection',addr(a,x)+(a!==b||x!==y?'–'+addr(b,y):''));
+  text('active-cell','活动格 '+addr(r,c)+'　·　'+((b-a+1)*(y-x+1))+' 格');
+  paintTrack();
+}
+function select(r,c,extend){
+  cur=[Math.min(rows-1,Math.max(0,r)),Math.min(9,Math.max(0,c))];
+  if(!extend)anchor=cur;
+  editingGrid=true;
+  paintSelection();revealCell();
+  cells[cur[0]][cur[1]].firstElementChild.focus({preventScroll:true});
+  paintTrack();
+}
+function centerGrid(){
+  clip.scrollTop=Math.max(0,cells[cur[0]][0].offsetTop-clip.clientHeight/2);
+  clip.scrollLeft=Math.max(0,cells[0][cur[1]].offsetLeft-clip.clientWidth/2);
+  revealCell();paintTrack();
+}
+grid.addEventListener('focusin',()=>{editingGrid=true;paintTrack();});
+grid.addEventListener('focusout',e=>{if(!grid.contains(e.relatedTarget)){editingGrid=false;paintTrack();}});
+clip.onscroll=paintTrack;
+get('track').onchange=()=>{select(cur[0],cur[1],true);};
+get('reset-grid').onclick=()=>{get('track').checked=true;select(38,7,false);centerGrid();};
+paintSelection();
+
+// Dates are fixed to the synthetic request, independent of the reader's timezone or clock.
+const dates=['2032-02-28T17:00','2032-02-29T12:00'];
+let changed=[false,false], focusTime=0;
+function showTime(){
+  const duplicate=get('duplicate').checked, late=get('midnight').checked, k=focusTime;
+  get('duplicate-line').hidden=!duplicate;
+  text('response-time','模拟收到回复为 '+(late?'2032-02-29 00:06':'2032-02-28 16:01')+'。');
+  for(const item of all('mark'))item.classList.remove('shown');
+  for(let j=0;j<2;j++){
+    const btn=all('[data-match]')[j];
+    btn.setAttribute('aria-pressed',String(k===j));
+    text('hint'+j,changed[j]?(get('time'+j).value?'已手动修改，原依据已撤掉。':'已清空，原依据已撤掉。'):j===0&&duplicate?'多处匹配 · 第 2 行和第 4 行。':'第 2 行 · 本机按「'+(j===0?'今日':'明日')+'」推算日期。');
+  }
+  if(changed[k]){status('time-status','这一项由你修改，已解除原句定位。恢复样例可重新查看。',true);return;}
+  get(k===0?'fromtime':'totime').classList.add('shown');
+  if(!k&&duplicate){
+    get('also').classList.add('shown');
+    status('time-status','两处都是 17:00，分别指停服和开会。这里只能确认时刻相同，请自行核对。',true);
+  }else{
+    status('time-status',k?'按发起时的 2 月 28 日推算，明日是闰年的 2 月 29 日。恢复时间用于检查，不是截止。':'「今日」按请求时的 2 月 28 日计算。通知写了停服时刻，准备工作的截止属于建议。');
+  }
+}
+for(let j=0;j<2;j++){
+  get('time'+j).oninput=()=>{changed[j]=true;focusTime=j;showTime();};
+  all('[data-match]')[j].onclick=()=>{focusTime=j;showTime();};
+}
+get('duplicate').onchange=showTime;
+get('midnight').onchange=showTime;
+get('reset-time').onclick=()=>{
+  focusTime=0;changed=[false,false];
+  get('midnight').checked=false;get('duplicate').checked=false;
+  dates.forEach((date,i)=>{get('time'+i).value=date;});showTime();
+};
+showTime();
+
+// The chart is drawn here. The filter only sees the final, composited pixels.
+const chart=get('chart'), cx=chart.getContext('2d'), swatches=all('[data-color]');
+const chartColors=swatches.map(b=>b.dataset.color);
+function drawChart() {
+  cx.save();cx.scale(2,2);
+  cx.fillStyle='#fff';cx.fillRect(0,0,552,350);
+  cx.textBaseline='middle';
+  cx.font='15px "Microsoft YaHei UI", sans-serif';
+  swatches.forEach((b,i)=>{
+    const x=34+i*132;
+    cx.fillStyle=chartColors[i];cx.fillRect(x,9,35,18);
+    cx.fillStyle='#36483e';cx.fillText(b.textContent,x+46,19);
+    b.querySelector('i').style.backgroundColor=chartColors[i];
+  });
+  cx.font='14px Consolas, monospace';cx.textAlign='right';
+  for(let n=0;n<=60;n+=15){
+    const y=284-3.8*n;
+    cx.fillStyle='#5c7065';cx.fillText(n,28,y);
+    cx.strokeStyle='#dce6df';cx.lineWidth=1;cx.beginPath();cx.moveTo(43,y);cx.lineTo(537,y);cx.stroke();
+  }
+  cx.textAlign='center';
+  for(let i=0;i<9;i++)cx.fillText(pad(8+i)+':00',49+i*59.8,305);
+  const series=[
+    [12,45,36,48,24,40,16,30,46], [33,18,49,32,39,24,36,42,20],
+    [20,33,25,14,44,32,55,24,36], [40,26,42,38,16,30,26,16,9]
+  ];
+  for(let i=0;i<series.length;i++){
+    cx.strokeStyle=chartColors[i];cx.fillStyle=chartColors[i];
+    cx.lineJoin='round';cx.lineCap='round';cx.lineWidth=3.4;
+    cx.beginPath();
+    series[i].forEach((v,j)=>{const x=49+j*59.8,y=284-3.8*v;if(j)cx.lineTo(x,y);else cx.moveTo(x,y);});
+    cx.stroke();
+    series[i].forEach((v,j)=>{cx.beginPath();cx.arc(49+j*59.8,284-3.8*v,4.5,0,Math.PI*2);cx.fill();});
+  }
+  cx.textAlign='right';cx.font='bold 15px "Microsoft YaHei UI", sans-serif';cx.fillStyle=chartColors[0];
+  cx.fillText('16:30 后停止入场',536,338);
+  cx.restore();
+}
+drawChart();
+const raw=cx.getImageData(0,0,chart.width,chart.height), rendered=cx.createImageData(chart.width,chart.height);
+const mask=new Uint8Array(chart.width*chart.height);
+let picked=null, showOriginal=false;
+const hex=v=>'#'+v.map(n=>n.toString(16).padStart(2,'0')).join('').toUpperCase();
+const rgb=h=>[1,3,5].map(i=>parseInt(h.slice(i,i+2),16));
+const delta=(a,b)=>Math.max(Math.abs(a[0]-b[0]),Math.abs(a[1]-b[1]),Math.abs(a[2]-b[2]));
+function renderColors() {
+  const colors=raw.data, out=rendered.data, tol=Number(get('tolerance').value);
+  const code=picked?hex(picked):'灰度';
+  const stroke=get('outline').checked;
+  for(const b of swatches)b.setAttribute('aria-pressed',String(code===b.dataset.color));
+  text('selcolor',showOriginal?'原图':code);
+  text('distance',tol===0?'只选同色':String(tol));
+  text('original',showOriginal?'返回预览':'对照原图');
+  get('original').setAttribute('aria-pressed',String(showOriginal));
+  get('outline').disabled=get('tolerance').disabled=!picked||showOriginal;
+  if(showOriginal){
+    cx.putImageData(raw,0,0);status('color-result','正在看原图。点击「返回预览」，或点图上另一种颜色。');return;
+  }
+  for(let j=0,i=0;j<mask.length;j++,i+=4){
+    const r=colors[i],g=colors[i+1],b=colors[i+2];
+    const gray=(54*r+183*g+19*b+128)>>8;
+    const keep=picked&&Math.max(Math.abs(picked[0]-r),Math.abs(picked[1]-g),Math.abs(picked[2]-b))<=tol;
+    mask[j]=keep?1:0;
+    if(keep){out[i]=r;out[i+1]=g;out[i+2]=b;}
+    else {const shade=picked?Math.round(gray*.43+145):gray;out[i]=out[i+1]=out[i+2]=shade;}
+    out[i+3]=255;
+  }
+  if(stroke&&picked){
+    const w=chart.width;
+    for(let j=w+1;j<mask.length-w-1;j++){
+      if(!mask[j]&&(mask[j-1]||mask[j+1]||mask[j-w]||mask[j+w])){
+        const k=j*4,g=out[k]>123?24:250;
+        out[k]=out[k+1]=out[k+2]=g;
+      }
+    }
+  }
+  cx.putImageData(rendered,0,0);
+  if(!picked){status('color-result','先试「北门」。留意图表下方那条红字，它也会被选中。');return;}
+  const matching=swatches.filter(b=>delta(picked,rgb(b.dataset.color))<=tol).map(b=>b.textContent);
+  const extra=matching.includes('北门')?'右下角红字也同色。':'';
+  if(!matching.length)status('color-result','你点到的是过渡色。试试提高允许色差，或直接点一个图例色块。',true);
+  else if(matching.length>1)status('color-result','同时覆盖了'+matching.join('和')+'的颜色。'+extra+'试试缩小色差。',true);
+  else status('color-result','正在突出'+matching[0]+'的图例色。'+extra+'图上其他同色像素也会保留。');
+}
+function chooseColor(v){
+  picked=v;showOriginal=false;renderColors();
+}
+for(const b of swatches)b.onclick=()=>chooseColor(rgb(b.dataset.color));
+chart.onclick=e=>{
+  const box=chart.getBoundingClientRect();
+  const x=Math.max(0,Math.min(chart.width-1,Math.floor((e.clientX-box.left)*chart.width/box.width)));
+  const y=Math.max(0,Math.min(chart.height-1,Math.floor((e.clientY-box.top)*chart.height/box.height)));
+  const offset=(y*chart.width+x)*4;
+  const v=Array.from(raw.data.slice(offset,offset+3));
+  if(Math.max(...v)-Math.min(...v)<30){
+    status('color-result','这个位置接近底色。换一个图例色块或曲线中心试试。',true);return;
+  }
+  chooseColor(v);
+};
+get('original').onclick=()=>{showOriginal=!showOriginal;renderColors();};
+get('tolerance').oninput=renderColors;
+get('outline').onchange=renderColors;
+get('reset-colors').onclick=()=>{get('tolerance').value=0;get('outline').checked=true;chooseColor(null);};
+renderColors();
+
+const links=all('nav a');
+function route(){
+  const target=links.find(a=>a.hash===location.hash)||links[0];
+  if(location.hash==='#play')return;
+  for(const a of links){
+    const active=a===target;
+    if(active)a.setAttribute('aria-current','page');
+    else a.removeAttribute('aria-current');
+    get(a.hash.slice(1)).hidden=!active;
+  }
+  if(target.hash==='#f06'){
+    select(cur[0],cur[1],true);centerGrid();
+  }
+  if(window.scrollY>0)window.scrollTo(0,0);
+}
+window.addEventListener('hashchange',route);
+window.addEventListener('resize',()=>{if(!get('f06').hidden){revealCell();paintTrack();}});
+route();
+})();
+</script>
+</body>
+</html>
