@@ -18,6 +18,31 @@ pub(super) struct Review {
 }
 
 impl Review {
+    #[cfg(all(test, todo_view_tests))]
+    pub(super) fn synthetic(count: usize) -> Self {
+        let items = (0..count)
+            .map(|i| Item::synthetic(&format!("card-{i}"), 120, 88))
+            .collect::<Vec<_>>();
+        let linked = CaptureLink {
+            document: items[0].document_id().to_owned(),
+            task: 10,
+            version: 1,
+            done: false,
+            trash: false,
+            title: None,
+        };
+        Self {
+            ticket: Arc::new(()),
+            plan: gallery::Cleanup::synthetic(items),
+            page: 0,
+            all: false,
+            goal: None,
+            links: Ok(vec![linked]),
+            changed: false,
+            excluded: 0,
+        }
+    }
+
     fn exclude_linked(&mut self) {
         let Ok(links) = &mut self.links else { return };
         let ids = links
@@ -231,14 +256,20 @@ impl Gallery {
         let ready = !self.busy;
         let can_delete = ready && review.links.is_ok() && !plan.items().is_empty();
         let groups = plan.items().len().div_ceil(PAGE_SIZE);
+        let page = review.page;
+        // A different group or an exclusion, even on page zero, changes
+        // which captures must be checked from the top of the review.
+        let list = format!("capacity-items-{page}-{}", review.excluded);
         let mut rows = div()
-            .id("capacity-items")
+            .id(gpui::SharedString::from(list))
+            .debug_selector(|| format!("cleanup-group-{page}"))
             .flex_1()
             .min_h_0()
             .overflow_y_scroll();
-        for item in plan
+        for (index, item) in plan
             .items()
             .iter()
+            .enumerate()
             .skip(review.page * PAGE_SIZE)
             .take(PAGE_SIZE)
         {
@@ -260,6 +291,7 @@ impl Gallery {
                 .join(" · ");
             rows = rows.child(
                 div()
+                    .debug_selector(|| format!("cleanup-row-{index}"))
                     .p_2()
                     .mb_1()
                     .rounded_md()
@@ -288,9 +320,18 @@ impl Gallery {
             action_button(id, tr(text).into(), false, ready && allowed).when(
                 ready && allowed,
                 |v| {
-                    v.on_click(cx.listener(move |this, _, _, cx| {
-                        if let Some(review) = &mut this.cleanup {
-                            review.page = review.page.saturating_add_signed(delta).min(groups - 1);
+                    let ticket = review.ticket.clone();
+                    let next = page.saturating_add_signed(delta).min(groups - 1);
+                    v.on_click(cx.listener(move |this, e: &gpui::ClickEvent, w, cx| {
+                        if !this.busy
+                            && let Some(review) = &mut this.cleanup
+                            && review.page == page
+                            && current_click(e.click_count(), &ticket, &review.ticket)
+                        {
+                            review.page = next;
+                            if next == 0 || next + 1 == groups {
+                                w.focus(&this.focus, cx);
+                            }
                             cx.notify();
                         }
                     }))
@@ -399,7 +440,7 @@ impl Gallery {
                                 )
                                 .when(ready, |b| {
                                     b.on_click(cx.listener(
-                                        move |this, e: &gpui::ClickEvent, _, cx| {
+                                        move |this, e: &gpui::ClickEvent, w, cx| {
                                             if !this.busy
                                                 && let Some(review) = &mut this.cleanup
                                                 && current_click(
@@ -409,6 +450,7 @@ impl Gallery {
                                                 )
                                             {
                                                 review.exclude_linked();
+                                                w.focus(&this.focus, cx);
                                                 cx.notify();
                                             }
                                         },

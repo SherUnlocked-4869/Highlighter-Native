@@ -459,3 +459,66 @@ fn scrolling_through_one_group_does_not_hide_the_start_of_the_next() {
     bounds(cx, "linked-list-1");
     assert_eq!(bounds(cx, "linked-summary").top(), top);
 }
+
+// There is no actual cleanup request. The only simulated mouse action on
+// this page is the specified navigation or exclusion control.
+fn scrolled_cleanup(
+    app: &mut TestAppContext,
+    count: usize,
+) -> (Entity<Gallery>, &mut VisualTestContext) {
+    let (view, cx) = page(app, 680., 460.);
+    cx.update(|_, cx| {
+        view.update(cx, |g, cx| {
+            g.cleanup = Some(capacity::Review::synthetic(count));
+            cx.notify();
+        })
+    });
+    let list = bounds(cx, "cleanup-group-0");
+    let start = bounds(cx, "cleanup-row-0").top();
+    cx.simulate_event(gpui::ScrollEvent {
+        position: list.center(),
+        delta: gpui::ScrollDelta::Pixels(point(px(0.), px(-230.))),
+        ..Default::default()
+    });
+    assert!(
+        cx.debug_bounds("cleanup-row-0")
+            .is_none_or(|area| area.top() < start - px(10.))
+    );
+    (view, cx)
+}
+
+fn check_cleanup_change(view: &Entity<Gallery>, cx: &mut VisualTestContext, exclude: bool) {
+    let button = if exclude { "skip-linked" } else { "clean-next" };
+    let at = bounds(cx, button).center();
+    assert!(!bounds(cx, "clean-execute").contains(&at));
+    cx.simulate_click(at, Default::default());
+    let (list, first) = if exclude {
+        assert!(cx.debug_bounds("skip-linked").is_none());
+        assert!(cx.debug_bounds("clean-next").is_none());
+        ("cleanup-group-0", "cleanup-row-0")
+    } else {
+        ("cleanup-group-1", "cleanup-row-10")
+    };
+    let top = bounds(cx, list).top();
+    let first = cx.debug_bounds(first);
+    escape(cx);
+    cx.update(|_, cx| assert!(view.read(cx).cleanup.is_none()));
+    assert!(
+        first.is_some_and(|r| r.top() >= top),
+        "{first:?} clipped at {top:?}"
+    );
+}
+
+#[test]
+fn cleanup_page_resets_scroll_and_accepts_escape_when_next_is_disabled() {
+    let mut app = TestAppContext::single();
+    let (view, cx) = scrolled_cleanup(&mut app, 20);
+    check_cleanup_change(&view, cx, false);
+}
+
+#[test]
+fn excluding_a_linked_capture_resets_scroll_and_accepts_escape() {
+    let mut app = TestAppContext::single();
+    let (view, cx) = scrolled_cleanup(&mut app, 11);
+    check_cleanup_change(&view, cx, true);
+}
