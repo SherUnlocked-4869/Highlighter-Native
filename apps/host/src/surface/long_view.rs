@@ -2,6 +2,7 @@
 //! in image are relative to the client and shared with the recognition overlay.
 use super::*;
 use windows_sys::Win32::UI::HiDpi::GetDpiForWindow;
+mod marker;
 
 #[derive(Clone, Copy)]
 struct Drag {
@@ -19,6 +20,7 @@ pub(super) struct View {
     dpi: i32,
     sizing: bool,
     top_down: bool,
+    marker: Option<marker::Mark>,
 }
 impl Canvas {
     pub(super) fn pin_view(&self) -> Area {
@@ -67,9 +69,11 @@ impl View {
             dpi,
             sizing: false,
             top_down: existing.is_some_and(|v| v.top_down),
+            marker: None,
         }
     }
     pub(super) fn reveal(&mut self, window: Area, source: Area, target: Area) {
+        self.marker = None;
         for horizontal in [false, true] {
             let full = length(horizontal, source).max(1);
             let scaled = length(horizontal, self.image);
@@ -86,6 +90,7 @@ impl View {
 
     pub(super) fn interrupt(&mut self) {
         self.drag = None;
+        self.marker = None;
         self.remainder = [0, 0];
     }
     // Preserve the capture's short axis. Never scale the whole document down
@@ -253,6 +258,7 @@ pub(super) fn place(c: &mut Canvas, anchor: Area, work: RECT, horizontal: bool, 
         dpi: unsafe { GetDpiForWindow(panel) }.max(96) as i32,
         sizing: false,
         top_down: true,
+        marker: None,
     };
     c.screen = view.layout(c.selection, anchor, work, true);
     c.editor.pin.long = Some(Box::new(view));
@@ -346,6 +352,7 @@ pub(super) fn paint(c: &Canvas, dc: HDC) -> bool {
         }
     };
     if ok && c.pass.interactive() {
+        marker::paint(view, window, dc);
         for horizontal in [false, true] {
             if let Some(bar) = view.bar(window, horizontal) {
                 bar.paint(dc, view.drag.is_some_and(|d| d.horizontal == horizontal));
@@ -510,9 +517,10 @@ fn wheel(view: &mut View, window: Area, msg: u32, wp: usize) -> bool {
 
 fn key(view: &mut View, window: Area, key: u16, shift: bool) -> Option<bool> {
     let primary = view.horizontal;
+    let start = offset(primary, view.image);
     let page = length(primary, window) * 7 / 8;
     let line = ratio(40, view.dpi, 96);
-    Some(match key {
+    let moved = match key {
         VK_HOME => view.scroll_to(window, primary, 0),
         VK_END => view.scroll_to(window, primary, i32::MAX),
         VK_PRIOR => view.scroll(window, primary, -page),
@@ -523,10 +531,25 @@ fn key(view: &mut View, window: Area, key: u16, shift: bool) -> Option<bool> {
         VK_UP => view.scroll(window, false, -line),
         VK_DOWN => view.scroll(window, false, line),
         _ => return None,
-    })
+    };
+    view.marker = if matches!(key, VK_SPACE | VK_PRIOR | VK_NEXT) {
+        marker::Mark::page(
+            primary,
+            length(primary, window),
+            start,
+            offset(primary, view.image),
+        )
+    } else {
+        None
+    };
+    Some(moved)
 }
 
 pub(super) fn event(hwnd: HWND, msg: u32, wp: usize, p: Pt) -> bool {
+    if msg == WM_TIMER && wp == marker::TIMER {
+        marker::expire(hwnd);
+        return true;
+    }
     if !matches!(
         msg,
         WM_MOUSEWHEEL
@@ -544,10 +567,12 @@ pub(super) fn event(hwnd: HWND, msg: u32, wp: usize, p: Pt) -> bool {
     };
     let mut release = false;
     let before = view.image;
+    let old_marker = view.marker;
     let dragged = view.drag.is_some();
     unsafe {
         match msg {
             WM_MOUSEWHEEL | WM_MOUSEHWHEEL => {
+                view.marker = None;
                 // Ctrl+wheel belongs to the ordinary pin opacity handler.
                 if wp & 0xffff & !SHIFT_HELD != 0 || GetKeyState(VK_MENU.into()) < 0 {
                     return false;
@@ -578,8 +603,12 @@ pub(super) fn event(hwnd: HWND, msg: u32, wp: usize, p: Pt) -> bool {
             }
             WM_LBUTTONDOWN | WM_LBUTTONDBLCLK => {
                 let Some(bar) = view.hit(window, p) else {
+                    if old_marker.is_some() {
+                        marker::clear(hwnd);
+                    }
                     return false;
                 };
+                view.marker = None;
                 if !pin::focused(hwnd) || !GetCapture().is_null() {
                     return true;
                 }
@@ -596,10 +625,17 @@ pub(super) fn event(hwnd: HWND, msg: u32, wp: usize, p: Pt) -> bool {
                     });
                 } else {
                     let page = length(bar.horizontal, window) * 7 / 8;
+                    let start = offset(bar.horizontal, view.image);
                     view.scroll(
                         window,
                         bar.horizontal,
                         if at < bar.start { -page } else { page },
+                    );
+                    view.marker = marker::Mark::page(
+                        bar.horizontal,
+                        length(bar.horizontal, window),
+                        start,
+                        offset(bar.horizontal, view.image),
                     );
                 }
             }
@@ -633,7 +669,10 @@ pub(super) fn event(hwnd: HWND, msg: u32, wp: usize, p: Pt) -> bool {
         if release {
             ReleaseCapture();
         }
-        if before != view.image || dragged != view.drag.is_some() {
+        if old_marker != view.marker {
+            marker::schedule(hwnd, view.marker);
+        }
+        if before != view.image || dragged != view.drag.is_some() || old_marker != view.marker {
             InvalidateRect(hwnd, null_mut(), 0);
             if before != view.image {
                 ocr::scrolled(hwnd);

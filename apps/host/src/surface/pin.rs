@@ -559,6 +559,11 @@ pub(super) fn change(hwnd: HWND, request: Request) {
         if let Some(mode) = result {
             update(hwnd, |c| c.pass = mode);
             if mode == Mode::Through {
+                update(hwnd, |c| {
+                    if let Some(view) = c.editor.pin.long.as_mut() {
+                        view.interrupt();
+                    }
+                });
                 ocr::suspend_text(hwnd);
                 badge::show(hwnd);
             } else {
