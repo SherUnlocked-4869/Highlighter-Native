@@ -353,7 +353,7 @@ impl Page {
     pub(super) fn apply_mix(&mut self, cx: &mut Context<Self>) {
         if let Some(p) = self.player.as_mut() {
             p.audio.reset();
-            p.changed();
+            p.changed(cx);
         }
         if let Some(player) = self.player.as_ref()
             && player.playing

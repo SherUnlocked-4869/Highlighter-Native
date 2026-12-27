@@ -99,6 +99,10 @@ impl Draft {
         self.blocked = false;
     }
 
+    pub(super) fn revision(&self) -> u64 {
+        self.revision
+    }
+
     pub(super) fn pending(&self) -> bool {
         self.dirty.is_some() || self.saving || self.error.is_some()
     }

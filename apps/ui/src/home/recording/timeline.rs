@@ -323,7 +323,7 @@ impl Page {
         p.idle_note = matches!(action, Cut::SkipAll).then(|| "已移除无声停顿，可撤销".into());
         p.playing = false;
         p.time_fields = None;
-        p.changed();
+        p.changed(cx);
         let time = p
             .timeline
             .selected()
@@ -416,7 +416,7 @@ impl Page {
             p.playing = drag.playing && edge.is_none();
             if drag.before != timeline.clips {
                 timeline.remember(drag.before);
-                p.changed();
+                p.changed(cx);
             }
         }
         if !up

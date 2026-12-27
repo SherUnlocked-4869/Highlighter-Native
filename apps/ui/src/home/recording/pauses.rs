@@ -51,10 +51,30 @@ fn sides(clips: &[Clip], span: &IdleSuggestion) -> Option<(Clip, Clip)> {
 
 pub(super) struct Review {
     visit: Arc<()>,
-    input: PauseInput,
+    snapshot: Snapshot,
     output: PauseCandidates,
     selected: Vec<bool>,
     page: usize,
+}
+
+// Undo can restore byte-for-byte equal clip data. A later draft must never
+// inherit an earlier analysis or a checked batch awaiting source verification.
+struct Snapshot {
+    revision: u64,
+    input: PauseInput,
+}
+
+impl Snapshot {
+    fn capture(draft: &Draft, input: PauseInput) -> Self {
+        Self {
+            revision: draft.revision(),
+            input,
+        }
+    }
+
+    fn matches(&self, draft: &Draft, current: &PauseInput) -> bool {
+        self.revision == draft.revision() && self.input == *current
+    }
 }
 
 fn input(p: &PlayerState) -> PauseInput {
@@ -92,8 +112,8 @@ fn ready(p: &PlayerState) -> bool {
 }
 
 impl Review {
-    pub fn matches(&self, p: &PlayerState) -> bool {
-        self.input == input(p)
+    fn matches(&self, p: &PlayerState) -> bool {
+        self.snapshot.matches(&p.draft, &input(p))
     }
     fn chosen(&self) -> Vec<IdleSuggestion> {
         self.output
@@ -117,8 +137,8 @@ impl Page {
         }
         p.cancel_audition(cx);
         let target = p.target.clone();
-        let before = input(p);
-        let request = before.clone();
+        let snapshot = Snapshot::capture(&p.draft, input(p));
+        let request = snapshot.input.clone();
         let cancel = Arc::new(AtomicBool::new(false));
         p.idle_cancel = Some(AnalysisCancel(cancel.clone()));
         p.idle_suggestions.clear();
@@ -143,7 +163,10 @@ impl Page {
                 p.idle_task = None;
                 if cancelled {
                     p.idle_note = Some("已取消分析".into());
-                } else if before != input(p) || !ready(p) || this.status.active() {
+                } else if !snapshot.matches(&p.draft, &input(p))
+                    || !ready(p)
+                    || this.status.active()
+                {
                     p.idle_note = Some(changed().into());
                 } else {
                     match result {
@@ -151,7 +174,7 @@ impl Page {
                             let selected = vec![false; output.spans.len()];
                             p.pauses = Some(Review {
                                 visit: Arc::new(()),
-                                input: before,
+                                snapshot,
                                 output,
                                 selected,
                                 page: 0,
@@ -225,6 +248,7 @@ impl Page {
             return;
         }
         let source = r.output.source;
+        p.cancel_audition(cx);
         let path = p.target.path.clone();
         let token = Arc::new(AtomicBool::new(false));
         p.idle_cancel = Some(AnalysisCancel(token.clone()));
@@ -423,6 +447,41 @@ impl Page {
                 ),
         )
     }
+}
+
+#[test]
+fn identical_ranges_after_undo_or_a_mix_change_do_not_revive_an_analysis() {
+    let input = PauseInput {
+        duration: 8000,
+        kept: vec![Clip {
+            start: 0,
+            end: 8000,
+        }],
+        protected: vec![],
+    };
+    let mut draft = Draft::default();
+    let analysis = Snapshot::capture(&draft, input.clone());
+    assert!(analysis.matches(&draft, &input));
+
+    let mut split = input.clone();
+    split.kept = vec![
+        Clip {
+            start: 0,
+            end: 4000,
+        },
+        Clip {
+            start: 4000,
+            end: 8000,
+        },
+    ];
+    assert!(!analysis.matches(&draft, &split)); // Handle moved before release.
+    draft.changed(); // Commit split.
+    draft.changed(); // Undo to the original ranges.
+    assert!(!analysis.matches(&draft, &input));
+
+    let applying = Snapshot::capture(&draft, input.clone());
+    draft.changed(); // Mute a track, without changing the retained ranges.
+    assert!(!applying.matches(&draft, &input));
 }
 
 #[test]

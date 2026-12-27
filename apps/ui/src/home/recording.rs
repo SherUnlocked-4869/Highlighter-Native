@@ -122,15 +122,15 @@ impl PlayerState {
         }
     }
 
-    fn changed(&mut self) {
+    fn changed(&mut self, cx: &mut Context<Page>) {
+        self.cancel_audition(cx);
+        self.draft.changed();
         if let Some(review) = &mut self.chapters {
             review.recheck(&self.timeline.clips);
         }
-        if self.pauses.as_ref().is_some_and(|r| !r.matches(self)) {
-            self.pauses = None;
+        if self.pauses.take().is_some() {
             self.idle_note = Some(pauses::changed().into());
         }
-        self.draft.changed();
     }
     fn plan(&self) -> host_recording::EditData {
         host_recording::EditData {
@@ -1034,7 +1034,7 @@ impl Page {
             cx.notify();
             return;
         }
-        player.changed();
+        player.changed(cx);
         player.annotations.push(host_recording::TextAnnotation {
             start_ms: start,
             end_ms: end,
@@ -1050,7 +1050,7 @@ impl Page {
             && index < player.annotations.len()
         {
             player.annotations.remove(index);
-            player.changed();
+            player.changed(cx);
         }
         cx.notify();
     }

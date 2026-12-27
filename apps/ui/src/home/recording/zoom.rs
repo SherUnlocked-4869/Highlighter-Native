@@ -98,7 +98,7 @@ impl Page {
                             z.end = z.start + value;
                         }
                         let target = z.start + (z.end - z.start) / 2;
-                        p.changed();
+                        p.changed(cx);
                         this.zoom_seek(target, cx);
                     },
                 ));
@@ -118,7 +118,7 @@ impl Page {
                             };
                             if let Some(item) = p.options.zooms.get_mut(i) {
                                 item.smooth = !item.smooth;
-                                p.changed();
+                                p.changed(cx);
                                 this.zoom_seek(middle, cx);
                             }
                         })),
@@ -132,7 +132,7 @@ impl Page {
                                 };
                                 if i < p.options.zooms.len() {
                                     p.options.zooms.remove(i);
-                                    p.changed();
+                                    p.changed(cx);
                                     let t = player_position(p);
                                     this.zoom_seek(t, cx);
                                 }
@@ -178,7 +178,7 @@ impl Page {
                 smooth: true,
             },
         );
-        p.changed();
+        p.changed(cx);
         self.zoom_seek(start + (end - start) / 2, cx);
     }
 
@@ -242,7 +242,7 @@ impl Page {
         {
             z.x = x;
             z.y = y;
-            p.changed();
+            p.changed(cx);
         }
         let t = p.position_ms;
         self.zoom_seek(t, cx);

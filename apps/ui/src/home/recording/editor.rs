@@ -125,7 +125,7 @@ impl Page {
                             };
                             setting.set(&mut p.options, index);
                             p.audio.prompt = None;
-                            p.changed();
+                            p.changed(cx);
                             cx.notify();
                         },
                     )),
@@ -384,7 +384,7 @@ impl Page {
         let before = p.options.canvas;
         update(&mut p.options.canvas);
         if p.options.canvas != before {
-            p.changed();
+            p.changed(cx);
             let position = player_position(p);
             self.player_seek_to(position, cx);
         }
