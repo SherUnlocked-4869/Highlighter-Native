@@ -133,7 +133,7 @@ impl Page {
         cx.notify();
     }
 
-    fn load_project(
+    pub(super) fn load_project(
         &mut self,
         project: host_recording::Project,
         split: bool,

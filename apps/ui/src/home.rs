@@ -368,6 +368,9 @@ pub(crate) fn action_button(
     enabled: bool,
 ) -> Stateful<Div> {
     let t = general::colors();
+    let id = id.into();
+    #[cfg(all(test, todo_view_tests))]
+    let selector = id.to_string();
     let button = div()
         .id(id)
         .role(Role::Button)
@@ -381,6 +384,8 @@ pub(crate) fn action_button(
         .text_size(px(13.))
         .border_1()
         .child(text);
+    #[cfg(all(test, todo_view_tests))]
+    let button = button.debug_selector(|| selector);
     if !enabled {
         return button.cursor_default().bg(gpui::rgb(t.raised)).text_color(rgb(0x637486))
             .border_color(rgb(0xe0e6ee));

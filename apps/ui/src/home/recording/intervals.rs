@@ -13,6 +13,13 @@ pub(super) struct Review {
     base: Option<usize>,
 }
 
+impl Review {
+    pub(super) fn baseline(&self, marks: &[u64]) -> Option<(usize, u64)> {
+        let i = self.base?;
+        Some((i + 1, span(marks, i)?))
+    }
+}
+
 fn span(marks: &[u64], i: usize) -> Option<u64> {
     let [a, b, ..] = marks.get(i..)? else {
         return None;
@@ -84,7 +91,7 @@ impl Page {
         cx: &Context<Self>,
     ) -> Div {
         let marks = &p.markers;
-        let baseline = r.base.and_then(|i| Some((i + 1, span(marks, i)?)));
+        let baseline = r.baseline(marks);
         let mut panel = div()
             .flex()
             .flex_col()

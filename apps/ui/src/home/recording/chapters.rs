@@ -118,7 +118,7 @@ impl Review {
         true
     }
 
-    fn text(&self, clips: &[Clip]) -> Option<String> {
+    pub(super) fn text(&self, clips: &[Clip]) -> Option<String> {
         if self.stale || self.clips != clips || self.rows.is_empty() || self.edit.is_some() {
             return None;
         }

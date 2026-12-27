@@ -1,8 +1,14 @@
 #Requires -Version 7.0
 # Optional GPUI TestPlatform checks. Use -AllowFetch only when the optional
 # gpui/test-support crates are not yet in the current Cargo cache.
+# -Suite Recording or All requires ffmpeg.exe on PATH. Only generated media
+# is opened. The test UI does not capture a display, microphone or speaker.
 [CmdletBinding()]
-param([switch]$AllowFetch)
+param(
+    [switch]$AllowFetch,
+    [ValidateSet('Todo', 'Recording', 'All')]
+    [string]$Suite = 'Todo'
+)
 
 $ErrorActionPreference = 'Stop'
 $root = (Resolve-Path -LiteralPath (Split-Path -Parent $PSScriptRoot)).Path
@@ -20,6 +26,7 @@ if ($start -lt 0 -or !$shared.Contains('path = "crates/platform-win"') -or
 # regular workspace would require extra packages even for offline builds.
 $shared = $shared.Substring($start).Replace('path = "crates/platform-win"', 'path = "../crates/platform-win"')
 $shared = $shared.Replace('license-file = "LICENSE"', 'license-file = "../LICENSE"')
+$shared = $shared -replace '(?m)^embed-resource = .+$', ''
 $package = $package.Replace('name = "highlighter-native"', 'name = "todo-view-tests"')
 $package = $package.Replace('gpui.workspace = true', 'gpui = { workspace = true, features = ["test-support"] }')
 $package = $package.Replace('path = "../host"', 'path = "../apps/host"')
@@ -41,6 +48,7 @@ path = "../apps/ui/src/main.rs"
 $scratch = Join-Path $root ('.tmp-todo-view-tests-' + [guid]::NewGuid().ToString('N'))
 $null = New-Item -Path $scratch -ItemType Directory
 $target = if ($env:CARGO_TARGET_DIR) { $env:CARGO_TARGET_DIR } else { Join-Path $root 'target' }
+$previousClip = $env:HN_RECORDING_TEST_CLIP
 try {
     $path = Join-Path $scratch 'Cargo.toml'
     Copy-Item -LiteralPath (Join-Path $root 'Cargo.lock') -Destination $scratch
@@ -48,13 +56,23 @@ try {
     Set-Content -LiteralPath (Join-Path $scratch 'view-tests.rs') -Encoding utf8NoBOM -Value 'fn main() { println!("cargo:rustc-cfg=todo_view_tests"); }'
     $flags = @()
     if (!$AllowFetch) { $flags += '--offline' }
-    & cargo test --manifest-path $path --target-dir $target -j 5 @flags --bin todo-view-tests -- 'todo::fixture::' --test-threads=1
+    $filters = @()
+    if ($Suite -ne 'Recording') { $filters += 'todo::fixture::' }
+    if ($Suite -ne 'Todo') {
+        $filters += 'home::recording::fixture::'
+        $ffmpeg = (Get-Command ffmpeg.exe -CommandType Application -ErrorAction Stop | Select-Object -First 1).Source
+        $env:HN_RECORDING_TEST_CLIP = Join-Path $scratch 'silent-cuts.mp4'
+        & $ffmpeg -hide_banner -loglevel error -nostdin -n -f lavfi -i 'color=c=blue:s=96x64:r=12:d=8' -f lavfi -i 'sine=frequency=1000:duration=0.1,adelay=3000:all=1,apad=whole_dur=8' -c:a aac -c:v mpeg4 -t 8 $env:HN_RECORDING_TEST_CLIP
+        if ($LASTEXITCODE -ne 0) { throw 'Could not create synthetic recording fixture.' }
+    }
+    & cargo test --manifest-path $path --target-dir $target -j 5 @flags --bin todo-view-tests -- @filters --test-threads=1
     if ($LASTEXITCODE -ne 0) {
-        throw 'GPUI task checks failed. For missing test-only dependencies, rerun with -AllowFetch.'
+        throw 'GPUI checks failed. Check the test output and optional test dependencies.'
     }
 } finally {
-    # No recursion: only our generated manifest, build helper and lock.
-    foreach ($leaf in @('view-tests.rs', 'Cargo.toml', 'Cargo.lock')) {
+    $env:HN_RECORDING_TEST_CLIP = $previousClip
+    # No recursion. Only files generated in this unique test workspace.
+    foreach ($leaf in @('view-tests.rs', 'Cargo.toml', 'Cargo.lock', 'silent-cuts.mp4')) {
         $file = Join-Path $scratch $leaf
         if (Test-Path -LiteralPath $file -PathType Leaf) { Remove-Item -LiteralPath $file }
     }

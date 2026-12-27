@@ -3,6 +3,8 @@ mod application;
 mod audio;
 mod chapters;
 mod editor;
+#[cfg(all(test, todo_view_tests))]
+mod fixture;
 mod intervals;
 mod library;
 mod markers;
@@ -271,7 +273,15 @@ fn size_text(bytes: u64) -> String {
 
 impl Page {
     pub(super) fn new(w: &mut Window, cx: &mut Context<Self>, owner: HWND) -> Self {
-        let settings = RecordingSettings::load();
+        Self::with_settings(w, cx, owner, RecordingSettings::load())
+    }
+
+    fn with_settings(
+        w: &mut Window,
+        cx: &mut Context<Self>,
+        owner: HWND,
+        settings: RecordingSettings,
+    ) -> Self {
         let selected = settings.last_display_id.clone();
         let mode = if recording_settings::MODES.contains(&settings.last_mode.as_str()) {
             settings.last_mode.clone()
@@ -1295,7 +1305,9 @@ impl Render for Page {
                     || p.steps.as_ref().is_some_and(steps::Review::writing),
             )
         });
-        platform_win::draft::mark(Some(self.owner as _), dirty, writing);
+        if self.owner != 0 {
+            platform_win::draft::mark(Some(self.owner as _), dirty, writing);
+        }
         let editor_width = (f32::from(_w.viewport_size().width) - 32.).clamp(300., 1280.);
         if let Some(p) = &self.player
             && !self.status.active()
