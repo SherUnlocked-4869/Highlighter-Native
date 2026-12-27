@@ -322,7 +322,7 @@ impl ResultView {
                     .mb_1()
                     .p_2()
                     .text_size(px(13.))
-                    .border_color(rgb(if i == active { 0x347dc5 } else { 0xdbE4ec }))
+                    .border_color(rgb(if i == active { 0x347dc5 } else { 0xdbe4ec }))
                     .bg(rgb(if i == active { 0xe7f2ff } else { 0xffffff }))
                     .child(title)
                     .on_mouse_move(cx.listener(move |this, e: &gpui::MouseMoveEvent, _, cx| {

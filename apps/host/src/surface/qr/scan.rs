@@ -320,9 +320,8 @@ impl QrScan {
         // and an enhanced pass cannot mutate an earlier result in the UI.
         let data = Arc::make_mut(&mut self.overview);
         for y in y0..=y1 {
-            for pixel in data[4 * (w * y + x0)..4 * (w * y + x1 + 1)].chunks_exact_mut(4) {
-                pixel.copy_from_slice(&[160, 148, 135, 255]);
-            }
+            let row = &mut data[4 * (w * y + x0)..4 * (w * y + x1 + 1)];
+            row.as_chunks_mut::<4>().0.fill([160, 148, 135, 255]);
         }
     }
 
@@ -332,14 +331,14 @@ impl QrScan {
         let [x0, y0, x1, y1] = self.projected(self.codes.get(index)?.bounds);
         let (w, h) = self.size;
         let mut pixels = (*self.overview).clone();
-        for (i, pixel) in pixels.chunks_exact_mut(4).enumerate() {
+        for (i, pixel) in pixels.as_chunks_mut::<4>().0.iter_mut().enumerate() {
             let (u, v) = (i % w, i / w);
             if !(x0..=x1).contains(&u) || !(y0..=y1).contains(&v) {
                 for channel in &mut pixel[..3] {
                     *channel = (*channel / 2) + 56;
                 }
             } else if (u - x0).min(x1 - u).min(v - y0).min(y1 - v) < 2 {
-                pixel.copy_from_slice(&[248, 122, 26, 255]);
+                *pixel = [248, 122, 26, 255];
             }
         }
         Some((w as u32, h as u32, pixels))

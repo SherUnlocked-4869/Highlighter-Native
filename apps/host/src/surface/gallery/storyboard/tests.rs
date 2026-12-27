@@ -69,7 +69,12 @@ fn captions_numbers_and_alpha_are_flattened_outside_cells_in_selected_order() {
         (info.width, info.height, info.color_type),
         (w, h, png::ColorType::Rgba)
     );
-    for (bgr, rgba) in pixels.chunks_exact(4).zip(decoded.chunks_exact(4)) {
+    for (bgr, &rgba) in pixels
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .zip(decoded.as_chunks::<4>().0)
+    {
         assert_eq!([bgr[2], bgr[1], bgr[0], 255], rgba);
     }
     for bad in ["a\nb".to_string(), "W".repeat(41), "宽".repeat(40)] {

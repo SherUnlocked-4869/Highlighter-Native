@@ -188,8 +188,8 @@ mod tests {
                 if blank.as_ref().is_some_and(|b| b.contains(&y)) {
                     row.fill(18);
                 } else {
-                    for (x, pixel) in row.chunks_exact_mut(3).enumerate() {
-                        pixel.copy_from_slice(&[y as u8, (y >> 8) as u8, (x % 251) as u8]);
+                    for (x, pixel) in row.as_chunks_mut::<3>().0.iter_mut().enumerate() {
+                        *pixel = [y as u8, (y >> 8) as u8, (x % 251) as u8];
                     }
                 }
                 stream.write_all(&row).unwrap();
@@ -341,7 +341,7 @@ mod tests {
                 let mut decoder = ZlibDecoder::new(&source[stream..]);
                 decoder.read_to_end(&mut data).unwrap();
                 assert_eq!(data.len(), ((end - start) * w * 3) as usize);
-                for (index, pixel) in data.chunks_exact(3).enumerate() {
+                for (index, &pixel) in data.as_chunks::<3>().0.iter().enumerate() {
                     let y = start + index as u32 / w;
                     let x = index as u32 % w;
                     assert_eq!(pixel, [y as u8, (y >> 8) as u8, (x % 251) as u8]);

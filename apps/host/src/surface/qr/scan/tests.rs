@@ -183,7 +183,9 @@ fn enhanced_conflicts_mask_both_offsets_and_keep_the_unmodified_previous_snapsho
     assert!(
         poster
             .overview
-            .chunks_exact(4)
-            .all(|pixel| pixel == [160, 148, 135, 255])
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .all(|&pixel| pixel == [160, 148, 135, 255])
     );
 }
