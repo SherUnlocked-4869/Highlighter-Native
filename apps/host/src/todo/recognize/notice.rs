@@ -89,7 +89,7 @@ fn subject(prefix: &str) -> &str {
 }
 
 pub(crate) fn outage_drafts(text: &str, at: i64) -> Option<Vec<Task>> {
-    if text.chars().count() > 2048 || EXCLUDE.is_match(text) || times::zoned(text) {
+    if text.chars().count() > 2048 || EXCLUDE.is_match(text) || times::unsupported_clock(text) {
         return None;
     }
     let impact = OUTAGE.find(text)?;

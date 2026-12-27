@@ -5,25 +5,51 @@ use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 
 static DATES: LazyLock<Regex> = LazyLock::new(|| Regex::new(CALENDAR_DAY).unwrap());
-static ZONE: LazyLock<Regex> = LazyLock::new(|| {
+static UNSUPPORTED_CLOCK: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(concat!(
         r"(?:^|[^a-zA-Z])(?i-u:UTC|GMT|[ECMP][SD]T|CEST|CET|EEST|EET|JST|KST|HKT|IST|BST|AEST|AEDT)(?:$|[^a-zA-Z])",
         r"|[0-9][ \t]*[Zz](?:$|[^a-zA-Z])|[时時][区區]|北京[时時][间間]",
         r"|[0-9][ \t]*[+−][0-9]{2}:?[0-9]{2}",
         r"|[0-9][ \t]*-(?:0[0-9]|1[0-4]):?[0-9]{2}",
+        r"|(?:^|[^a-zA-Z])[aApPａｐＡＰ][.．]?[ \t\u{00A0}\u{202F}\u{3000}]*[mMｍＭ](?:$|[^a-zA-Z])",
     ))
     .unwrap()
 });
 
-// Reuse the same conservative exclusion for local outage suggestions and for
-// matching a model's proposed minute. Never resolve an ambiguous abbreviation
-// using this computer's clock. Spaces around a dash distinguish a local range.
-pub(super) fn zoned(text: &str) -> bool {
-    ZONE.is_match(text)
+// A timezone or AM/PM on one end may qualify the entire range. Reject the
+// whole source line rather than attributing the other end to a local minute.
+pub(super) fn unsupported_clock(text: &str) -> bool {
+    UNSUPPORTED_CLOCK.is_match(text)
 }
 
 static RELATIVE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(OFFSET.as_str().trim_start_matches('^')).unwrap());
+
+// OFFSET is normally anchored at the start of a task. Scanning inside prose
+// must not turn the suffix of "1.5小时后" or "1,005分钟后" into a separate time.
+fn offset_tail(prefix: &str) -> bool {
+    let prefix = prefix.trim_end();
+    let numeric =
+        |c: char| c.is_numeric() || "零一二两兩三四五六七八九十百千万萬亿億半".contains(c);
+    if prefix.ends_with(numeric)
+        || prefix.ends_with([
+            '.', '．', '٫', '+', '＋', '-', '－', '−', '±', '负', '負', '正',
+        ])
+    {
+        return true;
+    }
+    if let Some(left) = prefix.strip_suffix([
+        ',', '，', '_', '＿', '\'', '’', '٬', '/', '／', ':', '：', '点', '點', 'e', 'E', '个',
+        '個', '~', '～', '–', '—',
+    ]) {
+        return left.trim_end().ends_with(numeric);
+    }
+    ["天", "小时", "小時", "分钟", "分鐘"].iter().any(|unit| {
+        prefix
+            .strip_suffix(*unit)
+            .is_some_and(|left| left.trim_end().ends_with(numeric))
+    })
+}
 
 #[derive(Debug)]
 pub struct TimeHit {
@@ -97,7 +123,7 @@ impl TimeEvidence {
     }
 
     fn scan(&mut self, line: usize, text: &str) {
-        if zoned(text) {
+        if unsupported_clock(text) {
             return;
         }
         let today = day(self.at);
@@ -155,7 +181,7 @@ impl TimeEvidence {
         }
         for m in RELATIVE.captures_iter(text) {
             let part = m.get(0).unwrap();
-            if preceded_by_digit(part.start()) {
+            if offset_tail(&text[..part.start()]) {
                 continue;
             }
             if let Some(minute) = offset_time(&m, self.at) {
@@ -217,9 +243,51 @@ mod tests {
     }
 
     #[test]
+    fn relative_times_never_start_inside_a_number_sign_or_compound_duration() {
+        let now = at("2032-02-28 16:00");
+        let t = Task {
+            id: 1,
+            due: Some(now + 300),
+            ..Default::default()
+        };
+        for raw in [
+            "1.5小时后",
+            "1．5小时后",
+            ".5小时后",
+            "一点五小时后",
+            "1,005小时后",
+            "1，005小时后",
+            "1_005小时后",
+            "1’005小时后",
+            "1\u{202f}005小时后",
+            "+5小时后",
+            "−5小时后",
+            "- 5小时后",
+            "＋5 小時後",
+            "负五小时后",
+            "12345小时后",
+            "1e5小时后",
+            "1/5小时后",
+            "1小时5分钟后",
+            "一个半小时后",
+        ] {
+            let proof = TimeEvidence::new(raw, now, std::slice::from_ref(&t), &HashSet::new());
+            assert!(proof.minutes.is_empty(), "{raw}");
+        }
+        let proof = TimeEvidence::new(
+            "提醒，5小时后\n请于五小時後确认\n倒计时：半小时后",
+            now,
+            std::slice::from_ref(&t),
+            &HashSet::new(),
+        );
+        assert_eq!(proof.matches(&t, false).unwrap().1.len(), 2);
+        assert_eq!(proof.minutes[&(now + 30)][0].line, 2);
+    }
+
+    #[test]
     fn named_zones_do_not_become_local_matches_and_an_evening_range_is_not_an_offset() {
         for zone in ["PDT", "JST", "CET", "CST", "Z", "-08:00", "+0800"] {
-            assert!(zoned(&format!("明日 12:00 {zone}")));
+            assert!(unsupported_clock(&format!("明日 12:00 {zone}")));
         }
         let t = Task {
             id: 4,

@@ -135,6 +135,9 @@ fn schedule(raw: &str, at: i64) -> Option<(i64, bool, &str)> {
         )
     } else {
         let m = DATE.find(text)?;
+        if times::unsupported_clock(text) {
+            return None;
+        }
         let date = calendar(m.as_str(), day(at))?;
         let rest = text[m.end()..].trim_start();
         if let Some((time, suffix)) = clock(rest) {
@@ -261,6 +264,9 @@ mod tests {
             "今天",
             "明天下午讨论",
             "明天25:60交稿",
+            "明天 3:00 PM 交稿",
+            "提醒我明天 12:00 a.m. 交稿",
+            "明天 3:00 UTC 交稿",
             "明天二十五点开会",
             "明天四点到五点开会",
             "明天9:00–10:30开会",

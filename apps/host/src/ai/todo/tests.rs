@@ -83,6 +83,37 @@ fn notice_dates_and_explicit_end_of_day_keep_different_evidence() {
 }
 
 #[test]
+fn outage_window_rejects_meridiems_on_either_end_in_fallback_and_time_evidence() {
+    let at = parse_time("2030-05-14 09:00", false).unwrap().unwrap();
+    let mut reply = example();
+    reply["tasks"][0]["due"] = json!("2030-05-15 03:00");
+    reply["tasks"][1]["due"] = json!("2030-05-15 05:00");
+    for raw in [
+        "明天 3:00 至 5:00 PM，停服",
+        "明天 3:00 至 5:00pm，停服",
+        "明天 3:00 至 5:00 p.m.，停服",
+        "明天 3:00 至 5:00 ＰＭ，停服",
+        "明天 3:00 A.M. 至 5:00，停服",
+        "明天 3:00am 至 5:00pm，停服",
+        "明天 3:00 至 5:00，12 AM 停服",
+        "明天 3:00 至 5:00，12 a. m. 停服",
+    ] {
+        assert_eq!(
+            Extraction::from_reply(r#"{"tasks":[]}"#, raw, at).unwrap_err(),
+            EMPTY,
+            "{raw}"
+        );
+        let result = Extraction::from_reply(&reply.to_string(), raw, at).unwrap();
+        for task in &result.rows[..2] {
+            assert!(
+                result.times.matches(task, false).unwrap().1.is_empty(),
+                "{raw}"
+            );
+        }
+    }
+}
+
+#[test]
 fn outage_window_only_suggests_local_drafts_for_a_clean_empty_reply() {
     let at = parse_time("2030-05-14 09:00", false).unwrap().unwrap();
     let text = "演示网络升级，今日17点整至明日12点整，测试应用将不可使用。";
