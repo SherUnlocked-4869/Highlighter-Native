@@ -4,6 +4,9 @@
 
 ## 新会话从这里接手
 
+<a id="todo-list-completions-20261227"></a>
+**2026-12-27 · 待办原清单新增「已完成」分组，尚未制包。** 用户反馈勾选后在原清单找不到任务。0.9.4.8 之后的源码在列表底部按完成时间显示记录，可收起、定位、查看详情和重新打开。侧栏「已完成」和底栏「今日完成」仍可用。[待办交接](todo/handoff.md#list-completions) · [开发与验证](progress.md#todo-list-completions-20261227) · [待实机复验](todo/validation.md#todo-list-completions-20261227)
+
 <a id="latest-build"></a>
 <a id="todo-transfer-feedback-20261227"></a>
 **2026-12-27 14:41 · 0.9.4.8 待办转入修复版已制包，用户自行安装。** [Windows x64 安装包](../dist/history/0.9.4-20261227.1437.00008/Highlighter-Native-Setup-0.9.4-x64.exe) · [SHA-256](../dist/history/0.9.4-20261227.1437.00008/Highlighter-Native-Setup-0.9.4-x64.exe.sha256) · [构建清单](../dist/history/0.9.4-20261227.1437.00008/build.json)。构建号 **`20261227.1437.00008`**，源码 `86f641d91a7b`。未签名，可手选安装目录。[制包核验](progress.md#todo-transfer-setup-20261227)
