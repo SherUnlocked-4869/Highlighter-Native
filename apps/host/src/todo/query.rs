@@ -1,5 +1,28 @@
 use super::{Board, Filter, Sort, Task, View, day, minute_label};
+use std::cmp::Reverse;
 use std::collections::HashMap;
+
+impl Filter {
+    // List ownership, search and ranges apply equally above and below the
+    // completed heading. Fold the keyword once, outside the per-task loop.
+    fn predicate(&self, at: i64) -> impl Fn(&Task) -> bool {
+        let query = self.query.trim().to_lowercase();
+        move |t| {
+            self.list.is_none_or(|l| l == t.list)
+                && (!self.star || t.star)
+                && (!self.week || t.due.is_some_and(|d| day(d) < day(at) + 7))
+                && self.due_range.is_none_or(|range| range.covers(t.due))
+                && self
+                    .created_range
+                    .is_none_or(|range| range.covers(t.created))
+                && (self.tag.is_empty() || t.tags.contains(&self.tag))
+                && (query.is_empty()
+                    || t.title.to_lowercase().contains(&query)
+                    || t.notes.to_lowercase().contains(&query)
+                    || t.tags.iter().any(|tag| tag.to_lowercase().contains(&query)))
+        }
+    }
+}
 
 /// A small, immutable row summary. Refresh with the board revision or clock.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -233,27 +256,54 @@ impl Board {
             .collect()
     }
 
+    /// Supplemental rows only. Keep the primary query, its counts, the
+    /// calendar and batch commands independent of the completion history.
+    pub fn list_completions(
+        &self,
+        view: View,
+        filter: &Filter,
+        smart: Option<u64>,
+        at: i64,
+    ) -> Vec<u64> {
+        if matches!(view, View::Wait | View::Done | View::Trash) {
+            return Vec::new();
+        }
+        let smart = match smart {
+            Some(id) => {
+                let Some(list) = self.smart_lists.iter().find(|l| l.id == id) else {
+                    return Vec::new();
+                };
+                Some(list.completion_matcher())
+            }
+            None => None,
+        };
+        let today_only = matches!(view, View::Next | View::Today) || smart.is_some();
+        let matches = filter.predicate(at);
+        let mut finished = self
+            .tasks
+            .iter()
+            .filter_map(|t| {
+                let done = t.done?;
+                (t.trash.is_none()
+                    && !t.skipped
+                    && (view != View::Inbox || t.list == 0)
+                    && (!today_only || day(done) == day(at))
+                    && matches(t)
+                    && smart.as_ref().is_none_or(|accept| accept(t, done)))
+                .then_some((done, t.id))
+            })
+            .collect::<Vec<_>>();
+        finished.sort_by_key(|&(done, _)| Reverse(done));
+        finished.into_iter().map(|(_, id)| id).collect()
+    }
+
     fn ordered(&self, view: View, sort: Sort, filter: &Filter, at: i64) -> Vec<(usize, &str, u64)> {
         let index = Lookup::new(self, at);
-        let query = filter.query.trim().to_lowercase();
+        let matches = filter.predicate(at);
         let mut rows = self
             .tasks
             .iter()
-            .filter(|t| {
-                index.matches(t, view)
-                    && filter.list.is_none_or(|l| l == t.list)
-                    && (!filter.star || t.star)
-                    && (!filter.week || t.due.is_some_and(|d| day(d) < day(at) + 7))
-                    && filter.due_range.is_none_or(|range| range.covers(t.due))
-                    && filter
-                        .created_range
-                        .is_none_or(|range| range.covers(t.created))
-                    && (filter.tag.is_empty() || t.tags.contains(&filter.tag))
-                    && (query.is_empty()
-                        || t.title.to_lowercase().contains(&query)
-                        || t.notes.to_lowercase().contains(&query)
-                        || t.tags.iter().any(|tag| tag.to_lowercase().contains(&query)))
-            })
+            .filter(|t| index.matches(t, view) && matches(t))
             .map(|t| {
                 let secondary = match view {
                     View::Trash => -t.trash.unwrap_or_default(),
@@ -439,6 +489,7 @@ fn bucket<'a>(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::todo::{Criterion, DateRange, Rule, SmartList};
 
     fn rows() -> Board {
         let mut tasks: Vec<_> = (1..=8)
@@ -462,6 +513,119 @@ mod tests {
             tasks,
             ..Board::default()
         }
+    }
+
+    #[test]
+    fn list_history_is_newest_first_scoped_and_separate_from_open_tasks() {
+        let mut b = rows();
+        let list = b.add_list("项目", 2).unwrap();
+        for id in [1, 2, 5, 6, 7] {
+            b.get_mut(id).unwrap().list = list;
+        }
+        b.get_mut(5).unwrap().done = Some(3);
+        b.get_mut(5).unwrap().skipped = true;
+        b.get_mut(7).unwrap().done = Some(4);
+        b.complete(1, 10).unwrap();
+        b.complete(2, 11).unwrap();
+        b.complete(8, 1440).unwrap();
+        let all = Filter::default();
+        let own = Filter {
+            list: Some(list),
+            ..Default::default()
+        };
+        assert_eq!(b.list_completions(View::All, &own, None, 1440), [2, 1, 6]);
+        assert_eq!(b.list_completions(View::Inbox, &all, None, 1440), [8]);
+        assert_eq!(
+            b.list_completions(View::All, &all, None, 1440),
+            [8, 2, 1, 6]
+        );
+        for v in [View::Next, View::Today] {
+            assert_eq!(b.list_completions(v, &all, None, 1439), [2, 1, 6]);
+            assert_eq!(b.list_completions(v, &all, None, 1440), [8]);
+            assert!(b.list_completions(v, &own, None, 1440).is_empty());
+        }
+        for v in [View::Wait, View::Done, View::Trash] {
+            assert!(b.list_completions(v, &all, None, 1440).is_empty());
+        }
+        // The global archive still contains skipped occurrences.
+        assert_eq!(b.ids(View::Done, Sort::Due, &all, 1440), [8, 2, 1, 6, 5]);
+        assert_eq!(b.counts(1440)[&View::All], 2);
+        b.reopen(1).unwrap();
+        assert_eq!(b.list_completions(View::All, &own, None, 1440), [2, 6]);
+        assert_eq!(b.ids(View::All, Sort::Manual, &own, 1440), [1]);
+        b.remove_list(list).unwrap();
+        assert_eq!(b.list_completions(View::Inbox, &all, None, 1440), [8, 2, 6]);
+    }
+
+    #[test]
+    fn completion_group_obeys_the_same_combined_filters_as_the_open_list() {
+        let mut b = rows();
+        let t = b.get_mut(1).unwrap();
+        t.notes = "Review notes".into();
+        t.tags.push("QA".into());
+        t.created = Some(-10);
+        t.star = true;
+        let filter = Filter {
+            list: Some(0),
+            star: true,
+            week: true,
+            query: "  REVIEW ".into(),
+            tag: "QA".into(),
+            due_range: Some(DateRange::between(0, 7)),
+            created_range: Some(DateRange::between(-1, -1)),
+            ..Default::default()
+        };
+        assert_eq!(b.ids(View::All, Sort::Due, &filter, 25), [1]);
+        b.complete(1, 25).unwrap();
+        assert_eq!(b.list_completions(View::All, &filter, None, 25), [1]);
+        let original = b.get(1).unwrap().clone();
+        let mismatches: [fn(&mut Task); 7] = [
+            |t| t.list = 99,
+            |t| t.star = false,
+            |t| t.notes.clear(),
+            |t| t.tags.clear(),
+            |t| t.created = None,
+            |t| t.due = Some(-1),
+            |t| t.due = Some(7 * 1440),
+        ];
+        for change in mismatches {
+            change(b.get_mut(1).unwrap());
+            assert!(b.list_completions(View::All, &filter, None, 25).is_empty());
+            *b.get_mut(1).unwrap() = original.clone();
+        }
+    }
+
+    #[test]
+    fn smart_history_only_matches_todays_completions_without_changing_live_membership() {
+        let mut b = rows();
+        let smart = b
+            .save_smart(SmartList {
+                name: "可做且未过期".into(),
+                rules: vec![
+                    Rule {
+                        kind: Criterion::Ready,
+                        exclude: false,
+                    },
+                    Rule {
+                        kind: Criterion::Overdue,
+                        exclude: true,
+                    },
+                ],
+                query: "任务 1".into(),
+                ..Default::default()
+            })
+            .unwrap();
+        assert_eq!(b.smart_index(9, &b.statuses(9)).count(smart), 1);
+        b.complete(1, 9).unwrap();
+        assert_eq!(b.smart_index(15, &b.statuses(15)).count(smart), 0);
+        let history =
+            |b: &Board, at| b.list_completions(View::All, &Filter::default(), Some(smart), at);
+        assert_eq!(history(&b, 15), [1]);
+        assert!(history(&b, 1440).is_empty());
+        b.smart_lists[0].rules[0].kind = Criterion::Waiting;
+        assert!(history(&b, 15).is_empty());
+        b.remove_smart(smart).unwrap();
+        assert!(history(&b, 15).is_empty());
     }
 
     #[test]

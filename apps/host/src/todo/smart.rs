@@ -34,12 +34,12 @@ pub struct Rule {
 }
 
 impl Rule {
-    fn matches(&self, t: &Task, status: TaskStatus, at: i64) -> bool {
+    fn matches(&self, t: &Task, ready: bool, at: i64) -> bool {
         let today = day(at);
         let hit = match self.kind {
             Criterion::Starred => t.star,
-            Criterion::Ready => status.ready,
-            Criterion::Waiting => !status.ready,
+            Criterion::Ready => ready,
+            Criterion::Waiting => !ready,
             Criterion::HasReminder => t.reminders().next().is_some(),
             Criterion::Recurring => t.repeat.is_some(),
             Criterion::HasDependencies => !t.deps.is_empty(),
@@ -102,7 +102,7 @@ impl SmartList {
     fn matches(
         &self,
         t: &Task,
-        status: TaskStatus,
+        ready: bool,
         at: i64,
         query: &str,
         text: &mut Option<String>,
@@ -110,7 +110,7 @@ impl SmartList {
         if self
             .rules
             .iter()
-            .any(|r| r.matches(t, status, at) == self.any)
+            .any(|r| r.matches(t, ready, at) == self.any)
             || self.list.is_some_and(|id| (id == t.list) == self.any)
             || (!self.tag.is_empty() && (t.tags.contains(&self.tag) == self.any))
         {
@@ -128,6 +128,14 @@ impl SmartList {
             return corpus.contains(query);
         }
         !self.any
+    }
+
+    // A checked task had to be ready to finish. Evaluate time rules at
+    // completion using the current task fields, without adding finished
+    // rows to the live membership masks or counting a skip as a completion.
+    pub(super) fn completion_matcher(&self) -> impl Fn(&Task, i64) -> bool {
+        let query = self.query.to_lowercase();
+        move |t, done| self.matches(t, true, done, &query, &mut None)
     }
 }
 
@@ -169,7 +177,7 @@ impl Board {
             let state = status.get(&t.id).copied().unwrap_or_default();
             let mut text = None;
             for (s, q, mask, count) in &mut lists {
-                if s.matches(t, state, at, q, &mut text) {
+                if s.matches(t, state.ready, at, q, &mut text) {
                     *bits |= *mask;
                     *count += 1;
                 }
