@@ -310,13 +310,7 @@ pub struct ScanReport {
 const CURSOR_WINDOW: u64 = 4096;
 
 fn window_digest(bytes: &[u8]) -> String {
-    let mut hi: u64 = 0xcbf29ce484222325;
-    let mut lo: u64 = 0x84222325cbf29ce4;
-    for &byte in bytes {
-        hi = (hi ^ u64::from(byte)).wrapping_mul(0x100000001b3);
-        lo = (lo ^ u64::from(byte.rotate_left(1))).wrapping_mul(0x100000001b3);
-    }
-    format!("{hi:016x}{lo:016x}")
+    crate::fingerprint::paired(bytes.iter().copied())
 }
 
 fn read_window(path: &Path, start: u64, len: usize) -> io::Result<Vec<u8>> {

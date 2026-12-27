@@ -85,12 +85,6 @@ pub struct PriceTable {
     pub versioned: bool,
 }
 
-fn fnv1a(bytes: &[u8]) -> u64 {
-    let mut hash: u64 = 0xcbf29ce484222325;
-    for &byte in bytes { hash = (hash ^ u64::from(byte)).wrapping_mul(0x100000001b3); }
-    hash
-}
-
 pub fn version_stamp(rows: &[PriceVersion]) -> Option<String> {
     if rows.is_empty() { return None; }
     let mut parts: Vec<String> = rows.iter().map(|row| {
@@ -98,7 +92,7 @@ pub fn version_stamp(rows: &[PriceVersion]) -> Option<String> {
         format!("{}|{}|{}|{}|{}|{}", row.model, row.input, row.cached, write, row.output, row.effective_from)
     }).collect();
     parts.sort();
-    Some(format!("p2-{:012x}", fnv1a(parts.join("\n").as_bytes()) & 0xffff_ffff_ffff))
+    Some(format!("p2-{:012x}", crate::fingerprint::fnv1a(parts.join("\n").as_bytes()) & 0xffff_ffff_ffff))
 }
 
 impl PriceTable {

@@ -14,6 +14,7 @@ mod setup_exit;
 pub mod settings;
 mod sha256;
 mod file_identity;
+mod fingerprint;
 mod surface;
 pub mod table;
 pub mod todo;

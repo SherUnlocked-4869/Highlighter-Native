@@ -322,14 +322,6 @@ fn png_dimensions(header: &[u8]) -> Option<(u32, u32)> {
     Some((width, height))
 }
 
-fn fnv1a(bytes: &[u8]) -> u64 {
-    let mut hash: u64 = 0xcbf29ce484222325;
-    for &byte in bytes {
-        hash = (hash ^ u64::from(byte)).wrapping_mul(0x100000001b3);
-    }
-    hash
-}
-
 fn dos_local(date: u16, time: u16) -> String {
     let year = 1980 + u32::from((date >> 9) & 0x7f);
     let month = u32::from((date >> 5) & 0x0f);
@@ -351,7 +343,7 @@ fn dos_local(date: u16, time: u16) -> String {
 
 fn target_key(entry: &ZipEntry, index: usize, width: u32, height: u32) -> String {
     let seed = format!("{index}\0{}\0{}\0{}", entry.name, entry.crc, entry.size);
-    let stamp = fnv1a(seed.as_bytes());
+    let stamp = crate::fingerprint::fnv1a(seed.as_bytes());
     format!(
         "{stamp:020}-{}-region-{width}-{height}",
         dos_local(entry.date, entry.time)

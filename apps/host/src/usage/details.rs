@@ -81,13 +81,5 @@ pub struct DetailsIndex {
 /// Return the stable public id for a raw identifier. The project id uses the
 /// same digest so display-only identifiers never leave this module in the raw.
 pub fn stable_id(prefix: &str, value: &str) -> String {
-    // 128-bit FNV-1a is deterministic, does not expose the raw identifier,
-    // and needs no extra dependency or cryptographic side channel.
-    let mut hi: u64 = 0xcbf29ce484222325;
-    let mut lo: u64 = 0x84222325cbf29ce4;
-    for byte in prefix.bytes().chain([0]).chain(value.bytes()) {
-        hi = (hi ^ u64::from(byte)).wrapping_mul(0x100000001b3);
-        lo = (lo ^ u64::from(byte.rotate_left(1))).wrapping_mul(0x100000001b3);
-    }
-    format!("{hi:016x}{lo:016x}")
+    crate::fingerprint::paired(prefix.bytes().chain([0]).chain(value.bytes()))
 }
