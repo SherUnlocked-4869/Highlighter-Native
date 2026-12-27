@@ -6,7 +6,7 @@
 [CmdletBinding()]
 param(
     [switch]$AllowFetch,
-    [ValidateSet('Todo', 'Recording', 'QR', 'Search', 'Clipboard', 'Gallery', 'Review', 'Shortcuts', 'All')]
+    [ValidateSet('Todo', 'Recording', 'QR', 'Search', 'Clipboard', 'Gallery', 'Inspection', 'Review', 'Shortcuts', 'All')]
     [string]$Suite = 'Todo'
 )
 
@@ -62,6 +62,10 @@ try {
     if ($Suite -in 'Search', 'All') { $filters += 'local_search::fixture::' }
     if ($Suite -in 'Clipboard', 'All') { $filters += 'clipboard::fixture::' }
     if ($Suite -in 'Gallery', 'All') { $filters += 'home::shots::fixture::' }
+    if ($Suite -in 'Inspection', 'All') {
+        $filters += 'home::shots::index::inspection::fixture::'
+        $filters += 'home::shots::pdf::width::fixture::'
+    }
     if ($Suite -in 'Review', 'All') { $filters += 'review::fixture::' }
     if ($Suite -in 'Shortcuts', 'All') { $filters += 'home::recorder::diagnostics::fixture::' }
     if ($Suite -in 'Recording', 'All') {

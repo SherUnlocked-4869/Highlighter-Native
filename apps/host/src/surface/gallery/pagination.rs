@@ -35,6 +35,21 @@ fn quiet_row(row: &[u8]) -> Option<[u8; 3]> {
 const STALE: &str = "有截图已变化、缺失或损坏，请核对页序";
 
 impl WidthPages {
+    /// Compute real cuts over a synthetic roll with no quiet rows.
+    #[cfg(feature = "ui-test-fixtures")]
+    pub fn synthetic(item: Item) -> Result<Self, &'static str> {
+        if !Self::eligible(&item) || !Self::within_limit(&item) {
+            return Err("按宽分页最多支持 50 页");
+        }
+        let mut result = Self {
+            item,
+            clear: Vec::new(),
+            ends: Vec::new(),
+        };
+        result.reflow();
+        Ok(result)
+    }
+
     pub fn eligible(item: &Item) -> bool {
         item.width > 0 && item.height > capacity(item.width)
     }

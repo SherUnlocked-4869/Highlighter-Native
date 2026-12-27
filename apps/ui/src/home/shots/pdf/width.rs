@@ -1,6 +1,10 @@
 //! One portrait roll. Only the band surrounding the current seam is retained.
 use super::*;
 use gallery::WidthPages;
+#[cfg(all(test, todo_view_tests))]
+mod fixture;
+#[cfg(all(test, todo_view_tests))]
+use fixture::{pixels, scan};
 use gpui::{Bounds, MouseButton, MouseDownEvent, MouseMoveEvent, Pixels, point, size};
 use platform_win::locale::pick;
 use std::{
@@ -63,6 +67,16 @@ fn relative_row(y: f32, height: f32, rows: u32) -> Option<u32> {
     Some(((y / height).clamp(0., 1.) * rows as f32).round() as u32)
 }
 
+#[cfg(not(all(test, todo_view_tests)))]
+fn scan(item: Item, stop: &AtomicBool) -> Result<WidthPages, &'static str> {
+    WidthPages::scan(item, || stop.load(Ordering::Relaxed))
+}
+
+#[cfg(not(all(test, todo_view_tests)))]
+fn pixels(item: &Item, top: u32, height: u32, stop: &AtomicBool) -> Option<Vec<u8>> {
+    item.preview_region(0, top, item.width, height, || stop.load(Ordering::Relaxed))
+}
+
 impl Gallery {
     pub(super) fn pages_offer(&self, item: &Item, cx: &Context<Self>) -> Div {
         let ok = WidthPages::within_limit(item) && !self.busy;
@@ -84,7 +98,12 @@ impl Gallery {
                     ok,
                 )
                 .when(ok, |b| {
-                    b.on_click(cx.listener(|this, _, _, cx| this.start_width(cx)))
+                    b.on_click(cx.listener(|this, e: &gpui::ClickEvent, w, cx| {
+                        if e.click_count() <= 1 {
+                            w.focus(&this.focus, cx);
+                            this.start_width(cx);
+                        }
+                    }))
                 }),
             )
             .when(!WidthPages::within_limit(item), |d| {
@@ -138,11 +157,7 @@ impl Gallery {
         self.message.clear();
         cx.spawn(async move |this, cx| {
             let stop = token.clone();
-            let result = cx
-                .background_spawn(
-                    async move { WidthPages::scan(item, || stop.load(Ordering::Relaxed)) },
-                )
-                .await;
+            let result = cx.background_spawn(async move { scan(item, &stop) }).await;
             let _ = this.update(cx, |this, cx| {
                 let Some(state) = this.width_edit().filter(|s| Arc::ptr_eq(&s.token, &token))
                 else {
@@ -190,9 +205,7 @@ impl Gallery {
             let stop = token.clone();
             let result = cx
                 .background_spawn(async move {
-                    let pixels = item.preview_region(0, top, item.width, height, || {
-                        stop.load(Ordering::Relaxed)
-                    })?;
+                    let pixels = pixels(&item, top, height, &stop)?;
                     image::RgbaImage::from_raw(item.width, height, pixels)
                 })
                 .await;
@@ -297,8 +310,8 @@ impl Gallery {
             .child(area)
             .on_mouse_down(
                 MouseButton::Left,
-                cx.listener(|this, e: &MouseDownEvent, _, cx| {
-                    if this.busy {
+                cx.listener(|this, e: &MouseDownEvent, w, cx| {
+                    if this.busy || e.click_count > 1 {
                         return;
                     }
                     if let Some(s) = this.width_edit()
@@ -307,6 +320,7 @@ impl Gallery {
                             .is_some_and(|b| b.bounds.get().contains(&e.position))
                     {
                         s.drag = s.sample(e.position.y);
+                        w.focus(&this.focus, cx);
                         cx.notify();
                     }
                 }),
@@ -396,12 +410,13 @@ impl Gallery {
             if ready && s.band.is_none() && !self.message.is_empty() {
                 let retry = token.clone();
                 actions = actions.child(control("pdf-retry-band", "重试", false).on_click(
-                    cx.listener(move |this, e: &gpui::ClickEvent, _, cx| {
+                    cx.listener(move |this, e: &gpui::ClickEvent, w, cx| {
                         if !this.busy
                             && this.width_edit().is_some_and(|v| {
                                 v.band.is_none() && current_click(e.click_count(), &retry, &v.token)
                             })
                         {
+                            w.focus(&this.focus, cx);
                             this.width_band(cx);
                         }
                     }),
@@ -411,14 +426,20 @@ impl Gallery {
                 ("prev", tr("上一页"), index.checked_sub(1)),
                 ("next", tr("下一页"), (i < n - 1).then_some(i)),
             ] {
+                let shown = token.clone();
                 actions = actions.child(
                     action_button(id, label.into(), false, ready && next.is_some()).when_some(
                         next,
                         |b, to| {
                             b.when(ready, |b| {
-                                b.on_click(
-                                    cx.listener(move |this, _, _, cx| this.switch_cut(to, cx)),
-                                )
+                                b.on_click(cx.listener(move |this, e: &gpui::ClickEvent, w, cx| {
+                                    if this.width_edit().is_some_and(|s| {
+                                        current_click(e.click_count(), &shown, &s.token)
+                                    }) {
+                                        w.focus(&this.focus, cx);
+                                        this.switch_cut(to, cx);
+                                    }
+                                }))
                             })
                         },
                     ),
@@ -434,13 +455,21 @@ impl Gallery {
                     .limit_cut(index, end.saturating_add_signed(amount))
                     .unwrap_or(end);
                 let enabled = ok && line != end;
+                let shown = token.clone();
                 actions = actions.child(
                     action_button(id, label.into(), false, enabled)
                         .px_2()
                         .when(enabled, |b| {
-                            b.on_click(
-                                cx.listener(move |this, _, _, cx| this.set_cut(Some(line), cx)),
-                            )
+                            b.on_click(cx.listener(move |this, _, w, cx| {
+                                // Consecutive fine adjustments are intentional.
+                                if this
+                                    .width_edit()
+                                    .is_some_and(|s| Arc::ptr_eq(&shown, &s.token))
+                                {
+                                    w.focus(&this.focus, cx);
+                                    this.set_cut(Some(line), cx);
+                                }
+                            }))
                         }),
                 );
             }
@@ -452,7 +481,12 @@ impl Gallery {
                     ok,
                 )
                 .when(ok, |b| {
-                    b.on_click(cx.listener(|this, _, _, cx| this.set_cut(None, cx)))
+                    b.on_click(cx.listener(|this, e: &gpui::ClickEvent, w, cx| {
+                        if e.click_count() <= 1 {
+                            w.focus(&this.focus, cx);
+                            this.set_cut(None, cx);
+                        }
+                    }))
                 }),
             );
             let quality = if p.quiet(end) {
@@ -505,7 +539,12 @@ impl Gallery {
                             ready,
                         )
                         .when(ready, |b| {
-                            b.on_click(cx.listener(|this, _, _, cx| this.stop_width(cx)))
+                            b.on_click(cx.listener(|this, e: &gpui::ClickEvent, w, cx| {
+                                if e.click_count() <= 1 {
+                                    w.focus(&this.focus, cx);
+                                    this.stop_width(cx);
+                                }
+                            }))
                         }),
                     )
                     .child(
