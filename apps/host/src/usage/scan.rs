@@ -583,9 +583,6 @@ pub fn scan_all(
     Ok(out)
 }
 
-/// A tiny helper used by callers that must not enumerate logs before consent.
-pub fn scanning_allowed() -> bool { crate::settings::enabled(crate::settings::USAGE) }
-
 #[cfg(test)]
 mod tests {
     use super::*;

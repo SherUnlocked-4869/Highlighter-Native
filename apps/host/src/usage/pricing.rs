@@ -180,12 +180,6 @@ pub fn cost_state(totals: &Totals, cost: Option<f64>, unpriced_models: u64) -> C
     if cost == 0.0 { CostState::Zero } else { CostState::Priced }
 }
 
-impl CostState {
-    pub fn as_str(self) -> &'static str {
-        match self { CostState::None => "none", CostState::Unpriced => "unpriced", CostState::Partial => "partial", CostState::Zero => "zero", CostState::Priced => "priced" }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

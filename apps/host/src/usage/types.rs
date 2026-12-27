@@ -102,27 +102,6 @@ impl Totals {
         if include_cache { total } else { total.saturating_sub(self.cached_input_tokens) }
     }
 
-    /// Billable tokens used by the original query layer, preferring the explicit column.
-    pub fn billable(&self) -> u64 {
-        if self.billable_total_tokens != 0 { self.billable_total_tokens } else { self.total_tokens }
-    }
-
-    /// Uncached prompt input stored in `input_tokens`.
-    pub fn uncached_input(&self) -> u64 { self.input_tokens }
-
-    /// Prompt tokens including cache read and write; used by the cache-hit rate.
-    pub fn prompt_tokens(&self) -> u64 {
-        self.input_tokens
-            .saturating_add(self.cached_input_tokens)
-            .saturating_add(self.cache_creation_input_tokens)
-    }
-
-    /// Cache read / (uncached input + cache read + cache write); zero denominator is unknown.
-    pub fn cache_hit_rate(&self) -> Option<f64> {
-        let denominator = self.prompt_tokens();
-        (denominator > 0).then(|| self.cached_input_tokens as f64 / denominator as f64)
-    }
-
     /// Sentinel tokens counted by TokenTracker as billable. Prefer the explicit
     /// field and fall back to total_tokens when a source does not provide it.
     pub fn active(&self) -> bool {
@@ -151,28 +130,6 @@ pub enum SourceState {
     Absent,
     #[default]
     Error,
-}
-
-impl SourceState {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            SourceState::Ok => "ok",
-            SourceState::Empty => "empty",
-            SourceState::Unreadable => "unreadable",
-            SourceState::Absent => "absent",
-            SourceState::Error => "error",
-        }
-    }
-    pub fn from_str(value: &str) -> Option<Self> {
-        Some(match value {
-            "ok" => SourceState::Ok,
-            "empty" => SourceState::Empty,
-            "unreadable" => SourceState::Unreadable,
-            "absent" => SourceState::Absent,
-            "error" => SourceState::Error,
-            _ => return None,
-        })
-    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]

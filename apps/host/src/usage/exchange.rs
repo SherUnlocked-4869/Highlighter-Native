@@ -1290,8 +1290,6 @@ pub struct ImportCommit {
     pub duplicates: Vec<DuplicateEntry>,
 }
 
-pub type ImportResult = ImportCommit;
-
 fn ranges_overlap(left_from: &str, left_to: &str, right_from: &str, right_to: &str) -> bool {
     is_day_key(left_from)
         && is_day_key(left_to)
@@ -1368,11 +1366,6 @@ fn write_snapshots(store: &Store, snapshots: &[StoredSnapshot]) -> Result<(), Ex
     let bytes = serde_json::to_vec(snapshots).map_err(|_| ExchangeError::Store(StoreError::Io))?;
     store.save_snapshots_raw(&bytes)?;
     Ok(())
-}
-
-/// Pure plan preview from an already parsed report and current snapshots.
-pub fn plan_import_preview(report: &Report, existing: &[StoredSnapshot]) -> ImportPreview {
-    plan_import(report, existing)
 }
 
 /// Validates a report, then compares it against the current snapshots.json.
@@ -1803,4 +1796,3 @@ mod tests {
         assert!(parse_report(&json).is_ok());
     }
 }
-

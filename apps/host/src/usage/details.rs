@@ -70,30 +70,12 @@ pub enum DetailStatus {
     Ready,
 }
 
-impl DetailStatus {
-    pub fn as_str(self) -> &'static str {
-        match self { Self::Pending => "pending", Self::Partial => "partial", Self::Ready => "ready" }
-    }
-    pub fn parse(s: &str) -> Option<Self> {
-        Some(match s { "pending" => Self::Pending, "partial" => Self::Partial, "ready" => Self::Ready, _ => return None })
-    }
-}
-
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct DetailsIndex {
     pub sessions: Vec<SessionBucket>,
     pub activities: Vec<ActivityRow>,
     pub status: BTreeMap<Source, DetailStatus>,
-}
-
-impl DetailsIndex {
-    pub fn clear_source(&mut self, source: Source) {
-        self.sessions.retain(|r| r.source != source);
-        self.activities.retain(|r| r.source != source);
-        self.status.remove(&source);
-    }
-    pub fn has_any(&self) -> bool { !self.sessions.is_empty() || !self.activities.is_empty() }
 }
 
 /// Return the stable public id for a raw identifier. The project id uses the
@@ -108,14 +90,4 @@ pub fn stable_id(prefix: &str, value: &str) -> String {
         lo = (lo ^ u64::from(byte.rotate_left(1))).wrapping_mul(0x100000001b3);
     }
     format!("{hi:016x}{lo:016x}")
-}
-
-pub fn hex16(bytes: &[u8]) -> String {
-    const HEX: &[u8; 16] = b"0123456789abcdef";
-    let mut out = String::with_capacity(bytes.len() * 2);
-    for &b in bytes {
-        out.push(HEX[(b >> 4) as usize] as char);
-        out.push(HEX[(b & 15) as usize] as char);
-    }
-    out
 }

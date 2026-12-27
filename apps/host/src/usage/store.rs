@@ -387,18 +387,6 @@ impl Store {
     }
 }
 
-/// Delete only files this app created inside its usage directory. Never touches
-/// CLI source logs or other application data.
-pub fn clear_snapshots_file(dir: &Path) -> Result<(), StoreError> {
-    match fs::remove_file(dir.join(SNAPSHOT_FILE)) {
-        Ok(()) => Ok(()),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
-        Err(e) => Err(e.into()),
-    }
-}
-
-pub fn _unused_detail_status(_: DetailStatus) {}
-
 #[cfg(test)]
 mod tests {
     use super::*;

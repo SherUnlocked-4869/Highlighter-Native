@@ -140,9 +140,6 @@ pub fn prompt_tokens(
 /// Cache hit percentage (0..=100): cache read / prompt tokens * 100. A cache
 /// write counts as a miss. Returns None when there were no prompt tokens at all
 /// (the table shows a dash rather than a fabricated 0%).
-///
-/// Note this returns a percentage; host `Totals::cache_hit_rate` returns the 0..1
-/// fraction. Pass tokens as `(input_tokens, cached_input_tokens, cache_creation_input_tokens)`.
 pub fn cache_hit_pct(
     input_tokens: u64,
     cached_input_tokens: u64,
@@ -541,7 +538,7 @@ pub fn month_buckets<'a>(rows: impl IntoIterator<Item = MonthRow<'a>>) -> Vec<Mo
 #[cfg(test)]
 /// One row for `summarize_trend_rows`. `billable_tokens` is the value the
 /// reference reads as `row.billable_total_tokens ?? row.tokens`; pass the
-/// resolved count (host: `totals.billable()`).
+/// resolved count to the helper.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct TrendRow<'a> {
     pub day: &'a str,

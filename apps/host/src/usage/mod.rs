@@ -22,7 +22,3 @@ pub use query::QuerySpec;
 pub use scan::{ParsedFile, ScanEnv, ScanProgress, ScanReport, scan_all, scan_source};
 pub use time::{DayRange, Period, RangeError, TimeZone};
 pub use types::{Bucket, PriceVersion, Source, SourceState, SourceStatus, Totals};
-
-/// The original wording for the three source display names. Callers translate
-/// nothing here: these labels are identical in every locale.
-pub fn source_label(source: Source) -> &'static str { source.label() }
