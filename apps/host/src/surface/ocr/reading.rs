@@ -220,6 +220,10 @@ fn arrange(
             c.editor.pin.long.as_deref().copied(),
             c.editor.recognition.reader.as_deref().copied(),
         );
+        if old.1.is_none() {
+            // An ordinary pin acquires scroll chrome only on entering reading mode.
+            c.editor.toolbar_theme = platform_win::appearance::ToolbarTheme::load();
+        }
         let prev = returning.map_or_else(
             || c.pin_view(),
             |(position, _)| source_origin(c.selection, position.origin),

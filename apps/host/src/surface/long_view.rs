@@ -1,6 +1,7 @@
 //! Scroll a long pin without altering its original DIB or selection. Coordinates
 //! in image are relative to the client and shared with the recognition overlay.
 use super::*;
+use platform_win::appearance::{Tones, colorref};
 use windows_sys::Win32::UI::HiDpi::GetDpiForWindow;
 mod marker;
 
@@ -209,7 +210,7 @@ struct Bar {
     limit: i32,
 }
 impl Bar {
-    fn paint(&self, dc: HDC, pressed: bool) {
+    fn paint(&self, dc: HDC, pressed: bool, t: Tones) {
         let a = self.start;
         let b = self.edge - self.thickness + 1;
         let r = if self.horizontal {
@@ -234,8 +235,8 @@ impl Bar {
             }
             SelectObject(dc, GetStockObject(DC_BRUSH));
             SelectObject(dc, GetStockObject(DC_PEN));
-            SetDCPenColor(dc, 0x797979);
-            SetDCBrushColor(dc, if pressed { 0xffffff } else { 0xd6d6d6 });
+            SetDCPenColor(dc, colorref(if pressed { t.on_primary } else { t.outline }));
+            SetDCBrushColor(dc, colorref(if pressed { t.primary } else { t.raised }));
             RoundRect(
                 dc,
                 r.left,
@@ -297,6 +298,7 @@ pub(super) fn after_edit(old: &Canvas, new: &mut Canvas, before: Area, after: Ar
         ..old.screen
     };
     new.editor.pin.long = Some(Box::new(view));
+    new.editor.toolbar_theme = old.editor.toolbar_theme;
 }
 
 pub(super) fn paint(c: &Canvas, dc: HDC) -> bool {
@@ -354,10 +356,15 @@ pub(super) fn paint(c: &Canvas, dc: HDC) -> bool {
         }
     };
     if ok && c.pass.interactive() {
-        marker::paint(view, window, dc);
+        let tones = c.editor.toolbar_theme.tones;
+        marker::paint(view, window, dc, tones);
         for horizontal in [false, true] {
             if let Some(bar) = view.bar(window, horizontal) {
-                bar.paint(dc, view.drag.is_some_and(|d| d.horizontal == horizontal));
+                bar.paint(
+                    dc,
+                    view.drag.is_some_and(|d| d.horizontal == horizontal),
+                    tones,
+                );
             }
         }
     }

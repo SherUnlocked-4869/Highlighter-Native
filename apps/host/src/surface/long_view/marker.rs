@@ -108,7 +108,7 @@ fn edges(view: &View, window: Area, mark: Mark) -> Option<[RECT; 2]> {
     }))
 }
 
-pub(super) fn paint(view: &View, window: Area, dc: HDC) {
+pub(super) fn paint(view: &View, window: Area, dc: HDC, tones: Tones) {
     let Some(mark) = view.marker.filter(|m| m.until > Instant::now()) else {
         return;
     };
@@ -118,9 +118,10 @@ pub(super) fn paint(view: &View, window: Area, dc: HDC) {
     unsafe {
         let brush = GetStockObject(DC_BRUSH);
         for rect in edges {
-            let old = SetDCBrushColor(dc, 0xE16D17);
+            let old = SetDCBrushColor(dc, colorref(tones.primary));
             FillRect(dc, &rect, brush);
-            FrameRect(dc, &rect, GetStockObject(WHITE_BRUSH));
+            SetDCBrushColor(dc, colorref(tones.on_primary));
+            FrameRect(dc, &rect, brush);
             SetDCBrushColor(dc, old);
         }
     }
@@ -129,6 +130,35 @@ pub(super) fn paint(view: &View, window: Area, dc: HDC) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn page_seam_is_visible_against_both_accent_extremes_and_leaves_the_middle_clear() {
+        let window = Area {
+            x: -1200,
+            y: 0,
+            w: 800,
+            h: 600,
+        };
+        let image = Area {
+            x: 0,
+            y: 0,
+            w: 800,
+            h: 1600,
+        };
+        let target = Canvas::allocate_dib(window, BitmapSource::Fill(125)).unwrap();
+        let mut view = View::reader(image, window, None, 144);
+        for accent in [0xffffff, 0x000000, 0x2746ba] {
+            let t = Tones::resolve(true, accent);
+            let mark = Mark::page(false, window.h, 0, 520).unwrap();
+            view.marker = Some(mark);
+            paint(&view, window, target.dc, t);
+            for r in edges(&view, window, mark).unwrap() {
+                let pixel = |dx| unsafe { GetPixel(target.dc, r.left + dx, mark.at) };
+                assert_eq!(pixel(0), colorref(t.on_primary));
+                assert_eq!(pixel(2), colorref(t.primary));
+            }
+            assert_eq!(unsafe { GetPixel(target.dc, 400, mark.at) }, 0x7d7d7d);
+        }
+    }
     #[test]
     fn page_seam_uses_displacement_not_default_step() {
         assert_eq!(Mark::page(false, 800, 0, 700).unwrap().at, 100);

@@ -2299,8 +2299,10 @@ fn show(owner: HWND, quiet: bool, mut c: Canvas) -> HWND {
         }
         c.editor.strip_dpi =
             windows_sys::Win32::UI::HiDpi::GetDpiForWindow(hwnd).clamp(96, 480) as i32;
-        if !c.pinned {
+        if !c.pinned || c.editor.pin.long.is_some() {
             c.editor.toolbar_theme = platform_win::appearance::ToolbarTheme::load();
+        }
+        if !c.pinned {
             c.editor.simple_toolbar = !quiet && crate::settings::enabled(crate::settings::SIMPLE_TOOLBAR);
             if c.editor.simple_toolbar {
                 c.editor.pinned_tools = crate::settings::pinned_tools::Slots::load();
