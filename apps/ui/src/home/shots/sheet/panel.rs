@@ -28,6 +28,7 @@ impl Gallery {
     ) -> Div {
         let dims = rendered.plan.size();
         let image = rendered.image.clone();
+        let ticket = review.ticket.clone();
         if let Some(i) = review.detail {
             // Show the clipped slot at one output pixel per physical pixel.
             // Keep the list in place, and never decode another source PNG.
@@ -66,7 +67,14 @@ impl Gallery {
                             .justify_center()
                             .child(detail),
                     )
-                    .on_click(cx.listener(|this, _, w, cx| this.leave_sheet(w, cx))),
+                    .on_click(cx.listener(move |this, e: &gpui::ClickEvent, w, cx| {
+                        if this.sheet.as_ref().is_some_and(|r| {
+                            r.detail == Some(i)
+                                && current_click(e.click_count(), &ticket, &r.ticket)
+                        }) {
+                            this.leave_sheet(w, cx);
+                        }
+                    })),
             );
         }
         let rect = Rc::new(Cell::new(Bounds::default()));
@@ -91,6 +99,7 @@ impl Gallery {
         div().size_full().child(
             div()
                 .id("sheet-preview")
+                .debug_selector(|| "sheet-preview".into())
                 .size_full()
                 .cursor_pointer()
                 .child(canvas)
@@ -99,6 +108,8 @@ impl Gallery {
                         return;
                     }
                     if let Some(review) = &mut this.sheet
+                        && review.detail.is_none()
+                        && current_click(e.click_count(), &ticket, &review.ticket)
                         && let Some(rendered) = &review.preview
                     {
                         review.detail = hit(
@@ -116,6 +127,8 @@ impl Gallery {
     pub(in crate::home::shots) fn sheet_panel(&self, w: &Window, cx: &Context<Self>) -> Div {
         let review = self.sheet.as_ref().unwrap();
         let save_ticket = review.ticket.clone();
+        let back_ticket = review.ticket.clone();
+        let detail = review.detail;
         let n = review.rows.len();
         let ready = !self.busy;
         let preview = review.preview.as_ref();
@@ -310,7 +323,16 @@ impl Gallery {
                     ready,
                 )
                 .when(ready, |b| {
-                    b.on_click(cx.listener(|this, _, w, cx| this.leave_sheet(w, cx)))
+                    // A second click at the same coordinates can now hit
+                    // the outer Back button, discarding every unsaved row.
+                    b.on_click(cx.listener(move |this, e: &gpui::ClickEvent, w, cx| {
+                        if this.sheet.as_ref().is_some_and(|r| {
+                            r.detail == detail
+                                && current_click(e.click_count(), &back_ticket, &r.ticket)
+                        }) {
+                            this.leave_sheet(w, cx);
+                        }
+                    }))
                 }),
             )
             .child(
