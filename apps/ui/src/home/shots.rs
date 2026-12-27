@@ -518,9 +518,8 @@ impl Gallery {
         }
         if self.linked.is_some() {
             if e.keystroke.key == "escape" {
-                self.linked = None;
+                self.leave_links(w, cx);
                 cx.stop_propagation();
-                cx.notify();
             }
             return;
         }

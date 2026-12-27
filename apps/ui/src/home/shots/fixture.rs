@@ -397,3 +397,65 @@ fn escape_cancels_an_in_flight_preview_without_freeing_the_decode_slot() {
         })
     });
 }
+
+fn linked_page(app: &mut TestAppContext, count: u64) -> (Entity<Gallery>, &mut VisualTestContext) {
+    let (view, cx) = page(app, 475., 360.);
+    cx.update(|_, cx| {
+        view.update(cx, |g, cx| {
+            g.linked = Some(links::Inspector::synthetic(count));
+            cx.notify();
+        })
+    });
+    bounds(cx, "linked-list-0");
+    (view, cx)
+}
+
+#[test]
+fn last_group_of_linked_tasks_still_accepts_escape() {
+    let mut app = TestAppContext::single();
+    let (view, cx) = linked_page(&mut app, 21);
+    click(cx, "links-next");
+    bounds(cx, "linked-list-1");
+    escape(cx);
+    cx.update(|_, cx| assert!(view.read(cx).linked.is_none()));
+}
+
+#[test]
+fn double_click_does_not_skip_a_group_of_linked_tasks() {
+    let mut app = TestAppContext::single();
+    let (view, cx) = linked_page(&mut app, 41);
+    let at = bounds(cx, "links-next").center();
+    cx.simulate_click(at, Default::default());
+    bounds(cx, "linked-list-1");
+    assert!(bounds(cx, "links-next").contains(&at));
+    second_click(cx, at);
+    bounds(cx, "linked-list-1");
+    click(cx, "links-prev");
+    bounds(cx, "linked-list-0");
+    click(cx, "links-close");
+    cx.update(|w, cx| {
+        let g = view.read(cx);
+        assert!(g.linked.is_none());
+        assert!(g.focus.is_focused(w));
+    });
+}
+
+#[test]
+fn scrolling_through_one_group_does_not_hide_the_start_of_the_next() {
+    let mut app = TestAppContext::single();
+    let (_view, cx) = linked_page(&mut app, 41);
+    let top = bounds(cx, "linked-summary").top();
+    let center = bounds(cx, "linked-list-0").center();
+    cx.simulate_event(gpui::ScrollEvent {
+        position: center,
+        delta: gpui::ScrollDelta::Pixels(point(px(0.), px(-230.))),
+        ..Default::default()
+    });
+    assert!(
+        cx.debug_bounds("linked-summary")
+            .is_none_or(|area| area.top() < top - px(10.))
+    );
+    click(cx, "links-next");
+    bounds(cx, "linked-list-1");
+    assert_eq!(bounds(cx, "linked-summary").top(), top);
+}

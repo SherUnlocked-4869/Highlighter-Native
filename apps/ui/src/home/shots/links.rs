@@ -19,6 +19,32 @@ enum Lookup {
     Found(Vec<CaptureLink>),
 }
 
+#[cfg(all(test, todo_view_tests))]
+impl Inspector {
+    /// Mount a completed result. Never start the gallery or task lookup.
+    pub(super) fn synthetic(count: u64) -> Self {
+        let item = Item::synthetic("linked", 80, 60);
+        let records = (0..count)
+            .map(|task| CaptureLink {
+                document: item.document_id().to_owned(),
+                task,
+                version: item.version,
+                done: task % 3 == 1,
+                trash: task % 3 == 2,
+                title: (task % 2 == 0).then(|| format!("Test task {task}")),
+            })
+            .collect();
+        Self {
+            item,
+            titles: true,
+            data: Some(Lookup::Found(records)),
+            task: None,
+            ticket: Arc::new(()),
+            page: 0,
+        }
+    }
+}
+
 impl Lookup {
     fn read(
         mut current: impl FnMut() -> bool,
@@ -110,18 +136,34 @@ impl Gallery {
         cx.notify();
     }
 
+    pub(super) fn leave_links(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        self.linked = None;
+        w.focus(&self.focus, cx);
+        cx.notify();
+    }
+
     pub(super) fn links_panel(&self, view: &Inspector, cx: &Context<Self>) -> Div {
         const GROUP: usize = 20;
+        let close_ticket = view.ticket.clone();
+        let page = view.page;
         let mut body = div()
-            .id("linked-list")
+            // Groups are independent lists. A retained scroll offset would
+            // silently hide the first tasks of every subsequent group.
+            .id(("linked-list", page))
+            .debug_selector(|| format!("linked-list-{page}"))
             .flex_1()
             .min_h_0()
             .overflow_y_scroll();
         let mut buttons = div().flex().flex_wrap().gap_2().items_center().child(
-            control("links-close", "返回", false).on_click(cx.listener(|this, _, _, cx| {
-                this.linked = None;
-                cx.notify();
-            })),
+            control("links-close", "返回", false).on_click(cx.listener(
+                move |this, e: &gpui::ClickEvent, w, cx| {
+                    if this.linked.as_ref().is_some_and(|s| {
+                        current_click(e.click_count(), &close_ticket, &s.ticket)
+                    }) {
+                        this.leave_links(w, cx);
+                    }
+                },
+            )),
         );
         match &view.data {
             None => {
@@ -145,7 +187,12 @@ impl Gallery {
                 body = body.child(note(failure(reason)).text_color(rgb(0xb42318)))
             }
             Some(Lookup::Found(all)) => {
-                body = body.child(div().py_2().child(summary(all)));
+                body = body.child(
+                    div()
+                        .debug_selector(|| "linked-summary".into())
+                        .py_2()
+                        .child(summary(all)),
+                );
                 for v in 0..view.item.version_count() {
                     let Some(version) = view.item.version_at(v) else {
                         continue;
@@ -211,21 +258,24 @@ impl Gallery {
                             ("links-prev", "上一组", -1isize, view.page > 0),
                             ("links-next", "下一组", 1, view.page + 1 < groups),
                         ] {
+                            let ticket = view.ticket.clone();
+                            let next = page.saturating_add_signed(step).min(groups - 1);
+                            let change = cx.listener(move |this, e: &gpui::ClickEvent, w, cx| {
+                                if let Some(s) = &mut this.linked
+                                    && s.page == page
+                                    && current_click(e.click_count(), &ticket, &s.ticket)
+                                {
+                                    s.page = next;
+                                    // The button becomes disabled at the end of the list.
+                                    if next == 0 || next + 1 == groups {
+                                        w.focus(&this.focus, cx);
+                                    }
+                                    cx.notify();
+                                }
+                            });
                             buttons = buttons.child(
-                                action_button(id, tr(text).into(), false, enabled).when(
-                                    enabled,
-                                    |b| {
-                                        b.on_click(cx.listener(move |this, _, _, cx| {
-                                            if let Some(s) = &mut this.linked {
-                                                s.page = s
-                                                    .page
-                                                    .saturating_add_signed(step)
-                                                    .min(groups - 1);
-                                                cx.notify();
-                                            }
-                                        }))
-                                    },
-                                ),
+                                action_button(id, tr(text).into(), false, enabled)
+                                    .when(enabled, |b| b.on_click(change)),
                             );
                         }
                         buttons = buttons.child(note(format!("{} / {groups}", view.page + 1)));
