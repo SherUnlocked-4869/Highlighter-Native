@@ -2,6 +2,25 @@ use super::*;
 use crate::usage::PriceVersion;
 
 #[test]
+fn daily_heatmap_has_exact_inclusive_quarter_bands_even_above_f64_precision() {
+    for (value, expected) in [
+        (0, 0), (25, 1), (26, 2), (50, 2), (51, 3),
+        (75, 3), (76, 4), (100, 4), (101, 4),
+    ] {
+        assert_eq!(heatmap_level(value, 100), expected);
+    }
+    assert_eq!(heatmap_level(1, 0), 0);
+    assert_eq!(heatmap_level(1, 3), 2);
+    for max in [u64::MAX - 3, u64::MAX] {
+        for band in 1..=3u8 {
+            let end = (u128::from(max) * u128::from(band) / 4) as u64;
+            assert_eq!(heatmap_level(end, max), band);
+            assert_eq!(heatmap_level(end + 1, max), band + 1);
+        }
+    }
+}
+
+#[test]
 fn local_calendar_slots_check_exact_epoch_on_collision() {
     for zone in [TimeZone::Utc, TimeZone::Fixed(-275), TimeZone::Fixed(345)] {
         let mut clock = Calendar::new(zone);

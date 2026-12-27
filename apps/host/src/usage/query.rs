@@ -564,8 +564,9 @@ pub fn breakdown(data: &UsageData, spec: &QuerySpec) -> Result<BreakdownPayload,
 
 fn heatmap_level(value: u64, max: u64) -> u8 {
     if value == 0 || max == 0 { return 0; }
-    let ratio = value as f64 / max as f64;
-    if ratio <= 0.25 { 1 } else if ratio <= 0.5 { 2 } else if ratio <= 0.75 { 3 } else { 4 }
+    // Avoid rounding a value just over a boundary down to the previous band.
+    let scaled = u128::from(value) * 4;
+    scaled.div_ceil(u128::from(max)).min(4) as u8
 }
 
 pub fn heatmap(data: &UsageData, spec: &QuerySpec, weeks: usize) -> Result<HeatmapPayload, RangeError> {

@@ -149,69 +149,10 @@ pub fn cache_hit_pct(
     (prompt > 0).then(|| cached_input_tokens as f64 / prompt as f64 * 100.0)
 }
 
-#[cfg(test)]
-/// The five cost states of a day/row (original `costState`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum CostStateKind {
-    /// No tokens and no conversations: no activity at all.
-    None,
-    /// Activity exists but no price is known for it.
-    Unpriced,
-    /// A known subtotal plus at least one unpriced model.
-    Partial,
-    /// Every model is priced and the total really is zero.
-    Zero,
-    /// A known non-zero total.
-    Priced,
-}
-
-#[cfg(test)]
-impl CostStateKind {
-    /// Stable machine names matching the reference (`"none"`, `"unpriced"`, ...).
-    pub fn as_str(self) -> &'static str {
-        match self {
-            CostStateKind::None => "none",
-            CostStateKind::Unpriced => "unpriced",
-            CostStateKind::Partial => "partial",
-            CostStateKind::Zero => "zero",
-            CostStateKind::Priced => "priced",
-        }
-    }
-}
-
-#[cfg(test)]
-/// Classify a row for the chart legend and bar rendering.
-///
-/// `tokens` is the resolved activity token count the original derives as
-/// `billable_total_tokens || total_tokens`; `conversations` is `conversation_count`.
-/// A non-finite `cost_cny` is treated as missing (original `Number.isFinite`).
-/// The order mirrors `costState`: no activity -> unpriced -> partial -> zero -> priced.
-pub fn cost_state_kind(
-    cost_cny: Option<f64>,
-    unpriced_models: u64,
-    tokens: u64,
-    conversations: u64,
-) -> CostStateKind {
-    if tokens == 0 && conversations == 0 {
-        return CostStateKind::None;
-    }
-    let Some(cost) = cost_cny.filter(|value| value.is_finite()) else {
-        return CostStateKind::Unpriced;
-    };
-    if unpriced_models > 0 {
-        return CostStateKind::Partial;
-    }
-    if cost == 0.0 {
-        CostStateKind::Zero
-    } else {
-        CostStateKind::Priced
-    }
-}
-
 /// The original `usageCost(row)` amount: `¥` + the locale number with at least two
 /// fraction digits; when `0 < cost < 1` up to six fraction digits are kept (extra
 /// trailing zeros above two are trimmed). Thousands are comma-grouped. Non-finite
-/// input is defensive: the state helper above classifies it as unpriced so the
+/// input is defensive: the host cost classifier classifies it as unpriced so the
 /// amount is never shown for it.
 pub fn format_cost_amount(cost: f64) -> String {
     if !cost.is_finite() {
@@ -242,7 +183,7 @@ pub fn format_cost_amount(cost: f64) -> String {
 }
 
 /// Original `usageCost(row)` including the trailing `+` marker it appends when
-/// some models in the row are unpriced. Use together with `cost_state_kind`.
+/// some models in the row are unpriced.
 pub fn format_cost_amount_marked(cost: f64, unpriced_models: u64) -> String {
     let mut text = format_cost_amount(cost);
     if unpriced_models > 0 {
@@ -430,27 +371,6 @@ fn check_day_key(value: &str) -> Option<&str> {
     Some(trimmed)
 }
 
-#[cfg(test)]
-/// Quarter-band heatmap level from the server (`usage-query.js` heatmapLevel):
-/// 0 = no activity, 1 = <=25% of max, 2 = <=50%, 3 = <=75%, 4 = >75%. Uses
-/// integer comparisons so the boundaries are exact.
-pub fn heatmap_level(value: u64, max: u64) -> u8 {
-    if value == 0 || max == 0 {
-        return 0;
-    }
-    let value = value as u128;
-    let max = max as u128;
-    if value * 4 <= max {
-        1
-    } else if value * 2 <= max {
-        2
-    } else if value * 4 <= max * 3 {
-        3
-    } else {
-        4
-    }
-}
-
 /// Client-side hourly-grid bucket (`config/routes/usage.js:1313`):
 /// `value > 0 ? max(1, min(4, ceil(4 * sqrt(value / max)))) : 0`.
 /// This is intentionally different from the quarter-band `heatmap_level`.
@@ -460,23 +380,6 @@ pub fn hourly_heatmap_level(value: u64, max: u64) -> u8 {
     }
     let ratio = value as f64 / max as f64;
     (4.0 * ratio.sqrt()).ceil().clamp(1., 4.) as u8
-}
-
-#[cfg(test)]
-/// Clamp a payload-supplied heatmap level to the five buckets (`normalizeHeatmapLevel`):
-/// finite input is rounded then clamped to 0..=4; anything else is 0.
-pub fn normalize_heatmap_level(level: f64) -> u8 {
-    if !level.is_finite() {
-        return 0;
-    }
-    let rounded = level.round();
-    if rounded <= 0.0 {
-        0
-    } else if rounded >= 4.0 {
-        4
-    } else {
-        rounded as u8
-    }
 }
 
 #[cfg(test)]
@@ -661,28 +564,6 @@ mod tests {
     }
 
     #[test]
-    fn cost_state_separates_the_five_kinds() {
-        assert_eq!(cost_state_kind(None, 0, 0, 0), CostStateKind::None);
-        assert_eq!(cost_state_kind(Some(0.0), 0, 0, 0), CostStateKind::None);
-        assert_eq!(cost_state_kind(None, 2, 1_000, 0), CostStateKind::Unpriced);
-        assert_eq!(
-            cost_state_kind(Some(f64::NAN), 0, 1_000, 0),
-            CostStateKind::Unpriced
-        );
-        assert_eq!(
-            cost_state_kind(Some(0.4), 1, 1_000, 0),
-            CostStateKind::Partial
-        );
-        assert_eq!(cost_state_kind(Some(0.0), 0, 1_000, 0), CostStateKind::Zero);
-        assert_eq!(
-            cost_state_kind(Some(2.25), 0, 1_000, 0),
-            CostStateKind::Priced
-        );
-        assert_eq!(cost_state_kind(None, 0, 0, 1), CostStateKind::Unpriced);
-        assert_eq!(CostStateKind::Partial.as_str(), "partial");
-    }
-
-    #[test]
     fn format_cost_amount_keeps_two_or_six_fraction_digits() {
         assert_eq!(format_cost_amount(1.5), "¥1.50");
         assert_eq!(format_cost_amount(0.4), "¥0.40");
@@ -776,28 +657,14 @@ mod tests {
     }
 
     #[test]
-    fn heatmap_levels_use_quarter_bands_and_hourly_uses_sqrt() {
-        assert_eq!(heatmap_level(0, 100), 0);
-        assert_eq!(heatmap_level(25, 100), 1);
-        assert_eq!(heatmap_level(26, 100), 2);
-        assert_eq!(heatmap_level(50, 100), 2);
-        assert_eq!(heatmap_level(51, 100), 3);
-        assert_eq!(heatmap_level(75, 100), 3);
-        assert_eq!(heatmap_level(76, 100), 4);
-        assert_eq!(heatmap_level(100, 100), 4);
-        assert_eq!(heatmap_level(1, 0), 0);
-        assert_eq!(heatmap_level(1, 3), 2);
+    fn hourly_heatmap_uses_sqrt_and_clamps() {
+        assert_eq!(hourly_heatmap_level(101, 100), 4);
         assert_eq!(hourly_heatmap_level(0, 100), 0);
         assert_eq!(hourly_heatmap_level(1, 100), 1);
         assert_eq!(hourly_heatmap_level(25, 100), 2);
         assert_eq!(hourly_heatmap_level(100, 100), 4);
         assert_eq!(hourly_heatmap_level(1, 1), 4);
         assert_eq!(hourly_heatmap_level(1, 0), 0);
-        assert_eq!(normalize_heatmap_level(0.0), 0);
-        assert_eq!(normalize_heatmap_level(5.0), 4);
-        assert_eq!(normalize_heatmap_level(-1.0), 0);
-        assert_eq!(normalize_heatmap_level(2.6), 3);
-        assert_eq!(normalize_heatmap_level(f64::NAN), 0);
     }
 
     #[test]

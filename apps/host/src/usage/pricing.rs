@@ -196,6 +196,28 @@ mod tests {
     }
 
     #[test]
+    fn cost_state_separates_no_activity_unpriced_partial_zero_and_priced() {
+        use CostState::{Partial, Priced, Unpriced, Zero};
+        let empty = Totals::default();
+        assert_eq!(cost_state(&empty, None, 0), CostState::None);
+        assert_eq!(cost_state(&empty, Some(0.), 0), CostState::None);
+        for active in [
+            Totals { total_tokens: 1_000, ..Default::default() },
+            Totals { billable_total_tokens: 1_000, ..Default::default() },
+            Totals { conversation_count: 1, ..Default::default() },
+        ] {
+            assert_eq!(cost_state(&active, None, 0), Unpriced);
+            assert_eq!(cost_state(&active, None, 2), Unpriced);
+            assert_eq!(cost_state(&active, Some(f64::NAN), 0), Unpriced);
+            assert_eq!(cost_state(&active, Some(f64::INFINITY), 1), Unpriced);
+            assert_eq!(cost_state(&active, Some(0.4), 1), Partial);
+            assert_eq!(cost_state(&active, Some(0.), 1), Partial);
+            assert_eq!(cost_state(&active, Some(0.), 0), Zero);
+            assert_eq!(cost_state(&active, Some(2.25), 0), Priced);
+        }
+    }
+
+    #[test]
     fn price_changes_reestimate_only_days_on_or_after_effective_date() {
         let rows = validate_prices(&[
             row("m", "2026-03-01", 1.0, 0.5, None, 2.0),
