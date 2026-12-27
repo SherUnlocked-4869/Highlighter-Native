@@ -6,6 +6,8 @@
 
 **[待办清单后续开发交接](todo/handoff.md)**　接手待办时先处理新增实机反馈。无新反馈时建议先做[第 7 项 Markdown / CSV 导入](todo/handoff.md#import-files)，再做[第 9 项趋势统计](todo/handoff.md#trends)。第 8 项 AI 提取已随 0.9.4.6 交付。
 
+**2026-12-27 · 待办「所属清单」已在源码修复。** 新建时改用与「项目」相同的悬浮选择器，展开和收起保持表单位置不变。快记、编辑、智能清单和回顾沿用同一控件。下方 Setup 0.9.4.6 尚未包含此修复。[开发记录](progress.md#todo-list-popup-20261227) · [待实机复验](todo/validation.md#todo-list-popup-20261227)
+
 <a id="latest-build"></a>
 <a id="todo-analysis-20261227"></a>
 **2026-12-27 11:50 · 0.9.4.6 待办交互与 AI 转入版已制包，用户自行安装。** [Windows x64 安装包](../dist/history/0.9.4-20261227.1147.00006/Highlighter-Native-Setup-0.9.4-x64.exe) · [SHA-256](../dist/history/0.9.4-20261227.1147.00006/Highlighter-Native-Setup-0.9.4-x64.exe.sha256) · [构建清单](../dist/history/0.9.4-20261227.1147.00006/build.json)。构建号 **`20261227.1147.00006`**，源码 `1d423f14fcaf`。安装包未签名，保留手选安装目录。[制包核验](progress.md#todo-analysis-setup-20261227) · [实机复验清单](todo/validation.md#todo-analysis-20261227)

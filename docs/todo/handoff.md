@@ -31,6 +31,7 @@
 
 | 反馈点 | 复查路径与代码 |
 |---|---|
+| 新建待办展开「所属清单」时弹窗变高 | 0.9.4.6 之后已在[表单](../../apps/ui/src/todo/dialogs.rs)复用[通用悬浮选择器](../../apps/ui/src/home/filter_popup.rs)。见[布局和键盘回归](../../apps/ui/src/todo/fixture/lists.rs)与[复验步骤](validation.md#todo-list-popup-20261227)。待制包和实机确认 |
 | 「…」菜单、列表标星或定位 | 日历左侧为「更多操作」。查[菜单定位](../../apps/ui/src/todo/menus.rs)、[标星保存](../../apps/ui/src/todo/session.rs)和[列表](../../apps/ui/src/todo/timeline.rs)。在普通排序下滚到中间连点，核对邻行位置、多选和最后一次状态。使用标星排序或筛选时任务可能按规则移动。[回归用例](../../apps/ui/src/todo/fixture/stars.rs) |
 | 新建与快记的「添加关系」 | 查[新建表单](../../apps/ui/src/todo/dialogs.rs)和[编辑器](../../apps/ui/src/todo/editor.rs)。搜索多选、取消、保存并继续，确认下一条没有继承前置 |
 | 小窗收放或划词弹窗拖不动 | 分别查[小窗动画](../../apps/ui/src/todo/widget/slide.rs)、[贴边区域](../../apps/ui/src/todo/widget/dock.rs)和[独立转入窗口](../../apps/ui/src/todo/import/view.rs)。复查灰色把手、四边反向展开、减少动态效果，以及标题栏和编辑区的行为 |
