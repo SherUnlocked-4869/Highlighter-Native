@@ -7,7 +7,7 @@
 | 项目 | 本地提交与实现 | 使用方式和边界 |
 |---|---|---|
 | D01 | `0ef8cd3`、`d0851e7`、`4f621fa`、`6250b0b` · [复制写入](../../apps/ui/src/file_drag/copy.rs) | 本地搜索行点「复制文件」或「复制路径」。文件写入 Windows 文件列表，路径写入 Unicode 文本。检查面板前台、剪贴板打开者、旧所有者及序号。前置检查失败不清空剪贴板。清空后的写入故障可能丢失原内容，普通复制仍可能按用户设置进入历史。 |
-| D06 | `cd87b76`、`01b2f77` · [文本读取](../../apps/host/src/local_search/text.rs)、[查找](../../apps/ui/src/local_search/preview/find.rs) | 选结果按 Space。可完整解析的 JSON 默认显示解码原文，点「排版」或「显示原文」。纯文本、代码、JSON 按 Ctrl+F 在当前视图内查找，区分大小写、字面匹配、不重叠。Enter 和 Shift+Enter 循环跳转，Esc 逐层退出，F5 回搜索框刷新。先关查找再切换排版。Markdown 不提供页内查找。 |
+| D06 | `cd87b76`、`01b2f77`、`797012bb` · [文本读取](../../apps/host/src/local_search/text.rs)、[查找](../../apps/ui/src/local_search/preview/find.rs) | 选结果按 Space。可完整解析的 JSON 默认显示解码原文，点「排版」或「显示原文」。纯文本、代码、JSON 按 Ctrl+F 在当前视图内查找，区分大小写、字面匹配、不重叠。Enter 和 Shift+Enter 循环跳转，Esc 逐层退出，F5 回搜索框刷新。长按 Space 不会关掉刚打开的预览，长按 Esc 退出查找后仍保留预览。先关查找再切换排版。Markdown 不提供页内查找。 |
 | D02 | `74a5ce9` · [托盘](../../apps/host/src/tray/menu.rs)、[穿透定位](../../apps/host/src/surface/pin/locate.rs) | 游戏模式提示双击打开主界面。1 至 3 张穿透贴图直接列出，4 张起展开「退出单张穿透（数量）」子菜单，按编号和尺寸定位。子菜单无法建立时尝试平铺。「退出全部贴图穿透」继续保留。键盘取消且托盘窗口仍在前台时才归还通知区焦点。 |
 | P01 | `fcc02d1` · [隐藏缓存](../../apps/host/src/local_search/visibility.rs) | 隐藏时后台释放其他查询的原始批次，保留当前条件下未过期且容量合计不超过 2 MiB 的原始结果。面板已合并列表、选择和附件暂存独立保留。重新打开时按缓存有效期重查，F5 强制刷新。 |
 | D03 | `0c414c3`、`f0ad7a4`、`d0851e7` · [身份核对](../../apps/host/src/local_search/attachment.rs)、[文件篮](../../apps/ui/src/local_search/shelf.rs) | 搜索行点「暂存」，或在当前普通文件按 Ctrl+Shift+A，再次操作可移除。换词继续选。点「已选 N」核对目录、逐项移除、移除失效项或清空。「复制已选」或 Ctrl+Shift+C 一次复制，也可「按住拖出」。原行复制和拖动仍只作用于该行。失效则整批停止，Esc 可取消核对。关闭列表不清空，面板隐藏 60 秒回收，拖动期间失焦则待原生拖放返回后计时。 |
@@ -22,7 +22,7 @@ U02 只核对此组名称。完全重名和 Windows 序数忽略大小写的可�
 
 ## 离线自动验证
 
-最后一次本组定向回归共 95 项，宿主 39、界面 54、平台 2，失败 0。以下命令选择不同用例。宿主命令明确排除了 `unresponsive_message_only_host` 消息窗口测试，未计入通过数。并发开发中间曾因其他模块接口切换与本组缺少 GPUI 焦点导入、状态元素 ID 未能编译，补齐后以最终复跑结果为准。
+本组七项功能的定向回归共 95 项，宿主 39、界面 54、平台 2，失败 0。后补的 GPUI 离屏测试单独记录。以下命令选择不同用例。宿主命令明确排除了 `unresponsive_message_only_host` 消息窗口测试，未计入通过数。并发开发中间曾因其他模块接口切换与本组缺少 GPUI 焦点导入、状态元素 ID 未能编译，补齐后以最终复跑结果为准。
 
 ```powershell
 cargo test --offline --locked -p highlighter-host --lib -- local_search:: tray:: surface::pin::locate:: tools::keys:: home::snapshot:: --skip unresponsive_message_only_host
@@ -43,6 +43,23 @@ cargo test --offline --locked -p platform-win --lib -- first_capture_copy_requir
 - D03 与 D01、U02 共用的行按钮按本轮结果及文件篮状态判断能否响应。文件篮快捷键长按只执行一次，快速连点移除不会继续移除移到同一位置的下一项。首次暂存也可点「取消核对」。核对期间按 Space 不打开预览，Esc 先取消核对。测试覆盖重复按键、核对前后、失效的按钮和取消操作，以及点击按钮后不能凭旧的首次单击打开文件。
 - D01 的[搜索回包解析](../../apps/host/src/local_search.rs)逐条检查 UTF-16、终止符和偏移。合成样例混入孤立代理项、嵌入空字符、短记录、损坏偏移以及真实的 `�`。有效记录按返回顺序保留，全坏或表头不全时报错。总数仍采用 Everything 报告的值，可能高于可选条目数。普通搜索保留原本含 `�` 的文件，文件篮仍对这类路径采取保守限制。
 - U02 以合成文本核验换行、制表符和带空格的目录，避免把两行自动拼成另一条名称。另核对设备名后含非普通空白时的待办导入提醒。点击重名提示和恢复原名前复核当前试填页与目标。
+
+## 本地搜索离屏交互回归
+
+`4f73f74d` 和 `797012bb` 新增 [8 条 GPUI TestPlatform 用例](../../apps/ui/src/local_search/fixture.rs)。在已有离线测试依赖的环境运行以下命令。第一条 8 项通过，第二条复跑普通本地搜索用例 35 项通过，后者已包含在前面界面测试的范围内。
+
+```powershell
+pwsh -NoProfile -File tools/test-todo-ui.ps1 -Suite Search
+cargo test --locked --offline -p highlighter-native --bin highlighter-native -- local_search:: --test-threads=1
+```
+
+测试挂载[本地搜索生产视图](../../apps/ui/src/local_search.rs)，使用 620 × 420 逻辑像素、合成搜索结果、固定外观和预设图标缓存。两个临时目录各生成一份同名的 `合同.json`，走文件身份核对和异步预览读取。试填页的剪贴板用例只操作 TestPlatform 内存数据。
+
+- D03 按住第二行暂存按钮时，按 Ctrl+Shift+A 暂存第一行，再松开鼠标。仅第一行入篮。切换到第二行追加，展开清单移除第一行，确认剩余路径，再清空。
+- U02 通过重名提示跳到另一行、键入试填名、上下切换并恢复原名。另按住「恢复原名」后切换文件再松手，确认不会撤销新一行的试填。逐次按 Esc 返回文件篮和搜索框，核对原始路径顺序及内容。Ctrl+C、Ctrl+X 和多行粘贴被拦截，单行粘贴生效，关闭重开后试填消失。另直接传入 128 条合成路径，在首行按 ↑ 滚到末行，点重名提示返回首行。
+- D06 在 `{"a":100,"a":100}` 的原文中查找 `:100` 有两处。切换排版后原查询命中为零，改查 `: 100` 恢复两处。关闭查找后焦点回到原搜索框。修复前 8 项里 2 项失败，重复 Space 关掉刚打开的预览，重复 Esc 连续退出查找和预览。修复后两种按键都需松开再按才会关闭下一层。
+
+未接入 Everything、Shell 图标、原生窗口或系统剪贴板。测试不覆盖真实输入法、Windows 自动重复速率、不同字体与缩放、读屏、原生拖放或跨进程交付。
 
 ## P01 合成容量复核
 
