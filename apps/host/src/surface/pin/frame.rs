@@ -168,63 +168,15 @@ impl Tile {
 
 struct Frame {
     tile: Tile,
-    dc: HDC,
-    bitmap: HBITMAP,
-    previous: HGDIOBJ,
-}
-impl Drop for Frame {
-    fn drop(&mut self) {
-        unsafe {
-            SelectObject(self.dc, self.previous);
-            DeleteObject(self.bitmap);
-            DeleteDC(self.dc);
-        }
-    }
+    bitmap: platform_win::MemoryBitmap,
 }
 
 impl Frame {
     fn new(dc: HDC, tile: Tile) -> Option<Self> {
-        let mut info = BITMAPINFO::default();
-        info.bmiHeader = BITMAPINFOHEADER {
-            biSize: size_of::<BITMAPINFOHEADER>() as u32,
-            biWidth: tile.w,
-            biHeight: -tile.h,
-            biPlanes: 1,
-            biBitCount: 32,
-            biCompression: BI_RGB,
-            ..Default::default()
-        };
         unsafe {
-            let mut pixels = null_mut();
-            let bitmap = CreateDIBSection(dc, &info, DIB_RGB_COLORS, &mut pixels, null_mut(), 0);
-            if bitmap.is_null() {
-                return None;
-            }
-            let source = CreateCompatibleDC(dc);
-            if source.is_null() || pixels.is_null() {
-                DeleteObject(bitmap);
-                if !source.is_null() {
-                    DeleteDC(source);
-                }
-                return None;
-            }
-            let previous = SelectObject(source, bitmap);
-            if previous.is_null() {
-                DeleteObject(bitmap);
-                DeleteDC(source);
-                return None;
-            }
-            let frame = Self {
-                tile,
-                dc: source,
-                bitmap,
-                previous,
-            };
-            tile.pixels(std::slice::from_raw_parts_mut(
-                pixels.cast(),
-                (tile.w * tile.h) as usize,
-            ));
-            Some(frame)
+            let (bitmap, pixels) = platform_win::MemoryBitmap::dib32(dc, tile.w, tile.h)?;
+            tile.pixels(std::slice::from_raw_parts_mut(pixels, (tile.w * tile.h) as usize));
+            Some(Self { tile, bitmap })
         }
     }
     fn paint(&self, target: HDC, a: Area) {
@@ -249,7 +201,7 @@ impl Frame {
                     continue;
                 }
                 unsafe {
-                    AlphaBlend(target, x, y, w, h, self.dc, sx, sy, sw, sh, blend);
+                    AlphaBlend(target, x, y, w, h, self.bitmap.dc(), sx, sy, sw, sh, blend);
                 }
             }
         }

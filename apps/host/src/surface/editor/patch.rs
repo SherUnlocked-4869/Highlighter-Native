@@ -16,53 +16,17 @@ fn rounded(width: i32, height: i32) -> (i32, i32) {
 }
 
 pub(super) struct Buffer {
-    dc: HDC,
-    bitmap: HBITMAP,
-    previous: HGDIOBJ,
+    bitmap: platform_win::MemoryBitmap,
     width: i32,
     height: i32,
     saved: i32,
     zoom: Option<Preview>,
 }
 
-impl Drop for Buffer {
-    fn drop(&mut self) {
-        unsafe {
-            SelectObject(self.dc, self.previous);
-            DeleteObject(self.bitmap);
-            DeleteDC(self.dc);
-        }
-    }
-}
-
 impl Buffer {
     fn allocate(display: HDC, width: i32, height: i32) -> Option<Self> {
-        unsafe {
-            let dc = CreateCompatibleDC(display);
-            if dc.is_null() {
-                return None;
-            }
-            let bitmap = CreateCompatibleBitmap(display, width, height);
-            if bitmap.is_null() {
-                DeleteDC(dc);
-                return None;
-            }
-            let previous = SelectObject(dc, bitmap);
-            if previous.is_null() {
-                DeleteObject(bitmap);
-                DeleteDC(dc);
-                return None;
-            }
-            Some(Self {
-                dc,
-                bitmap,
-                previous,
-                width,
-                height,
-                saved: 0,
-                zoom: None,
-            })
-        }
+        let bitmap = unsafe { platform_win::MemoryBitmap::compatible(display, width, height) }?;
+        Some(Self { bitmap, width, height, saved: 0, zoom: None })
     }
 }
 
@@ -85,7 +49,7 @@ impl Canvas {
             bottom: h,
         };
         let forwarded = self.notices.forwarded;
-        let _ = self.paint_layers(hwnd, buffer.dc, rect);
+        let _ = self.paint_layers(hwnd, buffer.bitmap.dc(), rect);
         // Notices become visible only if this frame is actually presented.
         buffer.zoom = Some(Preview {
             dpi: unsafe { GetDpiForWindow(hwnd) },
@@ -119,7 +83,7 @@ impl Canvas {
                 && preview.dpi == unsafe { GetDpiForWindow(hwnd) }
                 && unsafe {
                     BitBlt(
-                        display, dirty.left, dirty.top, width, height, buffer.dc, dirty.left,
+                        display, dirty.left, dirty.top, width, height, buffer.bitmap.dc(), dirty.left,
                         dirty.top, SRCCOPY,
                     )
                 } != 0
@@ -197,7 +161,7 @@ impl Canvas {
         }
         let buffer = slot.as_mut()?;
         unsafe {
-            let dc = buffer.dc;
+            let dc = buffer.bitmap.dc();
             let saved = SaveDC(dc);
             if saved == 0 {
                 return None;

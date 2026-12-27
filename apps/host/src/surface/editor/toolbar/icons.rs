@@ -531,67 +531,24 @@ impl Drawing {
 // Keep one atlas and scratch mask per drawing thread, replacing them on
 // monitor scale changes. Color and hover variants share the same slots.
 struct Atlas {
-    dc: HDC,
-    bitmap: HBITMAP,
-    previous: HGDIOBJ,
+    bitmap: platform_win::MemoryBitmap,
     bits: *mut u32,
     keys: [Option<Key>; SLOTS],
     next: usize,
     drawing: Drawing,
 }
-impl Drop for Atlas {
-    fn drop(&mut self) {
-        unsafe {
-            SelectObject(self.dc, self.previous);
-            DeleteObject(self.bitmap);
-            DeleteDC(self.dc);
-        }
-    }
-}
 impl Atlas {
     fn new(target: HDC, side: usize) -> Option<Self> {
-        let info = BITMAPINFO {
-            bmiHeader: BITMAPINFOHEADER {
-                biSize: size_of::<BITMAPINFOHEADER>() as u32,
-                biWidth: side as i32,
-                biHeight: -((side * SLOTS) as i32),
-                biPlanes: 1,
-                biBitCount: 32,
-                biCompression: BI_RGB,
-                ..Default::default()
-            },
-            ..Default::default()
-        };
-        unsafe {
-            let dc = CreateCompatibleDC(target);
-            if dc.is_null() {
-                return None;
-            }
-            let mut bits = null_mut();
-            let bitmap = CreateDIBSection(target, &info, DIB_RGB_COLORS, &mut bits, null_mut(), 0);
-            if bitmap.is_null() || bits.is_null() {
-                if !bitmap.is_null() {
-                    DeleteObject(bitmap);
-                }
-                DeleteDC(dc);
-                return None;
-            }
-            let previous = SelectObject(dc, bitmap);
-            if previous.is_null() {
-                DeleteObject(bitmap);
-                DeleteDC(dc);
-                return None;
-            }
-            Some(Self {
-                dc,
-                bitmap,
-                previous,
-                bits: bits.cast(),
-                keys: [None; SLOTS],
-                next: 0,
-                drawing: Drawing::new(side),
-            })
-        }
+        let width = i32::try_from(side).ok()?;
+        let height = i32::try_from(side.checked_mul(SLOTS)?).ok()?;
+        let (bitmap, bits) = unsafe { platform_win::MemoryBitmap::dib32(target, width, height) }?;
+        Some(Self {
+            bitmap,
+            bits,
+            keys: [None; SLOTS],
+            next: 0,
+            drawing: Drawing::new(side),
+        })
     }
     fn slot(&mut self, key: Key) -> Option<usize> {
         if let Some(index) = self.keys.iter().position(|v| *v == Some(key)) {
@@ -666,7 +623,7 @@ pub(super) fn paint(
                 rect.top + (height - size) / 2,
                 size,
                 size,
-                atlas.dc,
+                atlas.bitmap.dc(),
                 0,
                 slot as i32 * size,
                 size,
