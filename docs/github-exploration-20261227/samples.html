@@ -1,0 +1,453 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src data:; connect-src 'none'; form-action 'none'; base-uri 'none'">
+<title>实机复验样本 · 前三批 28 项 | Highlighter Native</title>
+<style>
+:root {
+  color-scheme: light dark;
+  --paper: #f6f7f3; --tile: #fff; --ink: #152630; --muted: #475a66;
+  --edge: #c7d3cf; --brand: #006555; --tint: #d9f3e7; --ring: #0059cf;
+  --flag: #ffdb66; --mono: "Cascadia Mono", Consolas, monospace;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --paper: #101a1f; --tile: #19272d; --ink: #f6faf8; --muted: #bdcfce;
+    --edge: #476265; --brand: #82ebcd; --tint: #1c3e37; --ring: #ffdb66;
+  }
+}
+* { box-sizing: border-box }
+html { scroll-padding-block: 1rem }
+body {
+  margin: auto; max-inline-size: 78rem; padding: 0 clamp(1rem, 4vw, 3.75rem) 2rem;
+  background: var(--paper); color: var(--ink); overflow-wrap: anywhere;
+  font: 1rem/1.7 "Segoe UI", "Microsoft YaHei UI", system-ui, sans-serif;
+}
+main { display: grid; grid-template-columns: minmax(0, 1fr) }
+h1, h2, h3, p, figure, pre, ol { margin: 0 }
+h1, h2, h3 { text-wrap: balance; line-height: 1.35 }
+h1 { font-size: clamp(2.2rem, 5.8vw, 4rem); letter-spacing: -.045em }
+h2 { font-size: clamp(1.35rem, 2.9vw, 1.9rem) }
+h3 { font-size: 1.07rem }
+code, pre, .index, .number, .id { font-family: var(--mono); font-variant-numeric: tabular-nums }
+pre { white-space: pre-wrap; overflow-wrap: anywhere; user-select: all; font-size: 1rem }
+p, figcaption, footer { color: var(--muted); max-inline-size: 58em }
+p b, figcaption strong, footer strong { color: var(--ink) }
+.caption { font-size: .93rem; margin-block-start: .65rem }
+a { color: var(--brand); text-underline-offset: .22em }
+nav, .rail, .tools { display: flex; align-items: center; flex-wrap: wrap; gap: .6rem 1.15rem }
+.rail { justify-content: space-between; padding-block: 1.25rem; border-block-end: 2px solid var(--ink) }
+.wordmark { display: flex; align-items: center; gap: .7rem; font-size: 1.05rem; font-weight: 700 }
+.index { font-size: .875rem; color: var(--muted); letter-spacing: .08em }
+.intro { padding-block: clamp(2rem, 5vw, 4rem) 1.5rem }
+.intro p { margin-block-start: 1rem }
+mark { background: var(--flag); color: #142329; padding: .03em .25em; border-radius: .14em }
+nav a, summary { padding: .5rem 0; min-inline-size: 2rem; min-block-size: 2.6rem }
+nav { padding-block-end: 1.4rem }
+section { border-block-start: 1px solid var(--edge); padding-block: clamp(1.7rem, 4vw, 3rem) }
+section > p { margin-block: .55rem 1.15rem }
+.number { color: var(--brand); font-size: 1rem; margin-inline-end: .85rem; letter-spacing: .04em }
+.id { font-size: .88rem; font-weight: 500; color: var(--brand); margin-inline-start: .85rem }
+.grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 19rem), 1fr)); gap: 1rem }
+.grid > * { min-inline-size: 0 }
+.card { border: 1px solid var(--edge); background: var(--tile); padding: clamp(.8rem, 2.5vw, 1.5rem); border-radius: .75rem }
+.card > * + * { margin-block-start: .8rem }
+.tools { margin-block: .85rem }
+.control { display: flex; gap: .75rem; align-items: center; max-inline-size: 100% }
+.control label { flex: none }
+.control input { flex: 1 1 auto }
+input, select, button, .download {
+  color: inherit; font: inherit; min-block-size: 2.75rem;
+  background-color: var(--tile); border: 1px solid var(--muted); padding: .4rem .8rem;
+  border-radius: .44rem; min-inline-size: 0; max-inline-size: 100%;
+}
+input { inline-size: 16rem }
+button, select, summary, .download { cursor: pointer }
+button, .download { font-weight: 600; text-decoration: none; display: inline-block }
+button, .download:hover { color: var(--tile); background: var(--brand); border-color: var(--brand) }
+button:hover { text-decoration: underline; text-underline-offset: .2em }
+summary { color: var(--brand); font-weight: 600 }
+:focus-visible { outline: 3px solid var(--ring); outline-offset: 3px }
+.skip:not(:focus) { position: absolute; clip-path: inset(50%); inline-size: 1px; block-size: 1px; overflow: hidden }
+.skip:focus { position: fixed; inset: 1rem auto auto 1rem; z-index: 5; padding: .7rem; background: var(--tile) }
+.wrap { overflow: auto; container-type: inline-size; max-inline-size: 100%; border: 1px solid var(--edge); border-radius: .75rem }
+table { border-spacing: 0; inline-size: 100%; background: var(--tile) }
+caption { font-size: .94rem; color: var(--muted); text-align: start; padding: .75rem 1rem; background: var(--tile) }
+th, td { padding: .8rem 1.1rem; text-align: start; border-block-start: 1px solid var(--edge); vertical-align: middle }
+thead { position: sticky; inset-block-start: 0; z-index: 2; background: var(--tint) }
+tbody th { position: sticky; inset-inline-start: 0; background: var(--tile); white-space: nowrap }
+.sample { color-scheme: light; --ink: #111; --tile: white; --edge: #8e979c; --tint: #edf1f2; --muted: #34454d; color: var(--ink); background: white }
+.sample table { font: 1.32rem/1.6 var(--mono), "Microsoft YaHei UI", sans-serif; table-layout: fixed; min-inline-size: 19rem }
+.sample th, .sample td { font-weight: 500; text-align: center; border-inline-end: 1px solid var(--edge); padding: .55rem .8rem }
+.sample tr > :last-child { border-inline-end: 0 }
+.sample caption { font: .94rem/1.7 "Microsoft YaHei UI", system-ui, sans-serif }
+.scan { display: flex; justify-content: space-evenly; flex-wrap: wrap; align-items: center; padding: 1rem 0; gap: 1rem; border-radius: .75rem; border: 1px solid var(--edge) }
+.scan figure { text-align: center }
+canvas { display: block; max-inline-size: 100%; block-size: auto; margin: auto; image-rendering: pixelated }
+.scan figcaption { color: var(--muted); margin: 0; font: 1rem/1.7 var(--mono) }
+.chips { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: .35rem; text-align: center }
+.chips div { font: clamp(.78rem, 3vw, 1rem)/1.7 var(--mono); padding-block: 2.5rem; color: #fff; border: 1px solid #68767e; background: #000 }
+.chips div:nth-child(2) { background: #fff; color: #000 }
+.chips div:nth-child(3) { background: #e01e80; color: #000 }
+.plot { display: block; background: white; inline-size: 100%; border: 1px solid #98a8ae }
+.ruler { display: grid; place-items: center; background: #f0f5f6; border: 1px solid #98a8ae; overflow: auto }
+.value { display: inline-block; padding: .36em .58em; color: var(--ink); background: var(--tint); border-radius: .25em; user-select: all }
+.samples { display: flex; flex-wrap: wrap; gap: .5rem }
+.long { padding: 0; margin-block-start: 1rem; color-scheme: light; background: #fff; color: #182738; list-style-position: inside; font: 1.25rem/1.55 var(--mono), "Microsoft YaHei UI", sans-serif }
+.long li { border-inline-start: .45rem solid #006555; padding: 1.8rem 1rem; border-block-end: 1px solid #ced6dc }
+.long li:nth-child(even) { background: #f3f6fa }
+.long li:nth-child(7n) { border-color: #b95314; background: #fff2d6 }
+.long li::marker { font-weight: 700 }
+#summary { color: var(--brand); font-weight: 650 }
+.ledger { max-block-size: min(75vh, 50rem); scroll-padding-block-start: 5rem }
+.ledger th { vertical-align: top }
+.ledger td { vertical-align: top }
+.ledger small { display: block; font-size: .91rem; margin-block-start: .25rem; color: var(--muted) }
+.ledger :is(select, input) { inline-size: 100%; font-size: .97rem }
+.ledger tbody tr:focus-within > * { background-color: var(--tint) }
+.ledger label { display: block; font-size: .85rem; padding-block-end: .22rem }
+.ledger thead th:first-child { inline-size: 7.15rem }
+.ledger thead th:nth-child(3) { inline-size: 9rem }
+.ledger thead th:last-child { inline-size: 24% }
+.ledger tr[hidden] { display: none }
+.none { padding: 1.25rem; background: var(--tile) }
+@container (width < 47rem) {
+  .ledger table, .ledger tbody, .ledger tr, .ledger th, .ledger td, .ledger caption { display: block }
+  .ledger thead { display: none }
+  .ledger tbody th { inset-block-start: 0; background: var(--tint); z-index: 1 }
+  .ledger td { padding-block: .45rem; border: 0 }
+  .ledger td:last-child { padding-block-end: 1.15rem }
+}
+@media (pointer: coarse) { nav a, summary, button, select, input, .download { min-block-size: 3rem } }
+footer { border-block-start: 2px solid var(--ink); max-inline-size: none; padding-block: 1.25rem; font-size: .93rem }
+@media print {
+  :root { color-scheme: light; --paper: white; --tile: white; --ink: black; --muted: #222; --tint: #eef2ef; --brand: #004840 }
+  .wrap { overflow: visible; max-block-size: none }
+  .card, .scan, tr, h2 { break-inside: avoid }
+  nav, button, .download, .skip { display: none }
+  .chips, .scan { print-color-adjust: exact }
+  thead, tbody th { position: static }
+}
+</style>
+</head>
+<body>
+<header>
+  <a class="skip" href="#sheet">跳至复验记录</a>
+  <div class="rail">
+    <div class="wordmark">
+      <svg width="36" height="36" viewBox="0 0 36 36" aria-hidden="true">
+        <rect width="36" height="36" rx="9" fill="#006555"/>
+        <path d="M7 26H26L22 31H6Z" fill="#ffdb66"/>
+        <path d="M11 18L23 6L29 12L17 24L10 25Z" fill="white"/>
+        <path d="M12 17L18 23" stroke="#006555" stroke-width="2"/>
+      </svg>
+      <span lang="en">Highlighter Native</span>
+    </div>
+    <span class="index">WIN 11 / 2026.12.27</span>
+  </div>
+  <div class="intro">
+    <h1>实机复验样本</h1>
+    <p>先在「设置 → 关于与更新」确认构建号。<mark>0.9.4.8 不含这 28 项</mark>，请在包含新改动的版本上试用。</p>
+    <p>用下方的合成内容截图、划词或手动复制，按编号记录结果。页面离线运行，不调用应用，不读写剪贴板。刷新或关闭前请下载需要保留的记录。</p>
+  </div>
+  <nav aria-label="样本目录">
+    <a href="#table">表格</a><a href="#codes">多码</a><a href="#picture">颜色与距离</a>
+    <a href="#words">文本</a><a href="#files">本地文件</a><a href="#long">长图与录屏</a>
+    <a href="#sheet">28 项复验记录 ↓</a>
+  </nav>
+  <noscript><p>二维码、长页和记录表需要 JavaScript。其余样本可直接选用。</p></noscript>
+</header>
+<main>
+<section id="table">
+  <h2><span class="number">01</span>表格里有几个编号？<span class="id">R01 · F06</span></h2>
+  <p>分别框选两个表的表头和数据。第一张用「下一处」查疑似合并，再选部分单元格导出。第二张选中编号列检查重号和空值，开启「行列跟读」后用 Shift 和方向键扩选。</p>
+  <div class="grid">
+    <div>
+      <div class="wrap sample" tabindex="0" role="region" aria-labelledby="cap1">
+        <table><caption id="cap1">甲表 · 三行六个值</caption>
+          <thead><tr><th scope="col">编号</th><th scope="col">数量</th></tr></thead>
+          <tbody>
+            <tr><th scope="row">A001</th><td>10</td></tr>
+            <tr><th scope="row">B002</th><td>20</td></tr>
+            <tr><th scope="row">C003</th><td>30</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <p class="caption">若 OCR 已读出全部六个值，组表不应误删其中任何一个。导出局部时，不应带入选区外的值。</p>
+    </div>
+    <div>
+      <div class="wrap sample" tabindex="0" role="region" aria-labelledby="cap2">
+        <table><caption id="cap2">乙表 · 编号需唯一，数量允许重复</caption>
+          <thead><tr><th scope="col">行名</th><th scope="col">编号</th><th scope="col">数量</th></tr></thead>
+          <tbody>
+            <tr><th scope="row">甲</th><td>001</td><td>10</td></tr>
+            <tr><th scope="row">乙</th><td></td><td>10</td></tr>
+            <tr><th scope="row">丙</th><td>001</td><td>20</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <p class="caption">编号 001 出现两次，乙行编号为空。工作簿保留前导零。跟读提示应随活动格移动，复制结果保持不变。</p>
+    </div>
+  </div>
+</section>
+<section id="codes">
+  <h2><span class="number">02</span>一张图里的三个码<span class="id">R03</span></h2>
+  <p>将整块白底一起框入。对照位置，试数字键选码、回车确认及「继续查找」。选定前不应复制或跳转。最后一个是虚构的无线网络标记，内容应先隐藏，无需连接。</p>
+  <div class="scan sample">
+    <figure><canvas id="codeA" width="232" height="232" role="img" aria-label="明文 A 的二维码">A</canvas><figcaption>A</figcaption></figure>
+    <figure><canvas id="codeB" width="232" height="232" role="img" aria-label="明文 B 的二维码">B</canvas><figcaption>B</figcaption></figure>
+    <figure><canvas id="codeWIFI" width="232" height="232" role="img" aria-label="虚构无线网络标记的二维码">WIFI:S:demo;;</canvas><figcaption>WIFI:S:demo;;</figcaption></figure>
+  </div>
+</section>
+<section id="picture">
+  <h2><span class="number">03</span>颜色、线条和距离<span class="id">V05 · U05 · V06</span></h2>
+  <p>在未标注的静态截图里用取色的 C 键比较两点。再把图表存入截图历史，打开普通单图，试「按颜色看」。测量时请选十字线的中心。</p>
+  <div class="grid">
+    <figure class="card">
+      <h3>取纯色区域</h3>
+      <div class="chips"><div>#000000</div><div>#FFFFFF</div><div>#E01E80</div></div>
+      <figcaption>避开文字和边缘。黑白为 <strong>21∶1</strong>，同色为 1∶1。白与玫红理论值略低于 4.5，即使显示接近 4.50 也不应误判达标。以实际取到的色值为准。</figcaption>
+    </figure>
+    <figure class="card">
+      <h3>点图例，再按住对照</h3>
+      <svg class="plot" role="img" viewBox="0 0 320 176">
+        <title>红色实线和青绿色虚线在两处交叉，文字甲与实线同色</title>
+        <g stroke="#e2e8ea" fill="none"><path d="M20 60H300 M20 90H300 M20 120H300 M20 150H300"/></g>
+        <g fill="none" stroke-width="5">
+          <path stroke="#c0393c" d="M20 25H68 M20 130L100 75L190 65L300 135"/>
+          <path stroke="#007768" stroke-dasharray="9 4" d="M178 25H226 M20 70L100 125L190 125L300 68"/>
+        </g>
+        <g font-size="16" font-family="Microsoft YaHei UI,sans-serif">
+          <text x="80" y="31" fill="#c0393c">甲</text>
+          <text x="238" y="31" fill="#007768">乙</text>
+        </g>
+      </svg>
+      <figcaption>点红色实线，红色的「甲」也应突出。交点只认最上层的可见颜色。复制成品不应带走高亮。</figcaption>
+    </figure>
+    <figure class="card">
+      <h3>更多 → 量间距</h3>
+      <div class="ruler">
+        <svg width="210" height="150" viewBox="0 0 210 150" role="img">
+          <title>左上与右下两个十字中心相差水平 120、垂直 90 个 CSS 像素</title>
+          <path d="M45.5 30.5H165.5V120.5Z" stroke="#527e88" stroke-dasharray="3 5" fill="none"/>
+          <path d="M45.5 17V44 M32 30.5H59 M165.5 107V134 M152 120.5H179" stroke="#091720" stroke-width="3"/>
+          <path d="M45 30h1v1h-1z M165 120h1v1h-1z" fill="#ffdb66"/>
+        </svg>
+      </div>
+      <figcaption>在系统缩放和浏览器缩放均为 100% 时，水平、垂直、直线约为 <strong>120、90、150</strong> 个物理像素。其他倍率随实际画面变化，方向键可微调一点。</figcaption>
+    </figure>
+  </div>
+</section>
+<section id="words">
+  <h2><span class="number">04</span>时间、单位和容易看漏的字符<span class="id">R05 · U03 · T01–03 · T06</span></h2>
+  <p>用鼠标选择下方单个值或整段样本。复制操作由你完成。只有在你愿意将这些合成内容发给已配置服务时，才在应用中主动使用 AI 分析或翻译。</p>
+  <div class="grid">
+    <article class="card">
+      <h3>划词浮条</h3>
+      <div class="samples"><code class="value">5 MiB</code><code class="value">1.5 h</code><code class="value">5m</code></div>
+      <p>前两项应能换为 <b>5.24288 MB</b> 和 <b>90 min</b>。最后一项单位有歧义，浮条应保留普通操作。</p>
+    </article>
+    <article class="card">
+      <h3>换成本地时间</h3>
+      <div class="samples"><code class="value">2026-12-31 18:30 UTC</code><code class="value">1798741800123</code></div>
+      <p>在剪贴板「查看全文」选取一项，纯数字选毫秒。UTC+08:00 对应 2027 年 1 月 1 日 02:30，第二项还应有 <b>00.123 秒</b>。</p>
+    </article>
+    <article class="card">
+      <h3>待办时间依据</h3>
+      <pre>明天 17:00 前交甲表。
+明天 17:00 前交乙表。
+下周五核对数量。</pre>
+      <p>若分析给出 17:00，查看前两处原句。改掉截止时间后，不再显示旧依据。另用月底日期试算每月重复，取消时不产生新任务。</p>
+    </article>
+  </div>
+  <div class="grid" style="margin-block-start:1rem">
+    <article class="card">
+      <h3>原文甲</h3>
+      <pre id="firstText">订单 A-01
+{name} 付款 15 元，备注 %s
+交付日期待确认</pre>
+    </article>
+    <article class="card">
+      <h3>改文乙</h3>
+      <pre id="secondText">订单&#160;A-01
+{name} 付款 150 元，备注
+交付&#8203;日期
+待确认</pre>
+    </article>
+  </div>
+  <p class="caption">各复制一次，在剪贴板「合并」中先选甲再选乙，点「比较」和「显示空白」。乙中订单后有不换行空格，「交付」后有零宽空格，还增加一个换行。分段翻译时可对照甲的实际送出内容，人为将 15 改为 150 并去掉 %s，检查提示是否更新。</p>
+</section>
+<section id="files">
+  <h2><span class="number">05</span>同名文件和 JSON 原文<span class="id">D01 · D03 · D06 · U02 · P01</span></h2>
+  <p>下载两份文件并放入不同的本地测试目录。两个下载都建议命名为 <code>hn-sample.json</code>，浏览器若自动加序号，可在不同测试目录里手动改回同名。避免覆盖任何原有文件。</p>
+  <div class="card">
+    <pre id="jsonText">{"id":9007199254740993,"id":7,"amount":1.2300e+04,"unit":"\u5143"}</pre>
+    <div class="tools">
+      <a class="download" id="jsonA" download="hn-sample.json">下载甲 · 重复键 JSON</a>
+      <a class="download" id="jsonB" download="hn-sample.json">下载乙 · 同名 JSON</a>
+    </div>
+    <p>在本地搜索用 Space 打开甲，切换排版，Ctrl+F 查找 <code>"id"</code>。两个键、大整数、指数和转义拼写都应保留。乙为独立的对照文件。</p>
+    <p>按目录分两次暂存。在「已选」确认两个路径，试填不同名称再撤回，磁盘文件应保持不变。将整组复制到空的测试目录前先核对重名处理。隐藏再打开搜索时，检查当前词和选择。</p>
+  </div>
+</section>
+<section id="long">
+  <h2><span class="number">06</span>长图与录屏<span class="id">V01 · F03 · R02 · V07 · V09 · F05</span></h2>
+  <p>展开下方编号，滚动截取一段长图。核对分页 PDF 是否有遗漏、长贴图末页交界是否跟随实际位移。保存到历史后尝试识别末行的 SN 编号，比较仔细识别前后的命中。</p>
+  <details class="card">
+    <summary>展开 84 行练习页 · 每七行一组</summary>
+    <ol class="long" id="strip"></ol>
+    <a href="#long">回到长图说明</a>
+  </details>
+  <p class="caption"><b>录屏复验</b>　将上面的滚动操作与几段静止画面交替，使用带音轨和至少两个标记的测试项目。先试听「只找无声且静止」的候选。仅在测试项目上移除，核对剪辑后的章节时间、原片标记间隔和一次撤销。页面自身不录制、不发声。</p>
+</section>
+<section>
+  <h2 id="sheet" tabindex="-1"><span class="number">07</span>28 项复验记录</h2>
+  <p id="hint">各项初始均为待复验。备注只写脱敏现象，勿填真实文件路径、凭据或用户内容。记录仅在当前页面内保留，下载的纯文本包含全部 28 项。</p>
+  <div class="tools">
+    <div class="control"><label for="version">实测构建号</label><input id="version" type="text" maxlength="64" autocomplete="off" aria-describedby="hint"></div>
+    <div class="control"><label for="filter">查看</label><select id="filter" autocomplete="off">
+      <option value="">全部状态</option><option>待复验</option><option>已确认</option><option>有问题</option>
+    </select></div>
+    <button id="export" type="button">下载复验记录</button>
+  </div>
+  <div class="tools"><span id="summary" role="status" aria-atomic="true"></span></div>
+  <div class="wrap ledger" role="region" aria-labelledby="ledgerTitle" tabindex="0">
+    <table>
+      <caption id="ledgerTitle">前三批原始顺序 · A 组 8 项，B 组 10 项，C 组 10 项</caption>
+      <thead><tr><th scope="col">编号</th><th scope="col">操作与核对点</th><th scope="col">实测结果</th><th scope="col">问题记录</th></tr></thead>
+      <tbody id="entries"></tbody>
+    </table>
+    <p id="none" class="none" hidden>此状态下没有记录。切换「查看」可回到全部状态。</p>
+  </div>
+</section>
+</main>
+<footer><strong>Highlighter Native</strong>　合成样本只用于辅助复验。实际反馈请同时注明构建号、显示缩放和复现步骤。　<a href="#sheet">回到复验记录</a></footer>
+<script>
+"use strict";
+const byId = id => document.getElementById(id);
+
+// 与宿主和 GPUI 测试使用同一批合成码。每行 21 位，四周各留四个模块。
+const matrices = {
+  A: [0x1fcb7f, 0x104e41, 0x175b5d, 0x174a5d, 0x17455d, 0x104141, 0x1fd57f, 0x1b00, 0x1dfec4, 0x161046, 0xbcd11, 0xb1844, 0x6d155, 0x12aa, 0x1fd6ef, 0x105fb8, 0x175aed, 0x174c46, 0x175911, 0x105046, 0x1fdd57],
+  B: [0x1fdf7f, 0x105541, 0x17505d, 0x175e5d, 0x17415d, 0x105a41, 0x1fd57f, 0xf00, 0x19ca2f, 0x10372b, 0x2527c, 0x1730d5, 0xafdc7, 0x1dc7, 0x1fcd82, 0x105b2a, 0x17567f, 0x174b2b, 0x17467c, 0x1054d4, 0x1fddc5],
+  WIFI: [0x1fc17f, 0x104541, 0x17475d, 0x17555d, 0x17595d, 0x104a41, 0x1fd57f, 0x0, 0x18e218, 0xfb5c1, 0x12510e, 0x6369f, 0x14fead, 0x12be, 0x1fd9a2, 0x1056ef, 0x174467, 0x174ae0, 0x174757, 0x105294, 0x1fd67a]
+};
+for (const [id, bits] of Object.entries(matrices)) {
+  const ctx = byId("code" + id).getContext("2d");
+  ctx.fillStyle = "#fff";
+  ctx.fillRect(0, 0, 232, 232);
+  ctx.fillStyle = "#000";
+  bits.forEach((row, y) => {
+    for (let x = 0; x < 21; x++) {
+      if (row & (1 << (20 - x))) ctx.fillRect(32 + x * 8, 32 + y * 8, 8, 8);
+    }
+  });
+}
+function make(tag, text) {
+  const node = document.createElement(tag);
+  node.textContent = text;
+  return node;
+}
+for (let i = 0; i < 84; ++i) {
+  const group = Math.floor(i / 7) + 1;
+  const description = i % 7 === 6 ? "本组到此结束" : "校样 " + group + " 组 · 第 " + (i % 7 + 1) + " 行";
+  byId("strip").append(make("li", "SN-" + (15001 + i) + "　" + description));
+}
+const dataLink = text => "data:application/json;charset=utf-8," + encodeURIComponent(text + "\n");
+byId("jsonA").href = dataLink(byId("jsonText").textContent);
+byId("jsonB").href = dataLink('{"id":8,"amount":25,"unit":"元"}');
+
+const source = [
+  ["A01","R01","识别表格点「下一处」，可另查某一列空值重号。","用真实表头、跨行与前导零核对工作簿。"],
+  ["A02","D01","本地搜索「复制文件」写文件列表，「复制路径」写文本。","登录后首次复制、竞争与外部粘贴。"],
+  ["A03","D06","Space 预览原始 JSON，可选排版。Ctrl+F 只查当前预览。","实际编码、输入法及长行滚动。"],
+  ["A04","R02","点历史识别范围，单张仔细识别，看完再替换。","真实小字命中、长图分带与取消。"],
+  ["A05","D02","游戏模式提示双击回主窗。4 张起分层列出穿透贴图。","多屏菜单、悬停指示和键盘归焦。"],
+  ["A06","V07","「空闲片段」联合查静音与静止，逐处试听，勾选后整批移除。","真实分轨、轻声、动作、取消与撤销。"],
+  ["A07","P01","隐藏搜索面板时清理其他查询的缓存，保留当前词和附件选择。","真实 Everything 重开首行与常驻内存。"],
+  ["A08","P02","普通截图预览 Esc 取消解码，随后处理最后一次选择。","4K 首帧、连续切图和资源占用。"],
+  ["B01","T01","待办转入「核对时间」回看勾选范围中的原句和推算时刻。","真实模型与跨日通知的含义。"],
+  ["B02","D03","跨关键词「暂存」，「已选 N」整批复制或拖出。","真实拖放目标、文件变化及隐藏超时。"],
+  ["B03","V01","单选竖长图「导出 PDF → 按宽分页」，校正切口。","实际打印、窄图、重名和权限。"],
+  ["B04","R03","多码按位置选，支持键盘与继续查找，敏感码先隐藏。","真实旋转、模糊码和屏幕边缘布局。"],
+  ["B05","T03","剪贴板「合并」勾两条纯文本后比较，定位空白和换行。","长文滚动、复杂字符与焦点。"],
+  ["B06","T02","翻译对照检查实际送出的数字、常见单位及占位符。","真实译文、手改和换段后的提示。"],
+  ["B07","R04","查看各版本「相关待办」，手动清理可排除关联截图。","与待办并发保存及数据目录切换。"],
+  ["B08","V02","历史勾选 2–9 张「拼成一张」，核对编号、说明和 PNG。","字体、遮挡成品及另存对话框。"],
+  ["B09","U03","文字详情选中会期或时间戳「换成本地时间」。","本机时区、跨日、回拨与复制。"],
+  ["B10","U05","普通单图「按颜色看」，点图例，按住对照成品。","细线、缩放、滚动后取点。"],
+  ["C01","F03","长贴图翻页后按实际位移在边缘短暂提示交界。","反向、末页与切换焦点。"],
+  ["C02","F06","表格预览「行列跟读」随活动格变化。","窄窗、键盘扩选和屏幕可读性。"],
+  ["C03","T06","「设置重复」查看若现在完成后的日期和最早提醒。","实际完成、通知与保存冲突。"],
+  ["C04","D08","快捷键「需处理」筛选和定位同键、未保存、注册失败等状态。","真实注册冲突、暂停与清除。"],
+  ["C05","V05","未标注静态截图取色时按 C，锁定两色后按 Ctrl+Enter。","混合缩放、取点与私密复制。"],
+  ["C06","R05","完整带单位的选文在划词浮条显示本地换算。","外部应用、浮条空间和 Shift 复制。"],
+  ["C07","V06","截图「更多 → 量间距」，方向键逐个物理像素调整。","不同显示器上选点、重选及边缘。"],
+  ["C08","V09","录屏「复制章节时间」，核对当前剪辑并改本次标题。","另存成片时间与外部粘贴结果。"],
+  ["C09","F05","录屏「标记间隔」按原片比较相邻标记，可选基准。","暂停、标记密集、长项目与换项目。"],
+  ["C10","U02","单行或整组「检查名称」试填目标目录和文件名。","系统输入法、外部目标限制及撤销试填。"]
+];
+const statuses = ["待复验", "已确认", "有问题"];
+const filter = byId("filter");
+const version = byId("version");
+function field(cell, control, id, label) {
+  const title = make("label", id + " " + label);
+  title.htmlFor = control.id = id + "-" + control.localName;
+  control.autocomplete = "off";
+  cell.append(title, control);
+  return control;
+}
+const rows = source.map(([order, id, action, check]) => {
+  const row = byId("entries").insertRow();
+  const th = make("th", order + " · " + id);
+  th.scope = "row";
+  row.append(th);
+  row.insertCell().append(action, make("small", "核对 " + check));
+  const result = field(row.insertCell(), document.createElement("select"), id, "结果");
+  statuses.forEach(label => result.add(new Option(label, label)));
+  const note = field(row.insertCell(), document.createElement("input"), id, "备注");
+  note.maxLength = 220;
+  result.addEventListener("change", () => {
+    refresh();
+    if (row.hidden) {
+      const next = rows.find(r => !r.row.hidden && r.row.rowIndex > row.rowIndex)
+        || rows.find(r => !r.row.hidden);
+      (next ? next.result : filter).focus();
+    }
+  });
+  return { order, id, action, check, row, result, note };
+});
+function refresh() {
+  let visible = 0;
+  const counts = new Map(statuses.map(s => [s, 0]));
+  for (const { row, result } of rows) {
+    row.hidden = filter.value !== "" && filter.value !== result.value;
+    if (!row.hidden) visible++;
+    counts.set(result.value, counts.get(result.value) + 1);
+  }
+  byId("none").hidden = visible !== 0;
+  byId("summary").textContent = statuses.map(s => s + " " + counts.get(s)).join("　") + "　当前显示 " + visible + " 项";
+}
+filter.addEventListener("change", refresh);
+window.addEventListener("pageshow", refresh);
+refresh();
+byId("export").addEventListener("click", () => {
+  const lines = ["Highlighter Native · 前三批实机复验", "实测构建号　" + (version.value.trim() || "未填写"), ""];
+  for (const entry of rows) {
+    lines.push([entry.order, entry.id, entry.result.value, entry.action].join("　"), "核对　" + entry.check);
+    if (entry.note.value.trim()) lines.push("备注　" + entry.note.value.trim());
+    lines.push("");
+  }
+  const blob = new Blob(["\uFEFF", lines.join("\r\n")], { type: "text/plain;charset=utf-8" });
+  const link = document.createElement("a");
+  link.href = URL.createObjectURL(blob);
+  link.download = "highlighter-checklist.txt";
+  link.click();
+  setTimeout(() => URL.revokeObjectURL(link.href), 30000);
+});
+</script>
+</body>
+</html>
