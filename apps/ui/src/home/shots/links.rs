@@ -7,10 +7,35 @@ use platform_win::{locale::pick, tr_format};
 pub(super) struct Inspector {
     item: Item,
     titles: bool,
-    data: Option<Result<Vec<CaptureLink>, String>>,
+    data: Option<Lookup>,
     task: Option<gpui::Task<()>>,
     ticket: Arc<()>,
     page: usize,
+}
+
+enum Lookup {
+    Stale,
+    Failed(String),
+    Found(Vec<CaptureLink>),
+}
+
+impl Lookup {
+    fn read(
+        mut current: impl FnMut() -> bool,
+        load: impl FnOnce() -> Result<Vec<CaptureLink>, String>,
+    ) -> Self {
+        if !current() {
+            return Self::Stale;
+        }
+        let result = load();
+        if !current() {
+            return Self::Stale;
+        }
+        match result {
+            Ok(links) => Self::Found(links),
+            Err(reason) => Self::Failed(reason),
+        }
+    }
 }
 
 pub(super) fn summary(links: &[CaptureLink]) -> String {
@@ -56,14 +81,10 @@ impl Gallery {
         let task = cx.spawn(async move |this, cx| {
             let result = cx
                 .background_spawn(async move {
-                    if !snapshot.references_current() {
-                        return Err(tr("截图版本已变更或损坏，请刷新").to_owned());
-                    }
-                    let links = capture_links(std::slice::from_ref(&snapshot), titles)?;
-                    if !snapshot.references_current() {
-                        return Err(tr("截图版本已变更或损坏，请刷新").to_owned());
-                    }
-                    Ok(links)
+                    Lookup::read(
+                        || snapshot.references_current(),
+                        || capture_links(std::slice::from_ref(&snapshot), titles),
+                    )
                 })
                 .await;
             let _ = this.update(cx, |this, cx| {
@@ -110,8 +131,20 @@ impl Gallery {
                     "正在核對待辦…",
                 )))
             }
-            Some(Err(reason)) => body = body.child(note(failure(reason)).text_color(rgb(0xb42318))),
-            Some(Ok(all)) => {
+            Some(Lookup::Stale) => {
+                body = body.child(
+                    note(pick(
+                        "截图版本已变化或无法读取。请返回并刷新列表，再选择要核对的截图。",
+                        "The capture has changed or is unavailable. Refresh the list and select the capture again.",
+                        "截圖版本已變更或無法讀取。請返回並重新整理清單，再選擇要核對的截圖。",
+                    ))
+                    .text_color(rgb(0xb42318)),
+                );
+            }
+            Some(Lookup::Failed(reason)) => {
+                body = body.child(note(failure(reason)).text_color(rgb(0xb42318)))
+            }
+            Some(Lookup::Found(all)) => {
                 body = body.child(div().py_2().child(summary(all)));
                 for v in 0..view.item.version_count() {
                     let Some(version) = view.item.version_at(v) else {
@@ -200,19 +233,38 @@ impl Gallery {
                 }
             }
         }
-        if view.data.is_some() {
+        if let Some(data) = &view.data {
             let ticket = view.ticket.clone();
-            buttons = buttons.child(
-                control("links-refresh", "刷新", false).on_click(cx.listener(
-                    move |this, e: &gpui::ClickEvent, w, cx| {
-                        if let Some(s) = &this.linked
-                            && current_click(e.click_count(), &ticket, &s.ticket)
-                        {
+            let stale = matches!(data, Lookup::Stale);
+            let label = if stale {
+                pick(
+                    "返回并刷新列表",
+                    "Back and refresh list",
+                    "返回並重新整理清單",
+                )
+            } else {
+                "刷新"
+            };
+            buttons = buttons.child(control("links-refresh", label, false).on_click(cx.listener(
+                move |this, e: &gpui::ClickEvent, w, cx| {
+                    if let Some(s) = &this.linked
+                        && current_click(e.click_count(), &ticket, &s.ticket)
+                    {
+                        if stale {
+                            // Refreshing a frozen snapshot cannot discover a new version.
+                            // Drop the inspector before refreshing, and let the user reselect.
+                            this.linked = None;
+                            this.force_refresh = true;
+                            this.refresh_pending = true;
+                            this.refresh(false, cx);
+                            w.focus(&this.focus, cx);
+                            cx.notify();
+                        } else {
                             this.inspect_links(s.item.clone(), s.titles, w, cx);
                         }
-                    },
-                )),
-            );
+                    }
+                },
+            )));
         }
         div().flex_1().min_h_0().flex().flex_col().gap_2().track_focus(&self.focus)
             .capture_key_down(cx.listener(Self::key))
@@ -220,6 +272,23 @@ impl Gallery {
             .child(note(pick("仅核对已保存的待办与现存版本。未保存的草稿和已失效的引用不计入。","Only saved tasks pointing to existing versions count. Drafts and expired links are excluded.","僅核對已儲存的待辦與現存版本。未儲存的草稿和已失效的引用不計入。")))
             .child(body).child(buttons)
     }
+}
+
+#[test]
+fn changed_capture_requires_a_new_listing_before_or_after_task_lookup() {
+    let before = Lookup::read(|| false, || panic!("stale captures must not read tasks"));
+    assert!(matches!(before, Lookup::Stale));
+    let mut checks = [true, false].into_iter();
+    let after = Lookup::read(|| checks.next().unwrap(), || Ok(Vec::new()));
+    assert!(matches!(after, Lookup::Stale));
+}
+
+#[test]
+fn task_errors_allow_retry_without_replacing_a_current_capture() {
+    let failed = Lookup::read(|| true, || Err("busy".to_owned()));
+    assert!(matches!(failed, Lookup::Failed(reason) if reason == "busy"));
+    let retried = Lookup::read(|| true, || Ok(Vec::new()));
+    assert!(matches!(retried, Lookup::Found(links) if links.is_empty()));
 }
 
 #[test]
