@@ -75,6 +75,8 @@
 <a id="todo-enhancements"></a>
 ## 待办增强建议
 
+接手后续工作见[待办开发交接](todo/handoff.md)，包含[文件导入样例](todo/handoff.md#import-files)、[趋势统计口径](todo/handoff.md#trends)和[验证步骤](todo/handoff.md#checks)。
+
 前六项已纳入 [Setup 0.9.4.4](progress.md#todo-enhancements-setup-20261226)。0.9.4.3 安装包和上方网页原型仍是首版。入口、限制与测试步骤见[原生验收记录](todo/validation.md#todo-enhancements)。
 
 | 顺序 | 功能 | 已实现的操作 |
