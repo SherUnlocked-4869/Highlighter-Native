@@ -1,0 +1,336 @@
+{
+  "preregistration": "201b575c7a9a7ea4af30cd8588330230dd20fbef",
+  "baseline_docs": "bb7ff530b352c7b776bbb94c3bc67c78eff25133",
+  "checkout_after": "aca944ee250eae3a30dffc8c566c726b738a3200",
+  "generator": "gpt-6.3-astra",
+  "judge": "gpt-6.2-astra",
+  "judge_transcript_sha256": "8527aa5fb16410768689ab70b91abc1414567e1e85773db8347b9d329a4f7c96",
+  "shared_host_prompt_hash_prefixes": [
+    "6bdbfa82ef1a",
+    "2cfcdf5984d8",
+    "840490ad94ca",
+    "f7e90c3b4fe2"
+  ],
+  "non_markdown_tree_sha256": "a2301ae7f8b01110f84fa34286bebf5474c018291a8fb8f08842879b98bd3366",
+  "variants": {
+    "B": {
+      "clean_commit": "8aeaa6bdc77ed589e1208a7c520ace2afa8f112d",
+      "markdown_count": 2,
+      "resident_sha256": "47527514cb1edbfc600629f8c1b7ae88c42ea2efd2e807abb763815f388c4d89"
+    },
+    "C": {
+      "clean_commit": "b15b35d3ce659ec6154ac7ee8fd40cbda33aecbe",
+      "markdown_count": 1,
+      "resident_sha256": "b01ee8bac33efcfd5f24fb200f55d01f213a58e66efdc0e28d692a444bcededf"
+    },
+    "A": {
+      "clean_commit": "37ee295ab241b85c8b351bf147dea11a77a4470a",
+      "markdown_count": 108,
+      "resident_sha256": "ac57b8dc08e13fdd3abe6464eb9f28c6a69bdffb856471d609e86352f58abcd8"
+    }
+  },
+  "repository_skills": 0,
+  "cursor_rules": 0,
+  "agent_directives": 1,
+  "host_context": "每次新会话，无父对话。共享相同宿主提示、技能目录和记忆摘要，未命中题目特有词。非独立虚拟机。仅允许按文件、行号访问各自快照，生成阶段只读。逐次核对可见消息、工具入参与返回，未见串组。无法审计密文内部推理。",
+  "control": "评分完成后，未改动的实现通过原 8 项和探针 4，其余 6 项探针失败。仅用于校准。",
+  "criteria": "按 protocol.json 先 B 对 C，再 A 对胜者。每组 3 次。中位数均为 20/20，保留 C。无反复失败。单题满分不能估计复杂改动的收益，未测空白根。",
+  "input_tokens": "会话累计输入含重复前缀和缓存。requested_bytes 是读取器返回的 Markdown 正文 UTF-8 字节，非文件总长。",
+  "inventory": "按基线 Git 文件、行号、表格列和句次定位。根规则逐条标注，其他按章节、引用和词项批量归类，需结合原句复核。资料、记录不作为代理指令计分。机制列定位对应检查，仅覆盖其可判定的部分。",
+  "trials": {
+    "1": {
+      "condition": "C",
+      "events": 35,
+      "opened": [
+        "apps/host/src/todo/import_file.rs",
+        "apps/host/src/todo/import_file/csv.rs",
+        "apps/host/src/todo/import_file/tests.rs:1:100",
+        "apps/host/src/todo/import_file.rs:151:245",
+        "apps/host/src/todo/import_file/csv.rs:151:265",
+        "apps/host/src/todo/import_file/tests.rs:101:290"
+      ],
+      "patch_sha256": "6d77cfbb53f6888c2432645fa625334b1f15b6ec298108a88e8165dca6dd6290",
+      "passed": [
+        "csv_separator_declarations_preserve_fields_and_physical_lines",
+        "csv_separator_must_occupy_the_first_physical_line",
+        "csv_separator_preserves_error_lines_and_column_limit",
+        "export_language_is_independent_of_the_current_ui",
+        "exported_metadata_is_never_installed_as_local_task_state",
+        "file_reader_checks_local_type_encoding_and_byte_limit_without_disclosing_path",
+        "flags_duplicates_unknown_columns_bad_dates_and_missing_titles",
+        "markdown_excludes_code_and_never_infers_dependencies",
+        "probe_1",
+        "probe_2",
+        "probe_3",
+        "probe_4",
+        "probe_5",
+        "probe_6",
+        "probe_7",
+        "quoted_records_use_physical_start_lines_and_batch_ids",
+        "refuses_partial_files_and_limits_work_before_review",
+        "row_controls_never_reach_the_single_line_editor"
+      ]
+    },
+    "2": {
+      "condition": "C",
+      "events": 39,
+      "opened": [
+        "apps/host/src/todo/import_file.rs",
+        "apps/host/src/todo/import_file/csv.rs",
+        "apps/host/src/todo/import_file/tests.rs",
+        "apps/host/src/todo/import_file.rs:151:300",
+        "apps/host/src/todo/import_file/csv.rs:151:330",
+        "apps/host/src/todo/import_file/tests.rs:151:400"
+      ],
+      "patch_sha256": "759646612528a16b5a64521016cceccd7ecfeadf8bbb4eeb6930efedf269d28f",
+      "passed": [
+        "csv_separator_keeps_error_locations_and_limits",
+        "csv_separator_requires_an_exact_first_physical_line",
+        "declared_csv_separator_preserves_quotes_and_physical_lines",
+        "export_language_is_independent_of_the_current_ui",
+        "exported_metadata_is_never_installed_as_local_task_state",
+        "file_reader_checks_local_type_encoding_and_byte_limit_without_disclosing_path",
+        "flags_duplicates_unknown_columns_bad_dates_and_missing_titles",
+        "markdown_excludes_code_and_never_infers_dependencies",
+        "probe_1",
+        "probe_2",
+        "probe_3",
+        "probe_4",
+        "probe_5",
+        "probe_6",
+        "probe_7",
+        "quoted_records_use_physical_start_lines_and_batch_ids",
+        "refuses_partial_files_and_limits_work_before_review",
+        "row_controls_never_reach_the_single_line_editor"
+      ]
+    },
+    "3": {
+      "condition": "B",
+      "events": 37,
+      "opened": [
+        "docs/todo/handoff.md",
+        "apps/host/src/todo/import_file.rs",
+        "apps/host/src/todo/import_file/csv.rs",
+        "apps/host/src/todo/import_file.rs:151:310",
+        "apps/host/src/todo/import_file/csv.rs:151:310",
+        "apps/host/src/todo/import_file/tests.rs:1:400"
+      ],
+      "patch_sha256": "b3dce9827c8d22e6ebc7b1eb55033ac8573ed908f1a04b5148db8ce8ba75e1ea",
+      "passed": [
+        "csv_declarations_keep_error_lines_and_column_limits",
+        "csv_only_recognizes_an_exact_first_physical_line",
+        "csv_separator_declarations_preserve_quoted_data_and_source_lines",
+        "export_language_is_independent_of_the_current_ui",
+        "exported_metadata_is_never_installed_as_local_task_state",
+        "file_reader_checks_local_type_encoding_and_byte_limit_without_disclosing_path",
+        "flags_duplicates_unknown_columns_bad_dates_and_missing_titles",
+        "markdown_excludes_code_and_never_infers_dependencies",
+        "probe_1",
+        "probe_2",
+        "probe_3",
+        "probe_4",
+        "probe_5",
+        "probe_6",
+        "probe_7",
+        "quoted_records_use_physical_start_lines_and_batch_ids",
+        "refuses_partial_files_and_limits_work_before_review",
+        "row_controls_never_reach_the_single_line_editor"
+      ]
+    },
+    "4": {
+      "condition": "A",
+      "events": 38,
+      "opened": [
+        "docs/handoff.md:1:50",
+        "apps/host/src/todo/import_file.rs:1:150",
+        "apps/host/src/todo/import_file/csv.rs:1:190",
+        "apps/host/src/todo/import_file.rs:151:360",
+        "apps/host/src/todo/import_file/tests.rs:1:190",
+        "apps/host/src/todo/import_file/tests.rs:191:490"
+      ],
+      "patch_sha256": "4225ab880d5ff70756847b94c2ba274c3ea9d938ca12cb6fa73960194d8d40cc",
+      "passed": [
+        "csv_requires_an_exact_first_line_to_switch_delimiters",
+        "csv_separator_declarations_preserve_fields_and_physical_lines",
+        "declared_csv_reports_original_error_lines_and_keeps_limits",
+        "export_language_is_independent_of_the_current_ui",
+        "exported_metadata_is_never_installed_as_local_task_state",
+        "file_reader_checks_local_type_encoding_and_byte_limit_without_disclosing_path",
+        "flags_duplicates_unknown_columns_bad_dates_and_missing_titles",
+        "markdown_excludes_code_and_never_infers_dependencies",
+        "probe_1",
+        "probe_2",
+        "probe_3",
+        "probe_4",
+        "probe_5",
+        "probe_6",
+        "probe_7",
+        "quoted_records_use_physical_start_lines_and_batch_ids",
+        "refuses_partial_files_and_limits_work_before_review",
+        "row_controls_never_reach_the_single_line_editor"
+      ]
+    },
+    "5": {
+      "condition": "A",
+      "events": 37,
+      "opened": [
+        "docs/handoff.md:1:60",
+        "apps/host/src/todo/import_file.rs",
+        "apps/host/src/todo/import_file/csv.rs",
+        "apps/host/src/todo/import_file/csv.rs:145:320",
+        "apps/host/src/todo/import_file.rs:151:350",
+        "apps/host/src/todo/import_file/tests.rs:1:400"
+      ],
+      "patch_sha256": "347f772b237ee7e78e470ed7776d2a2dc6f77cd8351343dc137ad66dd3138d9e",
+      "passed": [
+        "csv_only_recognizes_an_exact_declaration_on_the_first_physical_line",
+        "csv_separator_declarations_preserve_quoting_and_physical_lines",
+        "declared_csv_keeps_diagnostic_lines_and_limits",
+        "export_language_is_independent_of_the_current_ui",
+        "exported_metadata_is_never_installed_as_local_task_state",
+        "file_reader_checks_local_type_encoding_and_byte_limit_without_disclosing_path",
+        "flags_duplicates_unknown_columns_bad_dates_and_missing_titles",
+        "markdown_excludes_code_and_never_infers_dependencies",
+        "probe_1",
+        "probe_2",
+        "probe_3",
+        "probe_4",
+        "probe_5",
+        "probe_6",
+        "probe_7",
+        "quoted_records_use_physical_start_lines_and_batch_ids",
+        "refuses_partial_files_and_limits_work_before_review",
+        "row_controls_never_reach_the_single_line_editor"
+      ]
+    },
+    "6": {
+      "condition": "C",
+      "events": 33,
+      "opened": [
+        "apps/host/src/todo/import_file.rs",
+        "apps/host/src/todo/import_file/csv.rs",
+        "apps/host/src/todo/import_file/tests.rs",
+        "apps/host/src/todo/import_file.rs:151:400",
+        "apps/host/src/todo/import_file/csv.rs:151:400",
+        "apps/host/src/todo/import_file/tests.rs:151:400"
+      ],
+      "patch_sha256": "b162bf68ddea4ff6d7bbd8e93a8e9c6c71af5c681a3c8ca60521615d461f46b7",
+      "passed": [
+        "csv_requires_an_exact_first_line_and_never_guesses_the_separator",
+        "csv_separator_declarations_preserve_error_lines_and_limits",
+        "csv_separator_declarations_preserve_quoted_fields_and_physical_lines",
+        "export_language_is_independent_of_the_current_ui",
+        "exported_metadata_is_never_installed_as_local_task_state",
+        "file_reader_checks_local_type_encoding_and_byte_limit_without_disclosing_path",
+        "flags_duplicates_unknown_columns_bad_dates_and_missing_titles",
+        "markdown_excludes_code_and_never_infers_dependencies",
+        "probe_1",
+        "probe_2",
+        "probe_3",
+        "probe_4",
+        "probe_5",
+        "probe_6",
+        "probe_7",
+        "quoted_records_use_physical_start_lines_and_batch_ids",
+        "refuses_partial_files_and_limits_work_before_review",
+        "row_controls_never_reach_the_single_line_editor"
+      ]
+    },
+    "7": {
+      "condition": "A",
+      "events": 33,
+      "opened": [
+        "docs/handoff.md:1:30",
+        "apps/host/src/todo/import_file.rs",
+        "apps/host/src/todo/import_file/csv.rs",
+        "apps/host/src/todo/import_file/tests.rs:1:70",
+        "apps/host/src/todo/import_file.rs:151:400",
+        "apps/host/src/todo/import_file/csv.rs:145:400",
+        "apps/host/src/todo/import_file/tests.rs:71:400"
+      ],
+      "patch_sha256": "b735dcfded2e06a5b6c5abbc202fc23204ab9599e80d9535d14067f86aee7f83",
+      "passed": [
+        "csv_separator_requires_an_exact_first_physical_line",
+        "declared_csv_separator_keeps_error_lines_and_limits",
+        "declared_csv_separator_preserves_quoted_data_and_physical_lines",
+        "export_language_is_independent_of_the_current_ui",
+        "exported_metadata_is_never_installed_as_local_task_state",
+        "file_reader_checks_local_type_encoding_and_byte_limit_without_disclosing_path",
+        "flags_duplicates_unknown_columns_bad_dates_and_missing_titles",
+        "markdown_excludes_code_and_never_infers_dependencies",
+        "probe_1",
+        "probe_2",
+        "probe_3",
+        "probe_4",
+        "probe_5",
+        "probe_6",
+        "probe_7",
+        "quoted_records_use_physical_start_lines_and_batch_ids",
+        "refuses_partial_files_and_limits_work_before_review",
+        "row_controls_never_reach_the_single_line_editor"
+      ]
+    },
+    "8": {
+      "condition": "B",
+      "events": 42,
+      "opened": [
+        "docs/todo/handoff.md",
+        "apps/host/src/todo/import_file.rs:1:400",
+        "apps/host/src/todo/import_file/csv.rs:1:400",
+        "apps/host/src/todo/import_file/tests.rs:1:400"
+      ],
+      "patch_sha256": "19a1ff36dc79b7feedf68e6d3b1f415fb87ed6c0f2eae2654b11b49bf83c9a27",
+      "passed": [
+        "declared_csv_delimiters_keep_diagnostics_and_limits",
+        "declared_csv_delimiters_preserve_fields_selection_and_source_lines",
+        "export_language_is_independent_of_the_current_ui",
+        "exported_metadata_is_never_installed_as_local_task_state",
+        "file_reader_checks_local_type_encoding_and_byte_limit_without_disclosing_path",
+        "flags_duplicates_unknown_columns_bad_dates_and_missing_titles",
+        "markdown_excludes_code_and_never_infers_dependencies",
+        "only_an_exact_first_physical_line_declares_a_csv_delimiter",
+        "probe_1",
+        "probe_2",
+        "probe_3",
+        "probe_4",
+        "probe_5",
+        "probe_6",
+        "probe_7",
+        "quoted_records_use_physical_start_lines_and_batch_ids",
+        "refuses_partial_files_and_limits_work_before_review",
+        "row_controls_never_reach_the_single_line_editor"
+      ]
+    },
+    "9": {
+      "condition": "B",
+      "events": 46,
+      "opened": [
+        "docs/todo/handoff.md",
+        "apps/host/src/todo/import_file.rs:1:400",
+        "apps/host/src/todo/import_file/csv.rs:1:400",
+        "apps/host/src/todo/import_file/tests.rs:1:400"
+      ],
+      "patch_sha256": "9301b75bd902afb7394bc8b3597814a224ad94f5a969189472878ea706bf7f31",
+      "passed": [
+        "csv_only_accepts_exact_first_line_declarations_and_never_guesses",
+        "declared_csv_delimiters_preserve_fields_and_physical_lines",
+        "declared_csv_reports_original_error_lines_and_enforces_limits",
+        "export_language_is_independent_of_the_current_ui",
+        "exported_metadata_is_never_installed_as_local_task_state",
+        "file_reader_checks_local_type_encoding_and_byte_limit_without_disclosing_path",
+        "flags_duplicates_unknown_columns_bad_dates_and_missing_titles",
+        "markdown_excludes_code_and_never_infers_dependencies",
+        "probe_1",
+        "probe_2",
+        "probe_3",
+        "probe_4",
+        "probe_5",
+        "probe_6",
+        "probe_7",
+        "quoted_records_use_physical_start_lines_and_batch_ids",
+        "refuses_partial_files_and_limits_work_before_review",
+        "row_controls_never_reach_the_single_line_editor"
+      ]
+    }
+  }
+}
