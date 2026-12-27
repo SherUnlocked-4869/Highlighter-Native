@@ -6,7 +6,7 @@ use super::pricing::PriceTable;
 use super::store::UsageData;
 use super::time::{self, DayRange, Period, RangeError, TimeZone};
 use super::types::{Bucket, Source, Totals};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 
 #[derive(Clone, Debug)]
 pub struct QuerySpec {
@@ -648,6 +648,68 @@ fn tool_category(name: &str) -> &'static str {
     }
 }
 
+#[derive(Default)]
+struct ActivityTotals<'a> {
+    calls: u64,
+    sessions: HashSet<(Source, &'a str)>,
+    last: i64,
+    category: Option<&'static str>,
+}
+
+#[derive(Default)]
+struct Activities<'a> {
+    calls: u64,
+    sessions: HashSet<(Source, &'a str)>,
+    names: BTreeMap<&'a str, ActivityTotals<'a>>,
+    categories: BTreeMap<&'static str, u64>,
+    weeks: BTreeMap<i64, BTreeMap<&'static str, u64>>,
+}
+
+impl<'a> Activities<'a> {
+    fn add(&mut self, row: &'a ActivityRow, calendar: &mut Calendar) {
+        let session = (row.source, row.session.as_str());
+        self.calls = self.calls.saturating_add(row.calls);
+        self.sessions.insert(session);
+        let item = self.names.entry(&row.name).or_insert_with(|| ActivityTotals {
+            category: (row.kind == "tool").then(|| tool_category(&row.name)),
+            ..Default::default()
+        });
+        item.calls = item.calls.saturating_add(row.calls);
+        item.sessions.insert(session);
+        item.last = item.last.max(row.last_at);
+        if let Some(category) = item.category {
+            let total = self.categories.entry(category).or_default();
+            *total = total.saturating_add(row.calls);
+            let day = calendar.parts(row.hour_start).map_or(0, |p| p.0);
+            let start = day - (day + 3).rem_euclid(7);
+            let weekly = self.weeks.entry(start).or_default().entry(category).or_default();
+            *weekly = weekly.saturating_add(row.calls);
+        }
+    }
+
+    fn finish(self) -> ActivitySummary {
+        let mut names: Vec<_> = self.names.iter().collect();
+        names.sort_unstable_by_key(|(name, item)| (std::cmp::Reverse(item.calls), **name));
+        let top = names.into_iter().take(64).map(|(name, item)| ActivityItem {
+            name: (*name).to_owned(), calls: item.calls, sessions: item.sessions.len() as u64,
+            last: item.last, category: item.category.map(str::to_owned),
+        }).collect();
+        let mut categories: Vec<_> = self.categories.into_iter().map(|(name, calls)| {
+            ActivityCategory { name: name.to_owned(), calls }
+        }).collect();
+        categories.sort_unstable_by(|a, b| b.calls.cmp(&a.calls).then_with(|| a.name.cmp(&b.name)));
+        let skip = self.weeks.len().saturating_sub(104);
+        let weeks = self.weeks.into_iter().skip(skip).map(|(start, calls)| ActivityWeek {
+            start: time::day_key(start),
+            calls: calls.into_iter().map(|(name, n)| (name.to_owned(), n)).collect(),
+        }).collect();
+        ActivitySummary {
+            calls: self.calls, sessions: self.sessions.len() as u64, count: self.names.len() as u64,
+            top, categories, weeks,
+        }
+    }
+}
+
 fn details_summary(data: &UsageData, spec: &QuerySpec, range: &DayRange, prices: &PriceTable, calendar: &mut Calendar) -> Option<DetailsSummary> {
     let mut relevant = Vec::new();
     for source in Source::ALL {
@@ -762,62 +824,25 @@ fn details_summary(data: &UsageData, spec: &QuerySpec, range: &DayRange, prices:
     // that model in the range (mirrors the original EXISTS clause).
     // With a model filter, the set of qualifying session IDs is exactly
     // the session ranking input above, before its top-100 truncation.
-    let activities: Vec<&ActivityRow> = data.details.activities.iter().filter(|row| {
-        if !spec.includes(row.source) || !range.contains_epoch(row.hour_start) { return false; }
-        if let Some(project) = spec.project.as_deref() && row.project != project { return false; }
-        if let Some(model) = spec.model.as_deref() {
-            if row.model != model && !session_map.contains_key(&(row.source, row.session.as_str())) { return false; }
+    let mut skills = Activities::default();
+    let mut tools = Activities::default();
+    for row in &data.details.activities {
+        if !spec.includes(row.source) || !range.contains_epoch(row.hour_start) { continue; }
+        if spec.project.as_deref().is_some_and(|project| row.project != project) { continue; }
+        if let Some(model) = spec.model.as_deref()
+            && row.model != model && !session_map.contains_key(&(row.source, row.session.as_str()))
+        {
+            continue;
         }
-        true
-    }).collect();
-    let mut build_activity = |kind: &str| -> ActivitySummary {
-        let rows: Vec<&&ActivityRow> = activities.iter().filter(|r| r.kind == kind).collect();
-        type ActivityTotals<'a> = (u64, std::collections::HashSet<(Source, &'a str)>, i64);
-        let mut totals: BTreeMap<&str, ActivityTotals<'_>> = BTreeMap::new();
-        let mut all_sessions = std::collections::HashSet::new();
-        let mut calls = 0u64;
-        for row in &rows {
-            calls = calls.saturating_add(row.calls);
-            all_sessions.insert((row.source, row.session.as_str()));
-            let entry = totals.entry(row.name.as_str()).or_default();
-            entry.0 = entry.0.saturating_add(row.calls);
-            entry.1.insert((row.source, row.session.as_str()));
-            entry.2 = entry.2.max(row.last_at);
+        match row.kind.as_str() {
+            "tool" => tools.add(row, calendar),
+            "skill" => skills.add(row, calendar),
+            _ => {}
         }
-        let mut top: Vec<ActivityItem> = totals.iter().map(|(name, (calls, sessions, last))| ActivityItem {
-            name: (*name).to_owned(), calls: *calls, sessions: sessions.len() as u64, last: *last,
-            category: if kind == "tool" { Some(tool_category(name).to_owned()) } else { None },
-        }).collect();
-        top.sort_by(|a, b| b.calls.cmp(&a.calls).then_with(|| a.name.cmp(&b.name)));
-        let count = top.len() as u64;
-        top.truncate(64);
-        let mut summary = ActivitySummary { calls, sessions: all_sessions.len() as u64, count, top, categories: Vec::new(), weeks: Vec::new() };
-        if kind == "tool" {
-            let mut category_of = BTreeMap::new();
-            let mut categories: BTreeMap<&str, u64> = BTreeMap::new();
-            let mut week_map: BTreeMap<i64, BTreeMap<&str, u64>> = BTreeMap::new();
-            for row in &rows {
-                let category = *category_of.entry(row.name.as_str()).or_insert_with(|| tool_category(&row.name));
-                let total = categories.entry(category).or_default();
-                *total = total.saturating_add(row.calls);
-                let day = calendar.parts(row.hour_start).map_or(0, |p| p.0);
-                let start = day - (day + 3).rem_euclid(7);
-                let weekly = week_map.entry(start).or_default().entry(category).or_default();
-                *weekly = weekly.saturating_add(row.calls);
-            }
-            let mut cats: Vec<ActivityCategory> = categories.into_iter().map(|(name, calls)| ActivityCategory { name: name.to_owned(), calls }).collect();
-            cats.sort_by(|a, b| b.calls.cmp(&a.calls).then_with(|| a.name.cmp(&b.name)));
-            summary.categories = cats;
-            let mut weeks: Vec<ActivityWeek> = week_map.into_iter().map(|(start, calls)| ActivityWeek { start: time::day_key(start), calls: calls.into_iter().map(|(k,v)| (k.to_owned(),v)).collect() }).collect();
-            weeks.sort_by(|a, b| a.start.cmp(&b.start));
-            if weeks.len() > 104 { weeks = weeks.split_off(weeks.len() - 104); }
-            summary.weeks = weeks;
-        }
-        summary
-    };
+    }
     Some(DetailsSummary {
         status, projects, project_count, session_count, session_ranks, median, p90, active_seconds,
-        skills: build_activity("skill"), tools: build_activity("tool"),
+        skills: skills.finish(), tools: tools.finish(),
     })
 }
 

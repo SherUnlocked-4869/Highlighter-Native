@@ -85,6 +85,26 @@ fn activity_rollups_saturate_totals_categories_and_weekly_calls() {
 }
 
 #[test]
+fn activity_limits_keep_all_calls_including_names_and_weeks_outside_the_display() {
+    let epoch = time::day_start_epoch("2024-12-30", TimeZone::Utc).unwrap();
+    let mut tools = Activities::default();
+    let mut calendar = Calendar::new(TimeZone::Utc);
+    let rows: Vec<_> = (0..106).rev().map(|i| ActivityRow {
+        session: "s".into(), kind: "tool".into(), name: format!("mcp.task.{i:03}"),
+        hour_start: epoch + i * 7 * 86400, calls: 1, ..Default::default()
+    }).collect();
+    for row in &rows { tools.add(row, &mut calendar); }
+    let result = tools.finish();
+    assert_eq!((result.calls, result.count, result.sessions), (106, 106, 1));
+    assert_eq!(result.categories[0].calls, 106);
+    assert_eq!(result.top.len(), 64);
+    assert_eq!(result.top[63].name, "mcp.task.063");
+    assert_eq!(result.weeks.len(), 104);
+    assert_eq!(result.weeks[0].start, "2025-01-13");
+    assert_eq!(result.weeks[0].calls["mcp"], 1);
+}
+
+#[test]
 fn local_calendar_slots_check_exact_epoch_on_collision() {
     for zone in [TimeZone::Utc, TimeZone::Fixed(-275), TimeZone::Fixed(345)] {
         let mut clock = Calendar::new(zone);
