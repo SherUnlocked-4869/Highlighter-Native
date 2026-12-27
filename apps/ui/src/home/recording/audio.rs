@@ -44,6 +44,7 @@ pub(super) fn project_warning(project: &Project, card: bool) -> Option<String> {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum AudioAction {
     Preview,
+    Audition,
     Export,
     Original,
     Unmute,
@@ -142,6 +143,18 @@ impl EditorAudio {
         self.prepare(AudioAction::Preview, self.preview_original)
     }
 
+    pub fn audition(&mut self, confirmed: bool) -> Option<ExportAudio> {
+        self.preview_original = false;
+        self.prepare(AudioAction::Audition, confirmed)
+    }
+
+    pub fn end_audition(&mut self) {
+        self.preview_original = false;
+        if self.prompt == Some(AudioAction::Audition) {
+            self.prompt = None;
+        }
+    }
+
     pub fn export(&mut self, gif: bool, confirmed: bool) -> Option<ExportAudio> {
         self.prompt = None;
         if gif {
@@ -173,27 +186,54 @@ impl EditorAudio {
 impl Page {
     pub(super) fn prompt_audio(&mut self, action: AudioAction, cx: &mut Context<Self>) {
         if let Some(p) = self.player.as_mut() {
+            p.cancel_audition(cx);
             p.audio.prompt = Some(action);
             self.scroll.set_offset(gpui::point(px(0.), px(0.)));
             cx.notify();
         }
     }
 
-    fn confirm_audio(&mut self, action: AudioAction, w: &mut Window, cx: &mut Context<Self>) {
+    fn confirm_audio(
+        &mut self,
+        action: AudioAction,
+        expected_cut: Option<pauses::Audition>,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let Some(p) = self.player.as_mut() else {
             return;
         };
-        if p.audio.prompt != Some(action) {
+        if p.audio.prompt != Some(action)
+            || (action == AudioAction::Audition && p.audition != expected_cut)
+        {
             return;
         }
         p.audio.prompt = None;
         match action {
-            AudioAction::Preview if !self.status.active() && !p.timeline.clips.is_empty() => {
+            AudioAction::Audition => {
+                if let Some(mut part) = expected_cut
+                    && !self.status.active()
+                    && !p.playing
+                    && !p.timeline.dragging()
+                    && p.position_ms == part.range.start
+                {
+                    part.allow_original = true;
+                    p.playing = true;
+                    self.player_seek_part(part.range.start, Some(part), cx);
+                    self.start_player_tick(w, cx);
+                } else {
+                    p.cancel_audition(cx);
+                }
+            }
+            AudioAction::Preview
+                if p.audition.is_none()
+                    && !self.status.active()
+                    && !p.timeline.clips.is_empty() =>
+            {
                 p.audio.preview_original = true;
                 p.playing = true;
                 let position = p.position_ms;
-                let audition = p.audition.take();
-                self.player_seek_part(position, audition, cx);
+                self.player_seek_to(position, cx);
                 self.start_player_tick(w, cx);
             }
             AudioAction::Preview => (),
@@ -220,7 +260,9 @@ impl Page {
             }
             None if audio.route == AudioRoute::Silent => "全部音轨已静音",
             None if audio.route == AudioRoute::Fallback => "分轨不全，预览和视频导出改用原片混音。",
-            None if audio.preview_original && p.playing => {
+            None if p.playing
+                && (audio.preview_original || p.audition.is_some_and(|a| a.allow_original)) =>
+            {
                 "本次预览使用原片混音，分轨音量和静音设置暂不生效。"
             }
             None if audio.route == AudioRoute::Confirm => {
@@ -263,6 +305,7 @@ impl Page {
                         return;
                     }
                     if let Some(p) = this.player.as_mut() {
+                        p.cancel_audition(cx);
                         p.audio.reset();
                         if p.playing {
                             p.position_ms = player_position(p);
@@ -284,8 +327,14 @@ impl Page {
             );
         }
         if let Some(action) = audio.prompt {
+            let expected_cut = p.audition;
             let label = match action {
                 AudioAction::Preview => "本次用原混音预览",
+                AudioAction::Audition => platform_win::locale::pick(
+                    "仅用原混音试听这处切口",
+                    "Use original mix for this cut only",
+                    "僅用原混音試聽這處切口",
+                ),
                 AudioAction::Export => "本次用原混音导出",
                 AudioAction::Original => "仍然播放原片",
                 AudioAction::Unmute => "取消全部静音",
@@ -294,17 +343,17 @@ impl Page {
                 .child(
                     control("audio-confirm", label, false)
                         .tab_index(0)
-                        .on_click(
-                            cx.listener(move |this, _, w, cx| this.confirm_audio(action, w, cx)),
-                        ),
+                        .on_click(cx.listener(move |this, _, w, cx| {
+                            this.confirm_audio(action, expected_cut, w, cx)
+                        })),
                 )
                 .child(
                     control("audio-cancel", "取消", false)
                         .tab_index(0)
                         .on_click(cx.listener(|this, _, _, cx| {
                             if let Some(p) = this.player.as_mut() {
-                                if p.audio.prompt == Some(AudioAction::Preview) && !p.playing {
-                                    p.audition = None;
+                                if p.audio.prompt == Some(AudioAction::Audition) {
+                                    p.cancel_audition(cx);
                                 }
                                 p.audio.prompt = None;
                             }
@@ -406,6 +455,44 @@ mod tests {
         assert_eq!(audio.prompt, None);
         audio.reset();
         assert!(audio.preview().is_none());
+    }
+
+    #[test]
+    fn cut_consent_stays_out_of_continuous_playback_and_export() {
+        let mut audio = missing_tracks();
+        audio.mix.microphone_mute = true;
+        audio.preview_original = true;
+        assert!(audio.audition(false).is_none());
+        assert_eq!(audio.prompt, Some(AudioAction::Audition));
+        assert!(!audio.preview_original);
+        audio.end_audition();
+        assert_eq!(audio.prompt, None);
+
+        // Consent for the two sides comes only from the requested cut.
+        for _ in 0..2 {
+            let playback = audio.audition(true).unwrap();
+            assert!(playback.allow_original);
+            assert!(playback.microphone_mute);
+            assert!(!audio.mix.allow_original && !audio.preview_original);
+        }
+        audio.end_audition();
+        assert!(audio.preview().is_none());
+        assert_eq!(audio.prompt, Some(AudioAction::Preview));
+        assert!(audio.export(false, false).is_none());
+        audio.end_audition();
+        assert_eq!(audio.prompt, Some(AudioAction::Export));
+    }
+
+    #[test]
+    fn cut_preview_respects_master_and_track_mutes() {
+        let mut audio = missing_tracks();
+        audio.mix.mute = true;
+        assert_eq!(audio.audition(false).unwrap().route(), AudioRoute::Silent);
+        audio.mix.mute = false;
+        audio.mix.system_mute = true;
+        audio.mix.microphone_mute = true;
+        assert_eq!(audio.audition(true).unwrap().route(), AudioRoute::Silent);
+        assert_eq!(audio.prompt, None);
     }
 
     #[test]

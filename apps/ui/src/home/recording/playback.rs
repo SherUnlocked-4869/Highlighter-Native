@@ -343,6 +343,7 @@ impl Page {
         if self.status.active() {
             return;
         }
+        player.cancel_audition(cx);
         player.audio.preview_original = false;
         player.playing = true;
         self.player_seek_to(first.start, cx);
@@ -400,6 +401,7 @@ impl Page {
         }
         let position = player.position_ms;
         if let Some(player) = self.player.as_mut() {
+            player.cancel_audition(cx);
             player.audio.preview_original = false;
             player.playing = true;
         }

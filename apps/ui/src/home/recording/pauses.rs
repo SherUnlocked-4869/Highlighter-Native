@@ -14,10 +14,12 @@ pub(super) fn changed() -> &'static str {
     )
 }
 
-#[derive(Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) struct Audition {
     pub source: FrameSource,
     pub range: Clip,
+    // Consent belongs to this pair of cut edges, never the full player.
+    pub allow_original: bool,
     next: Option<Clip>,
 }
 
@@ -113,6 +115,7 @@ impl Page {
         {
             return;
         }
+        p.cancel_audition(cx);
         let target = p.target.clone();
         let before = input(p);
         let request = before.clone();
@@ -194,6 +197,7 @@ impl Page {
         let part = Audition {
             source: review.output.source,
             range,
+            allow_original: false,
             next: Some(next),
         };
         p.audio.preview_original = false;
@@ -410,6 +414,7 @@ impl Page {
                             if let Some(p) = this.player.as_mut()
                                 && p.idle_cancel.is_none()
                             {
+                                p.cancel_audition(cx);
                                 p.pauses = None;
                                 cx.notify();
                             }

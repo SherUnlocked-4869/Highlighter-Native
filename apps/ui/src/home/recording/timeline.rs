@@ -348,6 +348,7 @@ impl Page {
             }
             return;
         }
+        p.cancel_audition(cx);
         if p.playing {
             p.position_ms = player_position(p);
             p.play_started = None;
@@ -389,7 +390,8 @@ impl Page {
                 edge,
                 origin: time,
                 before: timeline.clips.clone(),
-                playing: p.playing,
+                // A drag must not resume an audition as continuous playback.
+                playing: p.playing && p.audition.is_none(),
             });
             p.playing = false;
             p.time_fields = None;

@@ -1067,6 +1067,7 @@ impl Page {
             cx.notify();
             return;
         }
+        p.cancel_audition(cx);
         let cancel = Arc::new(AtomicBool::new(false));
         p.idle_cancel = Some(AnalysisCancel(cancel.clone()));
         p.idle_note = None;
@@ -1137,6 +1138,7 @@ impl Page {
             cx.notify();
             return;
         }
+        player.cancel_audition(cx);
         let Some(audio) = player.audio.export(player.options.format == "gif", confirmed) else {
             player.export_note = None;
             self.scroll.set_offset(gpui::point(px(0.), px(0.)));
