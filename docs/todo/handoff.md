@@ -2,12 +2,12 @@
 
 2026-12-27 · `F:\workspace\Highlighter-Native` · `main` · Windows 11 x64 · Rust / GPUI / Win32
 
-**接手顺序**　先读[项目交接](../handoff.md#新会话从这里接手)和[工作约定](../../AGENTS.md)。收到继续开发指令后，优先处理用户新增的实机反馈。[增强第 7 项文件导入](#import-files)和[增强第 9 项趋势统计](#trends)已先后完成源码和合成验证，保留手动和 AI 转入。第 8 项 AI 提取已随 0.9.4.6 交付。本轮未制包、未安装或启动产品。
+**接手顺序**　先读[项目交接](../handoff.md#新会话从这里接手)和[工作约定](../../AGENTS.md)。收到继续开发指令后，优先处理用户新增的实机反馈。[增强第 7 项文件导入](#import-files)和[增强第 9 项趋势统计](#trends)已随 0.9.4.7 制包，保留手动和 AI 转入。第 8 项 AI 提取已随 0.9.4.6 交付。安装与实机复验由用户完成。
 
 <a id="start"></a>
 ## 可直接发给新会话
 
-> 继续开发 Highlighter Native 的待办清单。先读 `docs/handoff.md` 和 `docs/todo/handoff.md`，核对当前分支、上轮交付及我新增的实机反馈。先修反馈。留意 0.9.4.6 之后的所属清单修复、文件导入和趋势统计是否已制包，保留手动和 AI 转入流程。用合成数据测试，分功能本地提交，不推送。需要制包时我会另说，安装和实机验证由我完成。
+> 继续开发 Highlighter Native 的待办清单。先读 `docs/handoff.md` 和 `docs/todo/handoff.md`，核对当前分支、上轮交付及我新增的实机反馈。先修反馈。留意 0.9.4.7 的所属清单修复、文件导入和趋势统计的实测结果，保留手动和 AI 转入流程。用合成数据测试，分功能本地提交，不推送。需要制包时我会另说，安装和实机验证由我完成。
 
 ## 交付和实机反馈
 
@@ -19,8 +19,9 @@
 | [0.9.4.4](validation.md#todo-enhancements) | 增强 1–6，周历和月历、拖动改期、智能清单、多次提醒、小窗透明度与贴边、依赖关系图 | 保留跨清单依赖、日历计划与截止的区别 |
 | [0.9.4.5](validation.md#todo-feedback-20261226) | 待办页内清单侧栏、未分类、新建标签、日历时分、创建时间与组合筛选、小窗启动修复 | 用户确认小窗和贴边隐藏可用，未注明实测构建号 |
 | [0.9.4.6](../progress.md#todo-analysis-setup-20261227) | 增强 8，AI 提取与可编辑草稿。另含菜单定位、标星、长列表跳转、新建关系、贴边动画、划词转入窗口拖动 | [本版实机复验](validation.md#todo-analysis-20261227)仍待用户反馈 |
+| [0.9.4.7](../progress.md#capture-first-copy-setup-20261227) | 增强 7、9，文件导入与回顾趋势统计，修复所属清单展开时弹窗移位 | [实机复验](validation.md#todo-trends-20261227)待用户反馈 |
 
-**本次交接基线**　[Setup 0.9.4.6](../../dist/history/0.9.4-20261227.1147.00006/Highlighter-Native-Setup-0.9.4-x64.exe) 的[构建清单](../../dist/history/0.9.4-20261227.1147.00006/build.json)记录源码 `1d423f14fcaf`、构建号 `20261227.1147.00006`。交付记录提交为 `0d47153`。让用户核对版本时看「设置 → 关于与更新」的完整构建号，多个修订版共用同一个安装文件名。若已有更新交付，以[最近构建](../handoff.md#latest-build)为准。
+**本次交接基线**　[Setup 0.9.4.7](../../dist/history/0.9.4-20261227.1346.00007/Highlighter-Native-Setup-0.9.4-x64.exe) 的[构建清单](../../dist/history/0.9.4-20261227.1346.00007/build.json)记录源码 `92b8b91a039b`、构建号 `20261227.1346.00007`。让用户核对版本时看「设置 → 关于与更新」的完整构建号，多个修订版共用同一个安装文件名。若已有更新交付，以[最近构建](../handoff.md#latest-build)为准。
 
 **上轮验证**　[开发记录](../progress.md#todo-analysis-20261227)中调试、发布各通过 1,028 项，隔离 GPUI 交互 50 项通过。制包时 29 个退出模拟、17 项包内文件校验通过。模型接口使用合成文本和本机回环服务验证。真实模型、安装升级、Windows 多屏拖动和动效尚待确认。
 
@@ -31,13 +32,13 @@
 
 | 反馈点 | 复查路径与代码 |
 |---|---|
-| 新建待办展开「所属清单」时弹窗变高 | 0.9.4.6 之后已在[表单](../../apps/ui/src/todo/dialogs.rs)复用[通用悬浮选择器](../../apps/ui/src/home/filter_popup.rs)。见[布局和键盘回归](../../apps/ui/src/todo/fixture/lists.rs)与[复验步骤](validation.md#todo-list-popup-20261227)。待制包和实机确认 |
+| 新建待办展开「所属清单」时弹窗变高 | 0.9.4.7 已在[表单](../../apps/ui/src/todo/dialogs.rs)复用[通用悬浮选择器](../../apps/ui/src/home/filter_popup.rs)。见[布局和键盘回归](../../apps/ui/src/todo/fixture/lists.rs)与[复验步骤](validation.md#todo-list-popup-20261227)。待实机确认 |
 | 「…」菜单、列表标星或定位 | 日历左侧为「更多操作」。查[菜单定位](../../apps/ui/src/todo/menus.rs)、[标星保存](../../apps/ui/src/todo/session.rs)和[列表](../../apps/ui/src/todo/timeline.rs)。在普通排序下滚到中间连点，核对邻行位置、多选和最后一次状态。使用标星排序或筛选时任务可能按规则移动。[回归用例](../../apps/ui/src/todo/fixture/stars.rs) |
 | 新建与快记的「添加关系」 | 查[新建表单](../../apps/ui/src/todo/dialogs.rs)和[编辑器](../../apps/ui/src/todo/editor.rs)。搜索多选、取消、保存并继续，确认下一条没有继承前置 |
 | 小窗收放或划词弹窗拖不动 | 分别查[小窗动画](../../apps/ui/src/todo/widget/slide.rs)、[贴边区域](../../apps/ui/src/todo/widget/dock.rs)和[独立转入窗口](../../apps/ui/src/todo/import/view.rs)。复查灰色把手、四边反向展开、减少动态效果，以及标题栏和编辑区的行为 |
 | AI 提取或任务关系不符 | 查「模型 → 功能模型 → 待办分析」、[提示词](../../apps/host/src/ai/todo_prompt.txt)、[请求与解码](../../apps/host/src/ai/todo.rs)、[取消及替换](../../apps/ui/src/todo/import/analysis.rs)。只有用户点击分析后才发勾选文字与本地日期、时间、星期。保留失败重试、迟到回复丢弃及纯手动整理 |
 
-下方两项均为 **0.9.4.6 之后的源码**。按[文件导入](validation.md#todo-files-20261227)和[趋势统计](validation.md#todo-trends-20261227)核对后续安装包，实机结果待确认。
+下方两项均已随 **0.9.4.7** 交付。按[文件导入](validation.md#todo-files-20261227)和[趋势统计](validation.md#todo-trends-20261227)核对安装版，实机结果待确认。
 
 <a id="import-files"></a>
 ## 增强 7 · Markdown / CSV 导入
@@ -67,7 +68,7 @@
 
 ### 最小验收样本
 
-下方复选框保留给后续安装包实机复验。合成数据验证见[开发记录](../progress.md#todo-files-20261227)。
+下方复选框保留给 0.9.4.7 及之后版本实机复验。合成数据验证见[开发记录](../progress.md#todo-files-20261227)。
 
 从未预设统一截止时间的「全部」视图进入。下方 CSV 的备注包含逗号、引号和换行。预期看到 2 条记录，第一项备注完整，截止为本地 2030-05-15 12:00。第二项保持无截止，手动让它等待第一项。
 

@@ -1,5 +1,14 @@
 # 开发进度 · Windows 11 x64
 
+<a id="capture-first-copy-setup-20261227"></a>
+## 2026-12-27 13:47 · 首次截图复制修复版 Setup 0.9.4.7
+
+[Windows x64 安装包](../dist/history/0.9.4-20261227.1346.00007/Highlighter-Native-Setup-0.9.4-x64.exe) · [SHA-256](../dist/history/0.9.4-20261227.1346.00007/Highlighter-Native-Setup-0.9.4-x64.exe.sha256) · [构建清单](../dist/history/0.9.4-20261227.1346.00007/build.json)。构建号 `20261227.1346.00007`，源码 `92b8b91a039b`，构建输入 `clean`。共 37,576,097 字节，SHA-256 为 `a363fa6fbcd4e3133ffa49c6093fb7d41391570e911ed8adde8f6f65776a1d41`。
+
+- **相对 0.9.4.6**　包含[首次截图复制](#capture-first-copy-20261227) `76ff040`、待办[所属清单选择器](#todo-list-popup-20261227)、[文件导入](#todo-files-20261227)和[趋势统计](#todo-trends-20261227)。上一版下载件和校验文件与历史归档一致，均保留。
+- **制包与验证**　构建标识、版本和安装目录页检查通过。29 个隔离模拟退出场景通过。运行 `tools/setup/build.ps1 -VerifyPayload` 离线构建，17 项包内文件哈希一致。7-Zip 独立测试和解包通过。安装器、主窗、宿主的版本与构建标识一致，5 个 x64 程序与 Release 文件逐字节匹配。另核对图标、使用说明、许可、OCR 模型与运行库、电量读取器源码 ZIP 内 142 个文件及重新生成的第三方声明。
+- **待实机确认**　安装包未签名，保留手选安装目录。未安装、启动产品、重启系统或推送。首次复制复验见[交接](handoff.md#latest-build)，待办改动见[复验清单](todo/validation.md#todo-trends-20261227)。
+
 <a id="capture-first-copy-20261227"></a>
 ## 2026-12-27 · 开机后首次截图复制
 
