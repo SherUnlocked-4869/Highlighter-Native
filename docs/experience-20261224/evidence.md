@@ -1,5 +1,7 @@
 # 用合成样本找出值得省的等待
 
+原始数据　[保存](save-receipts.csv) · [PNG](png-pairs.csv) · [用量](usage-pairs.csv) · [长列表](usage-dense.csv) · [识字](ocr-pairs.csv) · [剪贴板](clipboard-pairs.csv) · [贴图](pin-frames.csv)
+
 [返回产品评审](README.md) · [离线交互稿](preview.html) · [各轮统计，单位为微秒](timings.csv)
 
 2026-12-24，Windows x64，源码 `f6daec400756`，`rustc 1.100.1`，Cargo 离线 Release。取仓库中相关函数在独立的临时 Rust 工程内对照。未启动宿主或主界面，没有读用户截图、真实账本、选文、系统剪贴板或设备。以下是本机暖文件缓存下的局部实验，不能据此推断已安装版本的响应时间。

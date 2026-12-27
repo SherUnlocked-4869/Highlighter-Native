@@ -1,6 +1,6 @@
 # 截图历史开发与验证记录
 
-2026-12-27 · [总计划](development-plan.md) · [分项计划](plan-gallery.md)
+2026-12-27 · [合并记录](../progress.md#github-first-three-20261227)
 
 本页记录 P02、V01、R04、V02、U05 五项源码及其与 R02 的交叉回归。开发基线 `1e6a316`，计划提交 `aed3ce4`。五项均纳入 [0.9.4.9](../progress.md#github-setup-20261227)，旧包 0.9.4.8 不含这些功能。未启动产品、访问用户图库或待办、安装或推送。
 
@@ -8,11 +8,11 @@
 
 | 项目 | 本地提交 | 关键落点 |
 |---|---|---|
-| [P02](plan-gallery.md#p02) | `0825335` | [普通图逐行读取](../../apps/host/src/surface/gallery/region.rs) · [取消与排队](../../apps/ui/src/home/shots/viewer.rs) |
-| [V01](plan-gallery.md#v01) | `1c3f7f9`、`87eb224`、`0c1378c`、`ea29fd0`、`c5d143d` | [切口与版本核验](../../apps/host/src/surface/gallery/pagination.rs) · [分页写入](../../apps/host/src/surface/export/pdf.rs) · [整图回退](../../apps/host/src/surface/gallery/pdf_batch.rs) · [切口面板](../../apps/ui/src/home/shots/pdf/width.rs) |
-| [R04](plan-gallery.md#r04) | `71230e9`、`5ce8c11`、`f8de0cc` | [按版本反查待办](../../apps/host/src/todo/ingress/links.rs) · [查看关联](../../apps/ui/src/home/shots/links.rs) · [核对删除](../../apps/ui/src/home/shots/capacity.rs) |
-| [V02](plan-gallery.md#v02) | `020a3c1`、`0c1378c`、`c5d143d` | [拼图与输出](../../apps/host/src/surface/gallery/storyboard.rs) · [保存目标核验](../../apps/host/src/surface/export/file.rs) · [排序、说明、核图](../../apps/ui/src/home/shots/sheet.rs) |
-| [U05](plan-gallery.md#u05) | `de09544` | [只读取样与释放](../../apps/ui/src/home/shots/tone.rs) · [近似选色与外轮廓](../../apps/ui/src/home/shots/tone/filter.rs) |
+| P02 | `0825335` | [普通图逐行读取](../../apps/host/src/surface/gallery/region.rs) · [取消与排队](../../apps/ui/src/home/shots/viewer.rs) |
+| V01 | `1c3f7f9`、`87eb224`、`0c1378c`、`ea29fd0`、`c5d143d` | [切口与版本核验](../../apps/host/src/surface/gallery/pagination.rs) · [分页写入](../../apps/host/src/surface/export/pdf.rs) · [整图回退](../../apps/host/src/surface/gallery/pdf_batch.rs) · [切口面板](../../apps/ui/src/home/shots/pdf/width.rs) |
+| R04 | `71230e9`、`5ce8c11`、`f8de0cc` | [按版本反查待办](../../apps/host/src/todo/ingress/links.rs) · [查看关联](../../apps/ui/src/home/shots/links.rs) · [核对删除](../../apps/ui/src/home/shots/capacity.rs) |
+| V02 | `020a3c1`、`0c1378c`、`c5d143d` | [拼图与输出](../../apps/host/src/surface/gallery/storyboard.rs) · [保存目标核验](../../apps/host/src/surface/export/file.rs) · [排序、说明、核图](../../apps/ui/src/home/shots/sheet.rs) |
+| U05 | `de09544` | [只读取样与释放](../../apps/ui/src/home/shots/tone.rs) · [近似选色与外轮廓](../../apps/ui/src/home/shots/tone/filter.rs) |
 | 交叉核验 | `dc7c0f8`、`65cf829`、`3e7044d`、`d2ba2ef` | [繁英文案](../../crates/platform-win/src/locale/experience/gallery.rs) · [共享操作、焦点与过期事件](../../apps/ui/src/home/shots.rs) · [卡片布局](../../apps/ui/src/home/shots/view.rs) |
 
 ## 操作及限制
@@ -72,7 +72,7 @@ cargo test --locked --offline -p platform-win --lib -- locale::experience::galle
 
 [保存目标回归](../../apps/host/src/surface/gallery/tests/export_target.rs)在仓库临时目录内模拟编码时另一程序创建同名文件、确认替换后原文件改名并出现等长新文件、原地改写、删除、重复使用旧确认及编码失败，逐次核对保留内容和临时文件清理。成功写入仅用 PDF 后缀，以免更改用户的 PNG 导出目录偏好。另测版本 1 进入分页后出现版本 2，单图退回被拒绝，批量清单只剩一项仍按原版本写入。在临时写入句柄关闭后模拟出现新修订，验证新文件未创建、旧文件未覆盖，且临时文件清理完毕。[受管名称用例](../../apps/host/src/surface/gallery/tests.rs)验证当前库原图和修订受保护，同库普通文件名及其他目录同名文件不在保护范围内。
 
-交叉复核覆盖 [R02 识字范围](development-plan.md#r02)。单图复查曾在检索 `ΠΕΡΙΟΧΟΣ` 的小写 `περιοχος` 时命中却不显示上下文，新增测试先复现，改为整串转小写并按原文定位后通过。后台识字错误单列并绑定原图，避免覆盖其他核对面板的提示。待办操作在窄卡片允许换行，识字徽标的点击不会传给原图。离开列表后，延迟到达的缩略图请求不应重新启动。核验、排版和删除的确认按钮均核对当前操作，旧回复、双击第二下和按键连发不能沿用刚才的确认。
+交叉复核覆盖 R02 识字范围。单图复查曾在检索 `ΠΕΡΙΟΧΟΣ` 的小写 `περιοχος` 时命中却不显示上下文，新增测试先复现，改为整串转小写并按原文定位后通过。后台识字错误单列并绑定原图，避免覆盖其他核对面板的提示。待办操作在窄卡片允许换行，识字徽标的点击不会传给原图。离开列表后，延迟到达的缩略图请求不应重新启动。核验、排版和删除的确认按钮均核对当前操作，旧回复、双击第二下和按键连发不能沿用刚才的确认。
 
 <a id="gallery-ui"></a>
 ## GPUI 合成交互

@@ -1,6 +1,6 @@
 # 五批改进的验证记录与逐项验收
 
-2026-12-26 · Windows 11 x64 · [开发计划与提交](development-plan.md#status) · [使用说明](../tools-guide.txt) · [剪贴板数据](clipboard-evidence.md) · [录屏数据](recording-evidence.md)
+2026-12-26 · Windows 11 x64 · [实施记录](../progress.md#experience-20261226) · [使用说明](../tools-guide.txt) · [剪贴板数据](clipboard-evidence.md) · [录屏数据](recording-evidence.md)
 
 本轮从 `7fa5180` 开始，21 项改进均已纳入 [Setup 0.9.4.2](../progress.md#experience-setup-20261226)，构建号 `20261226.1929.00002`。制包源码 `7f8fabc0d0bc`。未安装或启动产品，未调用真实模型、操作外设、读取用户剪贴板或录制用户桌面。实际安装与操作留给用户验证。
 

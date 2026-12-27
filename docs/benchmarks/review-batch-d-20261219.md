@@ -1,6 +1,6 @@
 # 第四批 · 性能数据核对与回归判定
 
-2026-12-19 · 0.9.3 · Windows 11 x64 · [开发计划 D2](../review-optimization-plan.md#metrics) · [交接](../handoff.md)
+2026-12-19 · 0.9.3 · Windows 11 x64 · [实施记录](../progress.md#experience-20261226)
 
 本轮从 `330b67a` 接手。沿用已记录的合成结果，未重跑旧报告、未启动产品、未做 Release 实机测量。既有记录只有部分原始样本，保留其计时边界，未用摘要反推分布。
 

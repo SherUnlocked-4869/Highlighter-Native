@@ -1,6 +1,6 @@
 # Highlighter Native 待办清单功能建议
 
-2026-12-26 · GitHub 调研与功能选型 · 调研基线为本仓库 `9759ed6` 和 [0.9.4.2 交付记录](handoff.md#setup-0942)
+2026-12-26 · GitHub 调研与功能选型 · 调研基线为本仓库 `9759ed6` 和 [0.9.4.2 交付记录](progress.md#experience-setup-20261226)
 
 **开发进展**　原型确认后，01–19 已纳入 [Setup 0.9.4.3](progress.md#todo-setup-20261226)。运行入口、数据规则、验证范围与实机待确认项见[待办清单实现与验收](todo/validation.md)。以下演示说明只描述网页原型。
 
@@ -14,7 +14,7 @@
 
 ## 体验原型
 
-沿用[现有主窗的配色和控件](navigation-redesign/v2/README.md)。为便于比较操作路径，侧栏只演示与待办相关的入口和「我的清单」。宽窗点击任务后直接在右侧编辑，窄窗用抽屉查看详情。切换「今天」和「接下来」时，同一任务共用一份内容。
+沿用[主窗原型](navigation-redesign/v2/preview.html)。为便于比较操作路径，侧栏只演示与待办相关的入口和「我的清单」。宽窗点击任务后直接在右侧编辑，窄窗用抽屉查看详情。切换「今天」和「接下来」时，同一任务共用一份内容。
 
 | 想看什么 | 在网页中试一遍 |
 |---|---|
@@ -74,8 +74,6 @@
 
 <a id="todo-enhancements"></a>
 ## 待办增强建议
-
-接手后续工作见[待办开发交接](todo/handoff.md)，包含[文件导入样例](todo/handoff.md#import-files)、[趋势统计口径](todo/handoff.md#trends)和[验证步骤](todo/handoff.md#checks)。
 
 前六项已纳入 [Setup 0.9.4.4](progress.md#todo-enhancements-setup-20261226)。0.9.4.3 安装包和上方网页原型仍是首版。入口、限制与测试步骤见[原生验收记录](todo/validation.md#todo-enhancements)。
 

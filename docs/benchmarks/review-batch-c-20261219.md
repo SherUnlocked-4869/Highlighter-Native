@@ -1,6 +1,6 @@
 # 0.9.3 第三批合成对照 · 2026-12-19
 
-[开发计划 C 批](../review-optimization-plan.md#batch-c) · [实现及验证](../progress.md#review-batch-c-20261219) · [性能判定](../review-optimization-plan.md#metrics)
+[实施记录](../progress.md#experience-20261226) · [实现及验证](../progress.md#review-batch-c-20261219) · 性能判定
 
 Windows 11 x64，同机，Rust 1.100.1，Cargo test 未优化构建。以 `158f527` 为改动前基线，只加测量代码与隔离目录。改后分别测对应模块，未启动产品、连接外部模型或读用户历史。每组预热 3 次，百分位取升序第 ⌈样本数 × 分位数⌉ 项。数据用于判断工作量和等待变化，不能代替 Release 交互测试。没有固定供电状态、缓存冷热或后台负载。
 

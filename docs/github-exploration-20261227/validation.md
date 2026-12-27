@@ -1,6 +1,6 @@
 # Highlighter Native · 前三批 28 项开发结果与复验清单
 
-2026-12-27 · [总计划及分项设计](development-plan.md) · [原始 55 项排序](README.md#all) · [使用说明](../tools-guide.txt) · [离线验收样本](samples.html)
+2026-12-27 · [合并记录](../progress.md#github-first-three-20261227) · [原始 55 项排序](README.md#all) · [使用说明](../tools-guide.txt) · [离线验收样本](samples.html)
 
 **28 项已纳入 [0.9.4.9](../progress.md#github-setup-20261227)，离线验证与制包校验完成，实机待确认。** 先在 `main@1e6a316` 上提交四份开发设计 `aed3ce4`，随后分四路开发、交叉复核并本地提交。保留现有主窗口、托盘和各工具入口。第四批 17 项、第五批 10 项仍是研究建议。
 
@@ -67,7 +67,6 @@
 | C08 | [V09](validation-native.md#v09) | `a0c9c25` | 录屏「复制章节时间」，核对当前剪辑并改本次标题。 | 另存成片时间与外部粘贴结果。 |
 | C09 | [F05](validation-native.md#f05) | `88ec676` | 录屏「标记间隔」按原片比较相邻标记，可选基准。 | 暂停、标记密集、长项目与换项目。 |
 | C10 | [U02](validation-desktop.md#提交与实际操作) | `066b6f1` | 单行或整组「检查名称」试填目标目录和文件名。 | 系统输入法、外部目标限制及撤销试填。 |
-
 
 ## 合并验证
 

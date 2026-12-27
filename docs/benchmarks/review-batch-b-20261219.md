@@ -1,6 +1,6 @@
 # 第二批合成验证记录
 
-2026-12-19 · Highlighter Native 0.9.3 · Windows 11 x64 · [开发计划](../review-optimization-plan.md#metrics) · [进度与提交](../progress.md#review-batch-b-20261219)
+2026-12-19 · Highlighter Native 0.9.3 · Windows 11 x64 · [实施记录](../progress.md#experience-20261226) · [进度与提交](../progress.md#review-batch-b-20261219)
 
 本次只运行独立测试，未启动产品。基线为 `3305bda`，改后版本见进度记录。使用同一开发机的 Cargo test 构建。没有 Release 窗口交互或完整进程树数据，不据此判定产品达到 D2 性能目标。
 
