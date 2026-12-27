@@ -509,6 +509,20 @@ impl Render for Page {
         if let Some(preview) = &self.source_preview {
             root = root.child(preview.clone());
         }
+        if self.file_import.is_some() {
+            root = root.child(
+                veil().flex().justify_center().items_center().child(
+                    card().px(px(16.)).py(px(8.)).child(
+                        row()
+                            .gap(px(10.))
+                            .child(text(tr("正在读取待办文件…")))
+                            .child(button("cancel-file-import", "取消", "").on_click(
+                                cx.listener(|this, _, w, cx| this.cancel_file_import(w, cx)),
+                            )),
+                    ),
+                ),
+            );
+        }
         if self.discard.is_some() {
             root = root.child(self.discard_box(cx));
         }

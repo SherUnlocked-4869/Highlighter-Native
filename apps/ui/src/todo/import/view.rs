@@ -416,7 +416,7 @@ impl Render for Import {
         let review = self.analysis.active();
         let linking = review.is_some_and(|r| r.links.is_some());
         let back = self.analysis.at_source();
-        let count = review.map_or_else(|| self.draft.count(self.mode), |r| r.board.tasks.len());
+        let count = review.map_or_else(|| self.draft.count(self.mode), |r| r.selected_count());
         let running = self.analysis.running();
         let label = if linking {
             tr("确定").into()

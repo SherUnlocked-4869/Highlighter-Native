@@ -2,6 +2,20 @@
 //! persisted tasks. Only the selected row allocates text fields.
 use super::*;
 use platform_win::locale::tr;
+use std::collections::HashMap;
+
+// Preserve source diagnostics even after an edit. Nothing here is copied to
+// Task, and manually added rows have no origin and start out included.
+pub(super) struct Origin {
+    pub line: usize,
+    pub warning: String,
+}
+
+struct FileReview {
+    notice: String,
+    origins: HashMap<u64, Origin>,
+    excluded: HashSet<u64>,
+}
 
 pub(super) struct Review {
     pub board: Board,
@@ -11,6 +25,7 @@ pub(super) struct Review {
     pub scroll: UniformListScrollHandle,
     pub links: Option<Vec<u64>>,
     pub notice: Option<String>,
+    file: Option<FileReview>,
 }
 
 impl Review {
@@ -41,9 +56,121 @@ impl Review {
             scroll: UniformListScrollHandle::new(),
             links: None,
             notice: None,
+            file: None,
         };
         review.load(0, w, cx);
         review
+    }
+
+    pub fn from_file(
+        preview: model::import_file::Preview,
+        w: &mut Window,
+        cx: &mut Context<Import>,
+    ) -> Self {
+        let mut file = FileReview {
+            notice: preview.notice,
+            origins: HashMap::with_capacity(preview.rows.len()),
+            excluded: HashSet::new(),
+        };
+        let mut tasks = Vec::with_capacity(preview.rows.len());
+        for row in preview.rows {
+            let id = row.task.id;
+            if !row.checked {
+                file.excluded.insert(id);
+            }
+            file.origins.insert(
+                id,
+                Origin {
+                    line: row.line,
+                    warning: row.warning,
+                },
+            );
+            tasks.push(row.task);
+        }
+        let mut review = Self::new(tasks, w, cx);
+        review.file = Some(file);
+        review
+    }
+
+    pub fn is_file(&self) -> bool {
+        self.file.is_some()
+    }
+
+    pub fn file_notice(&self) -> Option<&str> {
+        self.file.as_ref().map(|file| file.notice.as_str())
+    }
+
+    pub fn origin(&self, id: u64) -> Option<&Origin> {
+        self.file.as_ref()?.origins.get(&id)
+    }
+
+    /// Jump through original diagnostics in preview order, wrapping once.
+    pub fn next_warning(&self) -> Option<(usize, u64)> {
+        let file = self.file.as_ref()?;
+        let count = file
+            .origins
+            .values()
+            .filter(|o| !o.warning.is_empty())
+            .count();
+        if count == 0 {
+            return None;
+        }
+        let (before, after) = self.board.tasks.split_at(self.index + 1);
+        let row = after
+            .iter()
+            .chain(before)
+            .find(|t| self.origin(t.id).is_some_and(|o| !o.warning.is_empty()))?;
+        Some((count, row.id))
+    }
+
+    pub fn checked(&self, id: u64) -> bool {
+        self.file
+            .as_ref()
+            .is_none_or(|file| !file.excluded.contains(&id))
+    }
+
+    pub fn selected_count(&self) -> usize {
+        self.board.tasks.len() - self.file.as_ref().map_or(0, |file| file.excluded.len())
+    }
+
+    pub fn selected_tasks(&self) -> Result<Vec<Task>, String> {
+        let selected: HashSet<_> = self
+            .board
+            .tasks
+            .iter()
+            .map(|t| t.id)
+            .filter(|&id| self.checked(id))
+            .collect();
+        if selected.is_empty() {
+            return Err("每次请创建 1 至 500 项待办。".into());
+        }
+        let mut tasks = Vec::with_capacity(selected.len());
+        for (i, t) in self.board.tasks.iter().enumerate() {
+            if !selected.contains(&t.id) {
+                continue;
+            }
+            if t.title.trim().is_empty()
+                || t.title.chars().count() > model::TITLE_LIMIT
+                || t.title.chars().any(char::is_control)
+            {
+                return Err(platform_win::tr_format!(
+                    "请检查第 {} 项标题，需为 1 至 180 字的单行文字。",
+                    "Check title {}. Use a single line of 1 to 180 characters.",
+                    "請檢查第 {} 項標題，需為 1 至 180 字的單行文字。",
+                    i + 1
+                ));
+            }
+            if t.deps.iter().any(|id| !selected.contains(id)) {
+                return Err(platform_win::tr_format!(
+                    "请勾选第 {} 项依赖的前置任务，或在「添加关系」中解除依赖。",
+                    "Select the prerequisites for task {} or remove them in Link tasks.",
+                    "請勾選第 {} 項依賴的前置任務，或在「新增關係」中解除依賴。",
+                    i + 1
+                ));
+            }
+            tasks.push(t.clone());
+        }
+        Ok(tasks)
     }
 
     pub fn current(&self) -> Option<&Task> {
@@ -108,6 +235,7 @@ impl Review {
 #[derive(Clone, Copy)]
 pub(super) enum RowEdit {
     Select(u64),
+    Check(u64),
     Add,
     Delete(u64),
 }
@@ -127,10 +255,16 @@ impl Import {
         review.notice = None;
         let rows = &mut review.board.tasks;
         let index = match edit {
-            RowEdit::Select(id) => {
+            RowEdit::Select(id) | RowEdit::Check(id) => {
                 let Some(i) = rows.iter().position(|r| r.id == id) else {
                     return;
                 };
+                if matches!(edit, RowEdit::Check(_))
+                    && let Some(file) = review.file.as_mut()
+                    && !file.excluded.remove(&id)
+                {
+                    file.excluded.insert(id);
+                }
                 i
             }
             RowEdit::Add => {
@@ -151,6 +285,10 @@ impl Import {
                     return;
                 };
                 rows.remove(i);
+                if let Some(file) = review.file.as_mut() {
+                    file.excluded.remove(&id);
+                    file.origins.remove(&id);
+                }
                 let mut n = 0;
                 for row in rows {
                     let count = row.deps.len();

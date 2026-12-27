@@ -243,7 +243,28 @@ impl Page {
         w: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.open_import(transfer, Then::Imported, w, cx);
+        self.open_import(transfer, None, Then::Imported, w, cx);
+    }
+
+    pub(super) fn open_file_import(
+        &mut self,
+        preview: model::import_file::Preview,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.modal() || !self.loaded {
+            return;
+        }
+        self.open_import(
+            runtime::Transfer {
+                source: "文件导入".into(),
+                ..Default::default()
+            },
+            Some(preview),
+            Then::Imported,
+            w,
+            cx,
+        );
     }
 
     pub(super) fn review_input(
@@ -258,6 +279,7 @@ impl Page {
                 text,
                 ..Default::default()
             },
+            None,
             then,
             w,
             cx,
@@ -267,6 +289,7 @@ impl Page {
     fn open_import(
         &mut self,
         transfer: runtime::Transfer,
+        file: Option<model::import_file::Preview>,
         then: Then,
         w: &mut Window,
         cx: &mut Context<Self>,
@@ -274,6 +297,7 @@ impl Page {
         if self.editor.is_some() || self.saving {
             return;
         }
+        self.file_import = None;
         self.menu = None;
         self.error = None;
         let compose = matches!(then, Then::Compose(_));
@@ -293,13 +317,16 @@ impl Page {
             plan_day.is_some() || (!self.agenda.open && self.view == View::Today)
         };
         let star = compose && self.form.star;
-        let due = if compose {
+        let due = if file.is_some() {
+            // A missing or invalid file deadline must stay empty.
+            None
+        } else if compose {
             self.form.due.resolve(None)
         } else {
             self.agenda.default_due()
         };
         let editor = cx.new(|cx| {
-            let editor = Import::new(transfer, self.board.lists.clone(), list, w, cx)
+            let editor = Import::new(transfer, file, self.board.lists.clone(), list, w, cx)
                 .with_defaults(plan, plan_day, star, due);
             if self.surface != Surface::Main {
                 editor.standalone()

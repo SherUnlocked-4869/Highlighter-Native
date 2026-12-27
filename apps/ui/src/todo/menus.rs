@@ -255,9 +255,16 @@ impl Page {
     }
 
     fn convert_menu(&self, cx: &Context<Self>) -> Div {
-        let mut d = column().child(choice("paste-to-todo", tr("粘贴文本"), false).on_click(
-            cx.listener(|this, _, w, cx| this.begin_import(runtime::Transfer::default(), w, cx)),
-        ));
+        let mut d = column()
+            .child(choice("paste-to-todo", tr("粘贴文本"), false).on_click(
+                cx.listener(|this, _, w, cx| {
+                    this.begin_import(runtime::Transfer::default(), w, cx)
+                }),
+            ))
+            .child(
+                choice("import-todo-file", tr("导入文件"), false)
+                    .on_click(cx.listener(|this, _, w, cx| this.choose_file(w, cx))),
+            );
         for (i, (label, cmd)) in [("剪贴板历史", CLIPBOARD), ("截图识字", REGION_TODO)]
             .into_iter()
             .enumerate()

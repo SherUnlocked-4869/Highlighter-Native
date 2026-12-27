@@ -5,6 +5,12 @@ use super::Language;
 #[rustfmt::skip]
 pub(super) fn lookup(key: &str) -> Option<(&'static str, &'static str)> {
     Some(match key {
+        "导入文件" => ("Import file", "匯入檔案"),
+        "文件导入" => ("File import", "檔案匯入"),
+        "选择 Markdown 或 CSV 文件" => ("Select a Markdown or CSV file", "選擇 Markdown 或 CSV 檔案"),
+        "正在读取待办文件…" => ("Reading tasks…", "正在讀取待辦檔案…"),
+        "无法打开文件选择窗口" => ("Could not open the file picker.", "無法開啟檔案選擇視窗"),
+        "已有同名任务" => ("A task with this title already exists", "已有同名任務"),
         "待办分析" => ("Task extraction", "待辦分析"),
         "在“转为待办”中点击 AI 分析，提取任务、截止日期和前置关系。" => ("Use Analyze with AI in Convert to tasks to extract tasks, deadlines and prerequisites.", "在「轉為待辦」中按一下 AI 分析，擷取任務、截止日期和前置關係。"),
         "请在「模型 → 功能模型」为待办分析选择可用的文本模型。" => ("Choose a text model for Task extraction in Models → Feature models.", "請在「模型 → 功能模型」為待辦分析選擇可用的文字模型。"),

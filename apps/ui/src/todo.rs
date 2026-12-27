@@ -23,6 +23,7 @@ mod desktop;
 mod detail;
 mod dialogs;
 mod editor;
+mod files;
 #[cfg(all(test, todo_view_tests))]
 mod fixture;
 mod graph;
@@ -160,6 +161,7 @@ pub(crate) struct Page {
     dialog_first: FocusHandle,
     dialog_last: FocusHandle,
     form: Form,
+    file_import: Option<gpui::Task<()>>,
     editor: Option<Entity<Import>>,
     source_preview: Option<Entity<source::Preview>>,
     discard: Option<Leave>,
@@ -263,6 +265,7 @@ impl Page {
             dialog_first: cx.focus_handle().tab_index(0).tab_stop(true),
             dialog_last: cx.focus_handle().tab_index(0).tab_stop(true),
             form,
+            file_import: None,
             editor: None,
             source_preview: None,
             discard: None,
@@ -354,6 +357,7 @@ impl Page {
         if self.saving || self.discard.is_some() {
             return false;
         }
+        self.file_import = None;
         let list_trigger = self.form.list_picker.close_for_modal();
         if self.dirty(cx) {
             self.menu = None;
@@ -543,6 +547,7 @@ impl Page {
 
     fn modal(&self) -> bool {
         self.dialog.is_some()
+            || self.file_import.is_some()
             || self.editor.is_some()
             || self.source_preview.is_some()
             || self.discard.is_some()
@@ -581,6 +586,12 @@ impl Page {
         }
         let m = e.keystroke.modifiers;
         if self.saving {
+            return true;
+        }
+        if self.file_import.is_some() {
+            if key == "escape" {
+                self.cancel_file_import(w, cx);
+            }
             return true;
         }
         if self.discard.is_some() {

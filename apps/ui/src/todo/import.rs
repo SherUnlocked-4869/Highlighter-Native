@@ -108,6 +108,7 @@ fn destinations(mut lists: Vec<List>, selected: u64) -> (Vec<List>, u64) {
 impl Import {
     pub(crate) fn new(
         transfer: Transfer,
+        file: Option<model::import_file::Preview>,
         lists: Vec<List>,
         list: u64,
         w: &mut Window,
@@ -150,6 +151,14 @@ impl Import {
         })
         .detach();
         let (lists, target) = destinations(lists, list);
+        // File review never reads a model assignment or retains source text.
+        let analysis = if let Some(preview) = file {
+            let mut state = analysis::Analysis::default();
+            state.review = Some(review::Review::from_file(preview, w, cx));
+            state
+        } else {
+            analysis::Analysis::new(cx)
+        };
         Self {
             source: transfer.source,
             attach: transfer.reference.is_some(),
@@ -161,7 +170,7 @@ impl Import {
             close_focus: cx.focus_handle().tab_index(0).tab_stop(true),
             save_focus: cx.focus_handle().tab_index(0).tab_stop(true),
             draft: Draft::new(raw),
-            analysis: analysis::Analysis::new(cx),
+            analysis,
             mode: ImportMode::One,
             lists,
             list: target,
@@ -283,25 +292,10 @@ impl Import {
                 return;
             }
             review.flush(cx);
-            if review.board.tasks.is_empty() {
-                return self.failed("每次请创建 1 至 500 项待办。".into(), cx);
+            match review.selected_tasks() {
+                Ok(rows) => Submission::Tasks(rows),
+                Err(e) => return self.failed(e, cx),
             }
-            if let Some(i) = review.board.tasks.iter().position(|t| {
-                t.title.trim().is_empty()
-                    || t.title.chars().count() > model::TITLE_LIMIT
-                    || t.title.chars().any(char::is_control)
-            }) {
-                return self.failed(
-                    platform_win::tr_format!(
-                        "请检查第 {} 项标题，需为 1 至 180 字的单行文字。",
-                        "Check title {}. Use a single line of 1 to 180 characters.",
-                        "請檢查第 {} 項標題，需為 1 至 180 字的單行文字。",
-                        i + 1
-                    ),
-                    cx,
-                );
-            }
-            Submission::Tasks(review.board.tasks.clone())
         } else {
             match self.draft.confirmed(self.mode) {
                 Ok(value) => Submission::Text(value, self.mode),

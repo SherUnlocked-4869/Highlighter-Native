@@ -140,6 +140,9 @@ impl Import {
         let c = colors();
         let id = t.id;
         let title = review.caption(t);
+        let checked = review.checked(id);
+        let origin = review.origin(id);
+        let warning = origin.map(|o| o.warning.as_str()).filter(|s| !s.is_empty());
         let notes = if t.notes.is_empty() {
             tr("无备注").to_owned()
         } else {
@@ -160,12 +163,41 @@ impl Import {
             .gap(px(3.))
             .pr(px(3.))
             .when(active, |d| d.bg(rgb(c.selected)))
+            .when(review.is_file(), |d| {
+                let label = platform_win::tr_format!(
+                    "选择第 {} 项",
+                    "Select task {}",
+                    "選擇第 {} 項",
+                    i + 1
+                );
+                d.child(
+                    tap(("file-check", id), label)
+                        .flex_none()
+                        .px_0()
+                        .w(px(28.))
+                        .justify_center()
+                        .aria_toggled(if checked {
+                            Toggled::True
+                        } else {
+                            Toggled::False
+                        })
+                        .child(glyph(
+                            if checked { "\u{e73a}" } else { "\u{e739}" },
+                            15.,
+                            rgb(if checked { c.link } else { c.secondary }),
+                        ))
+                        .on_click(cx.listener(move |this, _, w, cx| {
+                            this.edit_task(RowEdit::Check(id), w, cx)
+                        })),
+                )
+            })
             .child(
                 tap(("ai-row", id), label)
                     .flex_1()
                     .min_w_0()
                     .h_full()
                     .px(px(6.))
+                    .when(!checked, |d| d.text_color(rgb(c.secondary)))
                     .aria_toggled(if active {
                         Toggled::True
                     } else {
@@ -173,7 +205,7 @@ impl Import {
                     })
                     .child(
                         muted((i + 1).to_string())
-                            .w(px(18.))
+                            .w(px(if i < 99 { 18. } else { 24. }))
                             .text_center()
                             .flex_none(),
                     )
@@ -192,14 +224,29 @@ impl Import {
                             .child(
                                 row()
                                     .gap(px(7.))
-                                    .when(!t.deps.is_empty(), |d| {
+                                    .when_some(origin, |d, o| {
+                                        let line = o.line;
+                                        d.child(
+                                            muted(platform_win::tr_format!(
+                                                "第 {line} 行",
+                                                "Line {line}",
+                                                "第 {line} 行"
+                                            ))
+                                            .flex_none(),
+                                        )
+                                    })
+                                    .when(!t.deps.is_empty() && warning.is_none(), |d| {
                                         d.child(
                                             muted(link)
                                                 .max_w(gpui::relative(0.56))
                                                 .text_color(rgb(c.link)),
                                         )
                                     })
-                                    .child(muted(notes).flex_1()),
+                                    .child(if let Some(message) = warning {
+                                        muted(message).flex_1().text_color(rgb(c.warning))
+                                    } else {
+                                        muted(notes).flex_1()
+                                    }),
                             ),
                     )
                     .on_click(cx.listener(move |this, _, w, cx| {
@@ -233,6 +280,11 @@ impl Import {
         card()
             .flex_none()
             .h(px((len.min(fit.review_rows) * 51 + 2) as f32))
+            // Keep wheel momentum inside a long file preview. Otherwise a
+            // fling to the last row can also scroll the list off the form.
+            .when(review.is_file() && len > fit.review_rows, |d| {
+                d.on_scroll(|_, _, cx| cx.stop_propagation())
+            })
             .child(list)
     }
 
@@ -262,7 +314,10 @@ impl Import {
             .filter(|(_, t)| t.id != current.id)
         {
             let id = t.id;
-            let caption = format!("{} · {}", i + 1, r.caption(t));
+            let mut caption = format!("{} · {}", i + 1, r.caption(t));
+            if !r.checked(id) {
+                caption.push_str(pick(" · 未勾选", " · Not selected", " · 未勾選"));
+            }
             body = body.child(
                 choice(("draft-link", id), caption, current.deps.contains(&id))
                     .on_click(cx.listener(move |this, _, _, cx| this.toggle_link(id, cx))),
@@ -327,23 +382,55 @@ impl Import {
             return body.child(self.link_editor(r, cx));
         }
         let n = r.board.tasks.len();
-        let count: usize = r.board.tasks.iter().map(|t| t.deps.len()).sum();
+        let summary = if r.is_file() {
+            let checked = r.selected_count();
+            platform_win::tr_format!(
+                "已选 {checked} / {n} 项",
+                "{checked} of {n} selected",
+                "已選 {checked} / {n} 項"
+            )
+        } else {
+            let count: usize = r.board.tasks.iter().map(|t| t.deps.len()).sum();
+            platform_win::tr_format!(
+                "{n} 项 · {count} 条关系",
+                "{n} tasks · {count} links",
+                "{n} 項 · {count} 條關係"
+            )
+        };
         body = body
             .child(
                 row()
                     .gap(px(4.))
-                    .child(
-                        button("show-source", "核对原文", "\u{e72b}")
-                            .on_click(cx.listener(|this, _, w, cx| this.show_source(true, w, cx))),
-                    )
-                    .child(
-                        muted(platform_win::tr_format!(
-                            "{n} 项 · {count} 条关系",
-                            "{n} tasks · {count} links",
-                            "{n} 項 · {count} 條關係"
-                        ))
-                        .flex_1(),
-                    )
+                    .when(!r.is_file(), |d| {
+                        d.child(
+                            button("show-source", "核对原文", "\u{e72b}").on_click(
+                                cx.listener(|this, _, w, cx| this.show_source(true, w, cx)),
+                            ),
+                        )
+                    })
+                    .child(muted(summary).flex_1())
+                    .when_some(r.next_warning(), |d, (n, id)| {
+                        let hint = pick("查看原文件提示", "Review file warnings", "查看原始檔提示");
+                        let caption = if fit.narrow {
+                            n.to_string()
+                        } else {
+                            platform_win::tr_format!(
+                                "原文件提示 {n}",
+                                "File warnings ({n})",
+                                "原始檔提示 {n}"
+                            )
+                        };
+                        d.child(
+                            tap("next-file-warning", hint)
+                                .flex_none()
+                                .text_color(rgb(colors().warning))
+                                .child(glyph("\u{e7ba}", 14., rgb(colors().warning)))
+                                .child(text(caption))
+                                .on_click(cx.listener(move |this, _, w, cx| {
+                                    this.edit_task(RowEdit::Select(id), w, cx)
+                                })),
+                        )
+                    })
                     .child(
                         button("new-draft-task", "新增待办", "\u{e710}")
                             .text_color(rgb(colors().link))
@@ -352,10 +439,39 @@ impl Import {
                             ),
                     ),
             )
+            .when_some(r.file_notice(), |d, msg| {
+                d.child(
+                    div()
+                        .debug_selector(|| "file-notice".into())
+                        .text_color(rgb(colors().secondary))
+                        .text_size(px(12.))
+                        .line_height(px(16.))
+                        .child(msg.to_owned()),
+                )
+            })
             .when_some(r.notice.as_ref(), |d, msg| d.child(muted(msg.clone())));
         if let Some(t) = r.current() {
             body = body
                 .child(self.task_list(r, fit, cx))
+                .when_some(
+                    r.origin(t.id).filter(|o| !o.warning.is_empty()),
+                    |d, origin| {
+                        let line = origin.line;
+                        let warning = &origin.warning;
+                        d.child(
+                            div()
+                                .debug_selector(|| "file-warning".into())
+                                .text_size(px(12.))
+                                .line_height(px(16.))
+                                .text_color(rgb(colors().warning))
+                                .child(platform_win::tr_format!(
+                                    "原文件第 {line} 行 · {warning}",
+                                    "Source line {line} · {warning}",
+                                    "原始檔第 {line} 行 · {warning}"
+                                )),
+                        )
+                    },
+                )
                 .child(self.task_fields(r, t, fit, cx));
         } else {
             body = body.child(

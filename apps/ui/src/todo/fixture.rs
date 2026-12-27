@@ -10,6 +10,7 @@ mod agenda;
 mod alarms;
 pub(super) mod analysis;
 mod desktop;
+mod files;
 mod graph;
 mod lists;
 mod picker;
