@@ -38,11 +38,17 @@ fn opaque(bgr: [u8; 3], alpha: u8) -> [u8; 3] {
     if alpha == 255 {
         bgr
     } else {
-        // Composite before filtering, matching the viewer on transparent pixels.
-        bgr.map(|v| 255 - ((255 - u16::from(v)) * u16::from(alpha) / 255) as u8)
+        on_white(bgr, alpha)
     }
 }
 
+// Composite before filtering, matching the viewer on transparent pixels.
+#[inline]
+pub(super) fn on_white(bgr: [u8; 3], alpha: u8) -> [u8; 3] {
+    bgr.map(|v| 255 - ((255 - u16::from(v)) * u16::from(alpha) / 255) as u8)
+}
+
+#[inline]
 pub(super) fn png_bgr(pixel: &[u8]) -> [u8; 3] {
     match *pixel {
         [g] => [g; 3],

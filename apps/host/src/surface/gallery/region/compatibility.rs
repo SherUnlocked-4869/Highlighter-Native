@@ -10,7 +10,7 @@ use std::{
     time::Instant,
 };
 
-fn fixture(w: u32, h: u32, color: Color) -> PngFixture {
+fn fixture(w: u32, h: u32, color: Color, opaque: bool) -> PngFixture {
     let mut bytes = Vec::new();
     let mut pixels = Vec::with_capacity(w as usize * h as usize * color.samples());
     // Alternating solid areas, antialiased edges and thin strokes.
@@ -21,7 +21,7 @@ fn fixture(w: u32, h: u32, color: Color) -> PngFixture {
                 (_, 1 | 2) => 128,
                 _ => (255 - (x / 10 + y / 32) % 128) as u8,
             };
-            let alpha = if (x + y) % 16 < 13 {
+            let alpha = if opaque || (x + y) % 16 < 13 {
                 255
             } else {
                 (x + 7 * y) as u8
@@ -87,7 +87,7 @@ fn row_reader_preserves_full_frame_pixels_including_transparent_palette_entries(
         Color::GrayscaleAlpha,
         Color::Indexed,
     ] {
-        let f = fixture(317, 59, color);
+        let f = fixture(317, 59, color, false);
         let opaque = full_frame(&f.item);
         assert!(
             f.item.preview_native(|| false).unwrap().unwrap() == opaque,
@@ -97,10 +97,39 @@ fn row_reader_preserves_full_frame_pixels_including_transparent_palette_entries(
 }
 
 #[test]
+fn alpha_optimization_checks_the_last_pixel_even_after_an_opaque_prefix() {
+    for width in 1..=33 {
+        let mut row = [1, 2, 3, 255].repeat(width);
+        assert!(opaque_row(&row));
+        for i in 0..width {
+            row[4 * i + 3] = 254;
+            assert!(!opaque_row(&row), "missed pixel {i} in a row of {width}");
+            row[4 * i + 3] = 255;
+        }
+    }
+    for width in [1, 15, 16, 17, 31, 1081] {
+        for alpha in [0, 1, 127, 254, 255] {
+            let mut row = [3, 46, 209, 255].repeat(width);
+            *row.last_mut().unwrap() = alpha;
+            let mut out = Vec::new();
+            append_row::<4>(&mut out, &row);
+            assert_eq!(out.len(), width);
+            assert!(out[..width - 1].iter().all(|p| *p == [209, 46, 3, 255]));
+            let [b, g, r] = png_bgr(&row[row.len() - 4..]);
+            assert_eq!(out[width - 1], [b, g, r, 255]);
+        }
+    }
+}
+
+#[test]
 #[ignore = "explicit 4K Release decoder comparison in a temporary gallery"]
 fn paired_preview() {
-    for color in [Color::Rgb, Color::Rgba] {
-        let f = fixture(3840, 2160, color);
+    for (name, color, opaque) in [
+        ("Rgb", Color::Rgb, true),
+        ("Rgba", Color::Rgba, false),
+        ("Opaque", Color::Rgba, true),
+    ] {
+        let f = fixture(3840, 2160, color, opaque);
         let item = &f.item;
         let stop = AtomicBool::new(false);
         let read = || {
@@ -142,7 +171,7 @@ fn paired_preview() {
             }
             if i >= 3 {
                 eprintln!(
-                    "preview,{color:?},{},{},{},{},{},{},{}",
+                    "preview,{name},{},{},{},{},{},{},{}",
                     i - 2,
                     elapsed[0],
                     elapsed[1],
