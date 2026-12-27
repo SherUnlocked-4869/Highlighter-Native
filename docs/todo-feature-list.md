@@ -91,7 +91,7 @@
 | 8 | [AI 提取待办](todo/validation.md#todo-analysis-20261227) | 只发送勾选文字和本地日期时间、星期，核对原文和可编辑的关联任务后再创建 |
 | 9 | [趋势统计](todo/validation.md#todo-trends-20261227) | 按当前清单查看新增、完成、其中逾期完成和跳过，点日期或数字看明细，长区间按月或年汇总 |
 
-第 8 项已纳入 [Setup 0.9.4.6](progress.md#todo-analysis-setup-20261227)，见[内置提示词](../apps/host/src/ai/todo_prompt.txt)。第 7、9 项仅在源码中实现，尚未制包。
+第 8 项已纳入 [Setup 0.9.4.6](progress.md#todo-analysis-setup-20261227)，见[内置提示词](../apps/host/src/ai/todo_prompt.txt)。第 7、9 项及[新建待办的「所属清单」修复](todo/validation.md#todo-list-popup-20261227)已纳入 [Setup 0.9.4.7](progress.md#capture-first-copy-setup-20261227)，构建号 `20261227.1346.00007`。安装和实机结果待用户确认。
 
 **暂缓**　插件市场、番茄钟和习惯打卡。先完善随手记录、梳理先后和按时完成的体验。
 
