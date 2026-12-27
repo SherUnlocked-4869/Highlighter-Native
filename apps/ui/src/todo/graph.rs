@@ -82,8 +82,7 @@ impl Page {
             }
         })
         .detach();
-        self.multi = false;
-        self.checked.clear();
+        self.set_multi(false, cx);
         self.error = None;
         self.graph = Some(Graph {
             center: map.nodes[current].point(),

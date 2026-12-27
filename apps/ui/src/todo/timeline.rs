@@ -5,15 +5,36 @@ use gpui::{ClickEvent, WeakEntity};
 use platform_win::locale::tr;
 use std::collections::HashMap;
 
+// A user list can itself be called "已完成". Its heading and the history
+// heading must stay independent, even when their rendered labels coincide.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub(super) enum Group {
+    Primary(String),
+    Completed,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Line {
-    Heading(String, usize),
+    Heading(Group, usize),
     Task(u64),
+    // A row changing sections must not drag the viewport along with it.
+    Finished(u64),
+}
+
+impl Line {
+    fn id(&self) -> Option<u64> {
+        match self {
+            Self::Task(id) | Self::Finished(id) => Some(*id),
+            Self::Heading(..) => None,
+        }
+    }
 }
 
 pub(super) struct Timeline {
+    // Only the primary query feeds the calendar, drag order and Select All.
     pub ids: Vec<u64>,
-    pub folded: HashSet<String>,
+    pub completions: Vec<u64>,
+    pub folded: HashSet<Group>,
     pub counts: HashMap<View, usize>,
     pub lists: HashMap<u64, usize>,
     pub today_done: usize,
@@ -97,6 +118,7 @@ impl Timeline {
     pub fn new() -> Self {
         Self {
             ids: vec![],
+            completions: vec![],
             folded: HashSet::new(),
             counts: HashMap::new(),
             lists: HashMap::new(),
@@ -113,7 +135,7 @@ impl Timeline {
     }
 
     pub fn reveal(&self, id: u64) {
-        if let Some(i) = self.lines.iter().position(|l| *l == Line::Task(id)) {
+        if let Some(i) = self.lines.iter().position(|l| l.id() == Some(id)) {
             // An unmeasured gap has no pixel height, even if the target
             // itself was visible earlier. Jump by index for distant rows,
             // but keep the normal one-line scroll for adjacent arrow keys.
@@ -131,17 +153,7 @@ impl Timeline {
     }
 
     pub fn next(&self, selected: Option<u64>, down: bool) -> Option<u64> {
-        let mut visible = self
-            .lines
-            .iter()
-            .filter_map(|l| {
-                if let Line::Task(id) = l {
-                    Some(*id)
-                } else {
-                    None
-                }
-            })
-            .peekable();
+        let mut visible = self.lines.iter().filter_map(Line::id).peekable();
         let first = visible.peek().copied();
         let mut last = None;
         while let Some(id) = visible.next() {
@@ -192,6 +204,18 @@ pub(super) fn click<F: Fn(&mut Page, &mut Window, &mut Context<Page>) + 'static>
 }
 
 impl Page {
+    pub(super) fn set_multi(&mut self, multi: bool, cx: &mut Context<Self>) {
+        if self.multi == multi {
+            return;
+        }
+        self.multi = multi;
+        self.checked.clear();
+        self.selected = None;
+        // The batch editor only accepts open tasks. Hide history until the
+        // user exits multi-select, including Escape and explicit navigation.
+        self.refresh(true, cx);
+    }
+
     pub(super) fn refresh_stars(&mut self, cx: &mut Context<Self>) {
         if self.sort == Sort::Star || self.filter.star || self.smart.is_some() || self.at != now() {
             self.refresh(true, cx);
@@ -212,8 +236,12 @@ impl Page {
         let rows = &mut self.rows;
         let mut top = rows.state.logical_scroll_top();
         let anchor = rows.lines.get(top.item_ix).cloned();
+        let inspecting_completion = self
+            .selected
+            .is_some_and(|id| rows.completions.contains(&id));
         rows.lines.clear();
         rows.ids.clear();
+        rows.completions.clear();
         rows.update(board, self.at);
         self.alert_ids.retain(|&id| {
             rows.task(board, id)
@@ -239,13 +267,31 @@ impl Page {
                 }
             }
             let mini = self.surface == Surface::Widget;
+            let group = Group::Primary(name);
             if !mini {
-                rows.lines.push(Line::Heading(name.clone(), ids.len()));
+                rows.lines.push(Line::Heading(group.clone(), ids.len()));
             }
-            if mini || !rows.folded.contains(&name) {
+            if mini || !rows.folded.contains(&group) {
                 rows.lines.extend(ids.iter().copied().map(Line::Task));
             }
             rows.ids.extend(ids);
+        }
+        if self.surface == Surface::Main && !self.agenda.open && !self.multi {
+            rows.completions = board.list_completions(view, &self.filter, self.smart, self.at);
+            if !rows.completions.is_empty() {
+                rows.lines
+                    .push(Line::Heading(Group::Completed, rows.completions.len()));
+                if !rows.folded.contains(&Group::Completed) {
+                    rows.lines
+                        .extend(rows.completions.iter().copied().map(Line::Finished));
+                }
+            }
+        }
+        if self
+            .completed_target
+            .is_some_and(|id| !rows.completions.contains(&id))
+        {
+            self.completed_target = None;
         }
         self.agenda.index(board, rows);
         let total = rows.lines.len();
@@ -257,7 +303,9 @@ impl Page {
                 56.
             }),
         );
-        if keep_position && total > 0 {
+        // At the very top, pin the viewport to its edge. Otherwise the old
+        // history heading would hide the first new task added above it.
+        if keep_position && total > 0 && (top.item_ix > 0 || top.offset_in_item > px(0.)) {
             top.item_ix = anchor
                 .and_then(|old| rows.lines.iter().position(|l| *l == old))
                 .unwrap_or(top.item_ix.min(total - 1));
@@ -267,7 +315,14 @@ impl Page {
             let shown = rows.ids.iter().copied().collect::<HashSet<_>>();
             self.checked.retain(|id| shown.contains(id));
         }
-        if self.selected.is_some_and(|id| !rows.ids.contains(&id)) {
+        // Checking the selected task should still advance to the next open
+        // row. Explicitly inspecting a completed task keeps its own detail.
+        if self.selected.is_some_and(|id| {
+            !(rows.ids.contains(&id)
+                || inspecting_completion
+                    && !rows.folded.contains(&Group::Completed)
+                    && rows.completions.contains(&id))
+        }) {
             self.selected = None;
         }
         self.sync_graph(false, cx);
@@ -345,12 +400,21 @@ impl Page {
             return div();
         };
         let id = match line {
-            Line::Heading(title, n) => {
-                let name = title.clone();
-                let named =
-                    self.sort == Sort::List && self.board.lists.iter().any(|l| l.name == *title);
-                let heading = if named { title.as_str() } else { tr(title) };
-                let folded = self.rows.folded.contains(title);
+            Line::Heading(group, n) => {
+                let name = group.clone();
+                let history = *group == Group::Completed;
+                let title = match group {
+                    Group::Primary(title) => title.as_str(),
+                    Group::Completed => "已完成",
+                };
+                let named = !history
+                    && self.sort == Sort::List
+                    && !matches!(self.view, View::Done | View::Trash | View::Wait)
+                    && self.board.lists.iter().any(|l| l.name == title);
+                let heading = if named { title } else { tr(title) };
+                let folded = self.rows.folded.contains(group);
+                let daily = history
+                    && (matches!(self.view, View::Next | View::Today) || self.smart.is_some());
                 return div().pt(px(if i == 0 { 4. } else { 6. })).child(
                     tap(("todo-group", i), format!("{heading} {n}"))
                         .w_full()
@@ -366,14 +430,16 @@ impl Page {
                             10.,
                             rgb(c.secondary),
                         ))
-                        .child(bold(heading.to_owned()).text_color(rgb(
-                            if !named && title == "已逾期" {
-                                c.danger
-                            } else {
-                                c.ink
-                            },
-                        )))
+                        .when(history, |d| d.child(glyph("\u{e73e}", 12., rgb(c.success))))
+                        .child(bold(heading.to_owned()).text_color(rgb(if history {
+                            c.success
+                        } else if !named && title == "已逾期" {
+                            c.danger
+                        } else {
+                            c.ink
+                        })))
                         .child(muted(n.to_string()))
+                        .when(daily, |d| d.child(muted(tr("今天"))))
                         .on_click(click(owner, move |this, _, cx| {
                             if !this.rows.folded.remove(&name) {
                                 this.rows.folded.insert(name.clone());
@@ -382,7 +448,7 @@ impl Page {
                         })),
                 );
             }
-            Line::Task(id) => *id,
+            Line::Task(id) | Line::Finished(id) => *id,
         };
         let Some(t) = self.rows.task(&self.board, id) else {
             return div();

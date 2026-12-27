@@ -303,15 +303,14 @@ impl Page {
         let mut d = column()
             .child(self.menu_dialog("todo-add-list", "新建清单", Dialog::List(0), cx))
             .child(self.menu_dialog("todo-add-smart", "新建智能清单", Dialog::Smart(0), cx));
-        if !matches!(self.view, View::Done | View::Trash) {
+        if !matches!(self.view, View::Done | View::Trash)
+            && (self.multi || !self.rows.ids.is_empty())
+        {
             d = d.child(
                 choice("todo-multi", tr("多选任务"), self.multi).on_click(cx.listener(
                     |this, _, _, cx| {
                         this.menu = None;
-                        this.selected = None;
-                        this.multi = !this.multi;
-                        this.checked.clear();
-                        cx.notify();
+                        this.set_multi(!this.multi, cx);
                     },
                 )),
             );

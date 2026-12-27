@@ -49,7 +49,9 @@ fn smart_list_rules_counts_calendar_delete_and_undo() {
         let p = page.read(cx);
         assert_eq!(p.rows.smart.count(id), 0);
         assert!(p.rows.ids.is_empty());
+        assert_eq!(p.rows.completions, [4]);
     });
+    assert!(cx.debug_bounds("重新打开 · 待录入").is_some());
     click(cx, "编辑智能清单");
     click(cx, "删除智能清单");
     cx.simulate_keystrokes("escape");

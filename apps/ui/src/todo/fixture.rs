@@ -9,6 +9,7 @@ static FAIL: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(
 mod agenda;
 mod alarms;
 pub(super) mod analysis;
+mod completed;
 mod desktop;
 mod files;
 mod graph;
@@ -240,6 +241,7 @@ fn widget_and_quick() {
         if widget {
             click(cx, "完成任务 · 准备材料");
             cx.update(|_, cx| assert!(page.read(cx).board.get(2).unwrap().done.is_some()));
+            assert!(cx.debug_bounds("重新打开 · 准备材料").is_none());
             cx.simulate_keystrokes("n");
             cx.simulate_input("小窗录入");
             cx.simulate_keystrokes("enter");
@@ -323,7 +325,7 @@ fn guards_and_refresh() {
     cx.update(|w, cx| {
         page.update(cx, |p, cx| {
             let key = p.board.group(3, p.view, p.sort, p.at);
-            p.rows.folded.insert(key);
+            p.rows.folded.insert(timeline::Group::Primary(key));
             p.refresh(false, cx);
             assert_ne!(p.rows.next(None, true), Some(3));
             p.open_task(3, w, cx);

@@ -163,7 +163,12 @@ impl Page {
             .child(
                 check_button(
                     "task-select-all",
-                    if self.rows.folded.is_empty() {
+                    if !self
+                        .rows
+                        .folded
+                        .iter()
+                        .any(|group| matches!(group, timeline::Group::Primary(_)))
+                    {
                         "全选"
                     } else {
                         platform_win::locale::pick(
@@ -191,9 +196,7 @@ impl Page {
             .child(fill())
             .child(
                 button("todo-multi-cancel", "取消", "").on_click(cx.listener(|this, _, _, cx| {
-                    this.multi = false;
-                    this.checked.clear();
-                    cx.notify();
+                    this.set_multi(false, cx);
                 })),
             )
             .child(
@@ -471,6 +474,21 @@ impl Render for Page {
                     .child(text(platform_win::locale::tr_error(
                         self.message.as_deref().unwrap_or_default(),
                     )))
+                    .when_some(
+                        self.completed_target.filter(|_| self.graph.is_none()),
+                        |d, id| {
+                            d.child(
+                                button("show-completed-task", "查看任务", "")
+                                    .text_color(rgb(c.link))
+                                    .on_click(cx.listener(move |this, _, w, cx| {
+                                        this.toast = None;
+                                        this.message = None;
+                                        this.completed_target = None;
+                                        this.open_task(id, w, cx);
+                                    })),
+                            )
+                        },
+                    )
                     .when(self.undo.is_some(), |d| {
                         d.child(
                             button("undo-toast", "撤销", "")

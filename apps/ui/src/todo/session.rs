@@ -228,8 +228,7 @@ impl Page {
                 self.toast("此任务已处理或已被移除", cx);
                 continue;
             };
-            self.multi = false;
-            self.checked.clear();
+            self.set_multi(false, cx);
             self.open_task(first, w, cx);
             if alerts {
                 self.alert_ids = ids;
@@ -434,6 +433,7 @@ impl Page {
         } else {
             self.toast = None;
             self.message = None;
+            self.completed_target = None;
             self.save(Change::Stars(self.pending_stars.clone()), Then::Stay, w, cx);
         }
     }
@@ -461,6 +461,11 @@ impl Page {
         let undoable = !matches!(change, Change::Undo(_) | Change::Erase(_));
         let reordering = matches!(change, Change::Reorder(..));
         let starring = matches!(change, Change::Stars(_));
+        let completed = match &change {
+            Change::Complete(id) => Some(*id),
+            Change::Batch(ids, Bulk::Finish) => ids.first().copied(),
+            _ => None,
+        };
         let removing = matches!(
             change,
             Change::Trash(..)
@@ -552,6 +557,8 @@ impl Page {
                                 .map(|i| this.rows.ids[i.min(this.rows.ids.len() - 1)]);
                         }
                         this.toast(r.message, cx);
+                        this.completed_target =
+                            completed.filter(|id| this.rows.completions.contains(id));
                         if this.surface == Surface::Import {
                             this.standalone_success = true;
                         }

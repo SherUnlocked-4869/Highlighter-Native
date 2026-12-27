@@ -172,6 +172,7 @@ pub(crate) struct Page {
     undo: Option<Arc<Board>>,
     error: Option<String>,
     message: Option<String>,
+    completed_target: Option<u64>,
     toast: Option<gpui::Task<()>>,
     pinned: bool,
     widget: widget::Widget,
@@ -276,6 +277,7 @@ impl Page {
             undo: None,
             error: None,
             message: None,
+            completed_target: None,
             toast: None,
             pinned: false,
             widget: Default::default(),
@@ -405,10 +407,12 @@ impl Page {
 
     fn toast(&mut self, message: impl Into<String>, cx: &mut Context<Self>) {
         self.message = Some(message.into());
+        self.completed_target = None;
         self.toast = Some(cx.spawn(async move |page, cx| {
             cx.background_executor().timer(Duration::from_secs(5)).await;
             let _ = page.update(cx, |this, cx| {
                 this.message = None;
+                this.completed_target = None;
                 cx.notify();
             });
         }));
@@ -471,7 +475,11 @@ impl Page {
             return;
         };
         self.graph = None;
-        if !self.rows.ids.contains(&id) {
+        if task.done.is_some() && self.rows.completions.contains(&id) {
+            if self.rows.folded.remove(&timeline::Group::Completed) {
+                self.refresh(true, cx);
+            }
+        } else if !self.rows.ids.contains(&id) {
             self.agenda.close();
             self.view = if task.trash.is_some() {
                 View::Trash
@@ -482,10 +490,9 @@ impl Page {
             };
             self.reset_filters(w, cx);
         } else if !self.rows.folded.is_empty()
-            && self
-                .rows
-                .folded
-                .remove(&self.board.group(id, self.view, self.sort, self.at))
+            && self.rows.folded.remove(&timeline::Group::Primary(
+                self.board.group(id, self.view, self.sort, self.at),
+            ))
         {
             self.refresh(true, cx);
         }
@@ -643,9 +650,7 @@ impl Page {
             } else if self.dialog.is_some() {
                 self.cancel_dialog(w, cx);
             } else if self.multi {
-                self.checked.clear();
-                self.multi = false;
-                cx.notify();
+                self.set_multi(false, cx);
             } else if self.search.focus_handle(cx).is_focused(w) {
                 input::sync_text(&self.search, "", w, cx);
                 w.focus(&self.focus, cx);
@@ -692,6 +697,22 @@ impl Page {
             }
             return false;
         }
+        if key == "enter" && self.search.focus_handle(cx).is_focused(w) {
+            // Single-line search must also consume Enter for an empty result.
+            // When every match is folded, open_task expands its own group.
+            if !m.alt
+                && !m.platform
+                && !e.is_held
+                && let Some(id) = self
+                    .rows
+                    .next(None, true)
+                    .or_else(|| self.rows.ids.first().copied())
+                    .or_else(|| self.rows.completions.first().copied())
+            {
+                self.open_task(id, w, cx);
+            }
+            return true;
+        }
         if m.alt || m.platform || e.is_held {
             return false;
         }
@@ -710,12 +731,6 @@ impl Page {
             return false;
         }
         if self.search.focus_handle(cx).is_focused(w) {
-            if key == "enter"
-                && let Some(id) = self.rows.next(None, true)
-            {
-                self.open_task(id, w, cx);
-                return true;
-            }
             return false;
         }
         if self.menu.is_some() {
