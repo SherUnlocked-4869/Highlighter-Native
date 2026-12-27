@@ -18,6 +18,75 @@ fn local_calendar_slots_check_exact_epoch_on_collision() {
 }
 
 #[test]
+fn ranking_candidates_cover_cached_and_uncached_leaders_and_ties() {
+    let now = time::day_start_epoch("2026-12-01", TimeZone::Utc).unwrap();
+    let spec = QuerySpec::all(TimeZone::Utc, now);
+    let mut data = UsageData::default();
+    data.details.status.insert(Source::Codex, DetailStatus::Ready);
+    for i in 0..=100 {
+        let (total, cached, active) = if i == 100 { (900, 0, 1.) } else { (1000, 990, 60.) };
+        data.details.sessions.push(SessionBucket {
+            source: Source::Codex, session: format!("demo-{i:03}"), model: "m".into(),
+            hour_start: now, first_at: now, last_at: now + 60, active_seconds: active,
+            totals: Totals {
+                input_tokens: total - cached, cached_input_tokens: cached,
+                total_tokens: total, billable_total_tokens: total, conversation_count: 1,
+                ..Default::default()
+            },
+            ..Default::default()
+        });
+    }
+    let details = summary(&data, &spec).unwrap().details.unwrap();
+    assert_eq!(details.session_count, 101);
+    assert_eq!(details.session_ranks.len(), 101);
+    assert_eq!(details.session_ranks.iter().map(|r| r.totals.display_total(false)).max(), Some(900));
+    assert_eq!(details.session_ranks[0].id, "demo-000");
+    data.details.sessions.pop();
+    let details = summary(&data, &spec).unwrap().details.unwrap();
+    assert_eq!(details.session_ranks.len(), 100);
+    assert_eq!(details.session_ranks[99].id, "demo-099");
+}
+
+#[test]
+fn bounded_session_candidates_match_full_sort_in_all_six_orders() {
+    let now = time::day_start_epoch("2026-12-01", TimeZone::Utc).unwrap();
+    let mut data = UsageData::default();
+    let mut expected = Vec::new();
+    // Shared IDs, repeated active times and tied prices straddle the cutoff.
+    for source in [Source::Dsh, Source::Codex] {
+        data.details.status.insert(source, DetailStatus::Ready);
+        for i in (0..350u64).rev() {
+            let id = format!("s{i:03}");
+            let raw = 1000 + i;
+            let input = i % 31 + 1;
+            let totals = Totals {
+                input_tokens: input, cached_input_tokens: raw - input, total_tokens: raw,
+                billable_total_tokens: raw, conversation_count: 1, ..Default::default()
+            };
+            let active_seconds = (i % 7) as f64;
+            data.details.sessions.push(SessionBucket {
+                source, session: id.clone(), model: "m".into(), hour_start: now,
+                first_at: now, last_at: now, active_seconds, totals, ..Default::default()
+            });
+            expected.push(DetailSession { source, id, active_seconds, totals, ..Default::default() });
+        }
+    }
+    let mut details = summary(&data, &QuerySpec::all(TimeZone::Utc, now)).unwrap().details.unwrap();
+    assert_eq!(details.session_count, 700);
+    assert!(details.session_ranks.len() <= 600);
+    for sort in SessionSort::ALL {
+        for include in [true, false] {
+            let cmp = |a: &DetailSession, b: &DetailSession| a.compare(b, sort, include);
+            expected.sort_by(cmp);
+            details.session_ranks.sort_unstable_by(cmp);
+            for (actual, full) in details.session_ranks[..100].iter().zip(&expected) {
+                assert_eq!((actual.source, &actual.id), (full.source, &full.id));
+            }
+        }
+    }
+}
+
+#[test]
 fn prices_and_ranks_keep_filter_scope_and_session_identity() {
     let now = time::day_start_epoch("2026-12-01", TimeZone::Utc).unwrap();
     let mut data = UsageData::default();

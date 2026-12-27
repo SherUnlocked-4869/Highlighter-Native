@@ -3,7 +3,7 @@
 use super::*;
 use highlighter_host::settings;
 use highlighter_host::usage as husage;
-use husage::query::{self, BreakdownPayload, DailyPayload, DetailProject, HeatmapPayload, HourlyPayload, SummaryPayload};
+use husage::query::{self, BreakdownPayload, DailyPayload, DetailProject, HeatmapPayload, HourlyPayload, SessionSort, SummaryPayload};
 use husage::{Period, QuerySpec, RangeError, SourceState, SourceStatus, TimeZone, Totals};
 use husage::Source as UsageSource;
 use std::time::{Duration, Instant};
@@ -37,17 +37,11 @@ impl TrendMetric {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum HeatView { Hourly, Yearly }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum SessionSort { Token, Cost, Active }
-
-impl SessionSort {
-    const ALL: [Self; 3] = [Self::Token, Self::Cost, Self::Active];
-    fn label(self) -> &'static str {
-        match self {
-            Self::Token => "config.usage.dashboard.token",
-            Self::Cost => "config.usage.dashboard.cost",
-            Self::Active => "config.usage.dashboard.active",
-        }
+fn session_label(sort: SessionSort) -> &'static str {
+    match sort {
+        SessionSort::Token => "config.usage.dashboard.token",
+        SessionSort::Cost => "config.usage.dashboard.cost",
+        SessionSort::Active => "config.usage.dashboard.active",
     }
 }
 

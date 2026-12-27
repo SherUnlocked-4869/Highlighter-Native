@@ -786,20 +786,14 @@ impl Usage {
 
     fn sessions_card(&mut self, w: &Window, cx: &mut Context<Self>) -> Div {
         let needle = self.session_search.read(cx).query().trim().to_lowercase();
-        let mut rows: Vec<DetailSession> = self.summary.as_ref().and_then(|s| s.details.as_ref()).map(|d| d.session_ranks.clone()).unwrap_or_default();
+        let mut rows: Vec<&DetailSession> = self.summary.as_ref().and_then(|s| s.details.as_ref())
+            .map(|d| d.session_ranks.iter().collect()).unwrap_or_default();
         if !needle.is_empty() {
             rows.retain(|r| [r.title.as_str(), r.id.as_str(), r.project_name.as_str()].into_iter().any(|v| v.to_lowercase().contains(&needle)) || r.models.iter().any(|m| m.to_lowercase().contains(&needle)));
         }
         let sort = self.session_sort;
         let include_cache = self.include_cache;
-        rows.sort_by(|a, b| {
-            let primary = match sort {
-                SessionSort::Token => b.totals.display_total(include_cache).cmp(&a.totals.display_total(include_cache)),
-                SessionSort::Cost => b.cost_cny.unwrap_or(-1.0).partial_cmp(&a.cost_cny.unwrap_or(-1.0)).unwrap_or(std::cmp::Ordering::Equal),
-                SessionSort::Active => b.active_seconds.partial_cmp(&a.active_seconds).unwrap_or(std::cmp::Ordering::Equal),
-            };
-            primary.then_with(|| b.totals.display_total(include_cache).cmp(&a.totals.display_total(include_cache)))
-        });
+        rows.sort_unstable_by(|a, b| a.compare(b, sort, include_cache));
         let total = rows.len();
         let paired = Self::content_width(w) >= px(670.);
         let skills = self.summary.as_ref().and_then(|s| s.details.as_ref())
@@ -812,7 +806,7 @@ impl Usage {
         let mut sorts = div().flex().items_center().gap(px(2.)).p(px(2.)).rounded(px(8.)).bg(rgb(0xeef3f8));
         for (i, sort) in SessionSort::ALL.iter().enumerate() {
             let sort = *sort;
-            sorts = sorts.child(tab_button(("usage-session-sort", i), u(sort.label()), self.session_sort == sort).on_click(cx.listener(move |this, _, _, cx| this.set_session_sort(sort, cx))));
+            sorts = sorts.child(tab_button(("usage-session-sort", i), u(session_label(sort)), self.session_sort == sort).on_click(cx.listener(move |this, _, _, cx| this.set_session_sort(sort, cx))));
         }
         head = head.child(sorts);
         let mut card_ = card().flex().flex_col().gap(px(8.)).child(head)

@@ -92,6 +92,45 @@ pub struct DetailSession {
     pub unpriced_models: u64,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SessionSort { Token, Cost, Active }
+
+struct Rank<'a> {
+    id: &'a str,
+    source: Source,
+    totals: &'a Totals,
+    cost: Option<f64>,
+    active: f64,
+}
+
+impl Rank<'_> {
+    fn compare(&self, other: &Self, sort: SessionSort, include_cache: bool) -> std::cmp::Ordering {
+        let primary = match sort {
+            SessionSort::Token => std::cmp::Ordering::Equal,
+            SessionSort::Cost => other.cost.unwrap_or(-1.).total_cmp(&self.cost.unwrap_or(-1.)),
+            SessionSort::Active => other.active.total_cmp(&self.active),
+        };
+        primary
+            .then_with(|| other.totals.display_total(include_cache).cmp(&self.totals.display_total(include_cache)))
+            .then_with(|| self.id.cmp(other.id))
+            .then_with(|| self.source.cmp(&other.source))
+    }
+}
+
+impl DetailSession {
+    fn rank(&self) -> Rank<'_> {
+        Rank { id: &self.id, source: self.source, totals: &self.totals, cost: self.cost_cny, active: self.active_seconds }
+    }
+
+    pub fn compare(&self, other: &Self, sort: SessionSort, include_cache: bool) -> std::cmp::Ordering {
+        self.rank().compare(&other.rank(), sort, include_cache)
+    }
+}
+
+impl SessionSort {
+    pub const ALL: [Self; 3] = [Self::Token, Self::Cost, Self::Active];
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct ActivityItem {
     pub name: String,
@@ -611,8 +650,7 @@ fn details_summary(data: &UsageData, spec: &QuerySpec, range: &DayRange, prices:
         DetailStatus::Partial
     } else { DetailStatus::Ready };
     // Map keys, titles, and model names borrow from the immutable ledger.
-    // Only the visible ranks need owned strings. Preserve map iteration order
-    // as the final tie breaker for all three stable sorts.
+    // Only the visible ranks need owned strings.
     #[derive(Default)]
     struct Group<'a> {
         title: &'a str,
@@ -624,6 +662,10 @@ fn details_summary(data: &UsageData, spec: &QuerySpec, range: &DayRange, prices:
         sum: Accumulator<'a>,
     }
     impl<'a> Group<'a> {
+        fn rank(&self, (source, id): (Source, &'a str)) -> Rank<'_> {
+            Rank { id, source, totals: &self.sum.totals, cost: self.sum.cost, active: self.active_seconds }
+        }
+
         fn add(&mut self, row: &'a SessionBucket, cost: Option<f64>) {
             self.models.insert(row.model.as_str());
             if self.first == 0 || row.first_at < self.first { self.first = row.first_at; }
@@ -663,7 +705,8 @@ fn details_summary(data: &UsageData, spec: &QuerySpec, range: &DayRange, prices:
         unpriced_models: agg.sum.unpriced.len() as u64,
     }).collect();
     let session_count = session_map.len() as u64;
-    let all_sessions: Vec<_> = session_map.iter().collect();
+    type Candidate<'a> = (&'a (Source, &'a str), &'a Group<'a>);
+    let mut all_sessions: Vec<Candidate<'_>> = session_map.iter().collect();
     let mut amounts: Vec<u64> = all_sessions.iter().map(|(_, s)| s.sum.totals.total_tokens).collect();
     amounts.sort_unstable();
     let percentile = |p: f64| -> u64 {
@@ -674,31 +717,34 @@ fn details_summary(data: &UsageData, spec: &QuerySpec, range: &DayRange, prices:
     let median = percentile(0.5);
     let p90 = percentile(0.9);
     let active_seconds = all_sessions.iter().map(|(_,s)| s.active_seconds).sum();
-    let mut token_rank = all_sessions.clone();
-    let mut cost_rank = all_sessions.clone();
-    let mut active_rank = all_sessions;
-    token_rank.sort_by(|((_, id_a), a), ((_, id_b), b)| b.sum.totals.total_tokens.cmp(&a.sum.totals.total_tokens)
-        .then_with(|| id_a.cmp(id_b)));
-    cost_rank.sort_by(|(_, a), (_, b)| {
-        let x = a.sum.cost.unwrap_or(-1.0); let y = b.sum.cost.unwrap_or(-1.0);
-        y.partial_cmp(&x).unwrap_or(std::cmp::Ordering::Equal)
-            .then_with(|| b.sum.totals.total_tokens.cmp(&a.sum.totals.total_tokens))
-    });
-    active_rank.sort_by(|(_, a), (_, b)| b.active_seconds.partial_cmp(&a.active_seconds)
-        .unwrap_or(std::cmp::Ordering::Equal)
-        .then_with(|| b.sum.totals.total_tokens.cmp(&a.sum.totals.total_tokens)));
+    // The dashboard switches sort and cache inclusion without reloading.
+    // Keep the union of each top 100, including uncached cost/activity ties.
+    // Partition a single borrowed vector instead of sorting six full copies.
+    const LIMIT: usize = 100;
     let mut seen = BTreeSet::new();
     let mut session_ranks = Vec::new();
-    for rank in [token_rank, cost_rank, active_rank] {
-        for (&(source, id), agg) in rank.into_iter().take(100) {
-            if seen.insert((source, id)) {
-                session_ranks.push(DetailSession {
-                    id: id.to_owned(), source, title: agg.title.to_owned(), project_name: agg.project.to_owned(),
-                    models: agg.models(), first: agg.first, last: agg.last, totals: agg.sum.totals,
-                    active_seconds: agg.active_seconds, cost_cny: agg.sum.cost,
-                    unpriced_models: agg.sum.unpriced.len() as u64,
-                });
+    'orders: for include_cache in [true, false] {
+        for sort in SessionSort::ALL {
+            let compare = |a: &Candidate<'_>, b: &Candidate<'_>| {
+                a.1.rank(*a.0).compare(&b.1.rank(*b.0), sort, include_cache)
+            };
+            let best = if all_sessions.len() > LIMIT {
+                all_sessions.select_nth_unstable_by(LIMIT, compare).0
+            } else {
+                &mut all_sessions[..]
+            };
+            best.sort_unstable_by(compare);
+            for &(&(source, id), agg) in best.iter() {
+                if seen.insert((source, id)) {
+                    session_ranks.push(DetailSession {
+                        id: id.to_owned(), source, title: agg.title.to_owned(), project_name: agg.project.to_owned(),
+                        models: agg.models(), first: agg.first, last: agg.last, totals: agg.sum.totals,
+                        active_seconds: agg.active_seconds, cost_cny: agg.sum.cost,
+                        unpriced_models: agg.sum.unpriced.len() as u64,
+                    });
+                }
             }
+            if seen.len() == session_map.len() { break 'orders; }
         }
     }
     // Activities: scope by range/source/project. For a model filter, include a
