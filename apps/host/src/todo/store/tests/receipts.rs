@@ -48,6 +48,54 @@ fn undo(s: &Sample, commit: &Commit<()>) -> Board {
 }
 
 #[test]
+fn reviewed_file_batch_reloads_unlocks_and_undo_preserves_prior_edges() {
+    let (s, initial, a, z) = seed();
+    let mut linked = initial.clone();
+    linked.link(z, a).unwrap();
+    let base = edit(&s, &initial, &linked).after;
+    let path = s.0.join("synthetic.csv");
+    fs::write(
+        &path,
+        "标题,备注,截止时间\r\n整理报价,\"分列税费,保留\"\"含税价\"\"\r\n核对数量\",2030-05-15 12:00\r\n发给采购,等报价确认,\r\n",
+    )
+    .unwrap();
+    let mut drafts: Vec<_> = crate::todo::import_file::read(&path)
+        .unwrap()
+        .rows
+        .into_iter()
+        .map(|row| row.task)
+        .collect();
+    fs::remove_file(&path).unwrap();
+    // The temporary IDs happen to overlap the existing graph.
+    assert_eq!([drafts[0].id, drafts[1].id], [a, z]);
+    drafts[1].deps.push(a);
+    let mut incoming = base.clone();
+    let ids = incoming.import_drafts(&drafts, &Task::default()).unwrap();
+    let commit = edit(&s, &base, &incoming);
+    let mut saved = load_at(&s.0).unwrap();
+    assert_eq!(saved.revision, base.revision + 1);
+    assert_eq!(
+        saved.get(ids[0]).unwrap().notes,
+        "分列税费,保留\"含税价\"\n核对数量"
+    );
+    assert_eq!(saved.get(ids[1]).unwrap().deps, [ids[0]]);
+    assert_eq!(saved.get(z).unwrap().deps, [a]);
+    assert!(!saved.ready(ids[1], 1));
+    assert_eq!(saved.complete(ids[0], 1).unwrap(), [ids[1]]);
+    assert!(saved.ready(ids[1], 1));
+    assert!(!saved.ready(z, 1));
+    // A duplicate submission from the old snapshot must not append again.
+    assert_eq!(
+        write_at(&s.0, |b| apply(b, Some(&base), &incoming)).unwrap_err(),
+        CONFLICT
+    );
+    assert_eq!(load_at(&s.0).unwrap(), commit.after);
+    let reverted = undo(&s, &commit);
+    assert_eq!(reverted.tasks, base.tasks);
+    assert!(reverted.high_water >= ids[1]);
+}
+
+#[test]
 fn content_comparison_ignores_receipts_but_never_user_edits_or_order() {
     let (_, b, a, z) = seed();
     let mut delivered = b.clone();
