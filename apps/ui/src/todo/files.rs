@@ -31,6 +31,7 @@ impl Page {
             return self.fail("待办尚未读取完成，请稍后重试", cx);
         }
         self.error = None;
+        self.opening.file_error = None;
         w.focus(&self.focus, cx);
         let prompt = cx.prompt_for_paths(gpui::PathPromptOptions {
             files: true,
@@ -38,11 +39,15 @@ impl Page {
             multiple: false,
             prompt: Some(tr("选择 Markdown 或 CSV 文件").into()),
         });
-        let board = self.board.clone();
         self.file_import = Some(cx.spawn_in(w, async move |owner, cx| {
             let result = match prompt.await {
                 Ok(Ok(Some(mut paths))) if paths.len() == 1 => {
                     let path = paths.remove(0);
+                    // Another window may have changed the board while the
+                    // native picker was open. Compare against the latest load.
+                    let Ok(board) = owner.read_with(cx, |this, _| this.board.clone()) else {
+                        return;
+                    };
                     cx.background_spawn(async move {
                         let mut preview = import_file::read(&path)?;
                         flag_existing(&mut preview, &board);
@@ -61,7 +66,10 @@ impl Page {
                 match result {
                     Ok(Some(preview)) => this.open_file_import(preview, w, cx),
                     Ok(None) => this.show_request(w, cx),
-                    Err(message) => this.fail(message, cx),
+                    Err(message) => {
+                        this.opening.file_error = Some(message);
+                        this.show_request(w, cx);
+                    }
                 }
                 cx.notify();
             });

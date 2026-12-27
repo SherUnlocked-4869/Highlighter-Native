@@ -157,6 +157,59 @@ fn escape_discards_the_old_picker_and_retry_warns_about_a_local_duplicate() {
 }
 
 #[test]
+fn duplicate_warnings_follow_changes_while_the_picker_is_open() {
+    let mut app = TestAppContext::single();
+    let (page, cx) = open(&mut app);
+    prompt(cx);
+    {
+        let mut disk = LOCAL.lock().unwrap();
+        disk.get_mut(2).unwrap().title = "材料已更新".into();
+        disk.revision += 1;
+    }
+    cx.update(|w, cx| page.update(cx, |p, cx| p.load(w, cx)));
+    cx.run_until_parked();
+    Sample::new("renamed.md", "- [ ] 准备材料\n- [ ] 材料已更新").choose(cx);
+    assert!(cx.debug_bounds("file-warning").is_none());
+    click(cx, "编辑第 2 项");
+    assert!(cx.debug_bounds("file-warning").is_some());
+    click(cx, "取消");
+}
+
+#[test]
+fn invalid_file_releases_queued_navigation_and_keeps_errors_out_of_alerts() {
+    let mut app = TestAppContext::single();
+    let (page, cx) = open(&mut app);
+    let before = load().unwrap();
+    let file = Sample::new("bad-header.csv", "备注\n缺少标题列");
+    for (id, alerts) in [(2, false), (3, true)] {
+        prompt(cx);
+        cx.update(|w, cx| page.update(cx, |p, cx| p.open_request(vec![id], alerts, w, cx)));
+        cx.run_until_parked();
+        cx.update(|_, cx| assert_ne!(page.read(cx).selected, Some(id)));
+        file.choose(cx);
+        cx.update(|_, cx| {
+            let p = page.read(cx);
+            assert_eq!(p.selected, Some(id));
+            assert!(p.editor.is_none());
+            if alerts {
+                assert_eq!(p.dialog, Some(Dialog::Alerts));
+                assert!(p.error.is_none());
+            }
+        });
+        if alerts {
+            cx.simulate_keystrokes("escape");
+            cx.run_until_parked();
+        }
+        cx.update(|_, cx| {
+            let p = page.read(cx);
+            assert!(p.dialog.is_none());
+            assert!(p.error.as_deref().unwrap().contains("CSV"));
+        });
+    }
+    assert_eq!(load().unwrap(), before);
+}
+
+#[test]
 fn markdown_excludes_code_and_only_recreates_completed_rows_by_explicit_choice() {
     let mut app = TestAppContext::single();
     let (page, cx) = open(&mut app);

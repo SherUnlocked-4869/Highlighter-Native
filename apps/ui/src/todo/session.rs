@@ -13,6 +13,9 @@ pub(super) fn relevant_alert(t: &Task, at: i64) -> bool {
 pub(super) struct PendingOpen {
     alerts: Vec<u64>,
     jump: Option<u64>,
+    // Navigation clears the page error. Show an import failure only after
+    // any queued jump or reminder dialog has finished opening.
+    pub file_error: Option<String>,
 }
 
 impl PendingOpen {
@@ -234,6 +237,11 @@ impl Page {
                 self.open_dialog(Dialog::Alerts, w, cx);
             }
             break;
+        }
+        if !self.modal()
+            && let Some(message) = self.opening.file_error.take()
+        {
+            self.fail(message, cx);
         }
     }
 
