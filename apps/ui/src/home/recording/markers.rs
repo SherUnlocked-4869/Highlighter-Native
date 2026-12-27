@@ -108,6 +108,15 @@ impl Page {
         }
         let can_review = self.can_review_markers(p);
         actions = actions.child(self.chapter_button(p, can_review, cx));
+        actions = if marks.len() >= 2 {
+            actions.child(self.interval_button(p, can_review, cx))
+        } else {
+            actions.child(note(platform_win::locale::pick(
+                "至少两个标记可比较间隔",
+                "Add two or more markers to compare intervals.",
+                "至少兩個標記可比較間隔",
+            )))
+        };
         let button = action_button("marker-steps", tr("整理图文步骤").into(), false, can_review);
         let owner = marks.clone();
         actions = actions.child(if can_review {
@@ -211,6 +220,9 @@ impl Page {
             .child(lane)
             .when_some(p.chapters.as_ref(), |col, review| {
                 col.child(self.chapter_panel(p, review, can_review, cx))
+            })
+            .when_some(p.intervals.as_ref(), |col, review| {
+                col.child(self.interval_panel(p, review, can_review, cx))
             })
     }
 }

@@ -172,6 +172,7 @@ impl Page {
             name: project.name,
             markers: markers::for_source(project.markers_ms, duration_ms),
             chapters: None,
+            intervals: None,
             steps: None,
             duration_ms,
             position_ms: 0,

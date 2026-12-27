@@ -3,6 +3,7 @@ mod application;
 mod audio;
 mod chapters;
 mod editor;
+mod intervals;
 mod library;
 mod markers;
 mod pauses;
@@ -65,6 +66,7 @@ struct PlayerState {
     duration_ms: u64,
     markers: Arc<[u64]>,
     chapters: Option<chapters::Review>,
+    intervals: Option<intervals::Review>,
     steps: Option<steps::Review>,
     position_ms: u64,
     playing: bool,
