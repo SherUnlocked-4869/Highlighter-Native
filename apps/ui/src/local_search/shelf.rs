@@ -57,6 +57,9 @@ fn checked<T, G>(
 #[derive(Default)]
 pub(super) struct Shelf {
     pub(super) entries: Arc<Vec<Entry>>,
+    // A click can arrive after the row at that position changed. Also scope
+    // GPUI's pending mouse-down to the exact list and set of visible actions.
+    revision: u64,
     open: bool,
     work: Option<Arc<AtomicBool>>,
     waiting_for_drag: bool,
@@ -66,6 +69,19 @@ pub(super) struct Shelf {
 }
 
 impl Shelf {
+    pub(super) fn revision(&self) -> u64 { self.revision }
+
+    pub(super) fn open(&self) -> bool { self.open }
+
+    fn invalidate(&mut self) {
+        self.revision = self.revision.wrapping_add(1);
+        self.pressed = None;
+    }
+
+    fn accepts(&self, revision: u64, clicks: usize) -> bool {
+        !self.dragging && revision == self.revision && clicks <= 1
+    }
+
     fn start(&mut self, drag: bool) -> Arc<AtomicBool> {
         self.cancel();
         self.waiting_for_drag = drag;
@@ -77,12 +93,13 @@ impl Shelf {
         if !self.work.as_ref().is_some_and(|job| Arc::ptr_eq(job, stop)) {
             return false;
         }
+        self.invalidate();
         self.work = None;
         self.waiting_for_drag = false;
         !stop.load(Ordering::Acquire)
     }
     fn cancel(&mut self) {
-        self.pressed = None;
+        self.invalidate();
         self.waiting_for_drag = false;
         if let Some(stop) = self.work.take() {
             stop.store(true, Ordering::Release);
@@ -93,8 +110,44 @@ impl Shelf {
         self.close_list();
     }
     pub(super) fn close_list(&mut self) {
+        self.set_open(false);
+    }
+    fn set_open(&mut self, open: bool) {
         self.pressed = None;
-        self.open = false;
+        if self.open != open {
+            self.invalidate();
+            self.open = open;
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Command { Stage(usize), Copy, Cancel, Close, Consume }
+
+#[derive(Default)]
+struct Shortcuts {
+    open: bool,
+    busy: bool,
+    populated: bool,
+    active: Option<usize>,
+}
+
+impl Shortcuts {
+    fn action(&self, key: &str, mods: gpui::Modifiers, held: bool) -> Option<Command> {
+        let chord = mods.control && mods.shift && !mods.alt && !mods.platform;
+        let plain = !mods.control && !mods.alt && !mods.platform;
+        let command = match key {
+            "a" if chord && !self.open => Command::Stage(self.active?),
+            "c" if chord && self.populated => Command::Copy,
+            "escape" if self.busy => Command::Cancel,
+            "escape" if self.open => Command::Close,
+            // One Escape must not also close the list or hide the window.
+            "escape" if held => Command::Consume,
+            // Preview obscures the Cancel control and takes the Escape key.
+            "space" if plain && !self.open && self.active.is_some() && (self.busy || held) => Command::Consume,
+            _ => return None,
+        };
+        Some(if held { Command::Consume } else { command })
     }
 }
 
@@ -103,12 +156,18 @@ impl Drop for Shelf {
 }
 
 impl Search {
+    pub(super) fn basket_click(&self, revision: u64, clicks: usize) -> bool {
+        self.names.is_none() && self.preview.is_none() && self.reclaim_task.is_none()
+            && self.shelf.accepts(revision, clicks)
+    }
+
     pub(super) fn check_current_name(&mut self, index: usize, w: &mut Window, cx: &mut Context<Self>) {
         if self.shelf.work.is_some() {
             return self.basket_message(Err("正在核对文件，请稍候"), cx);
         }
-        if let Some(item) = self.results.get(index).filter(|item| !item.is_folder) {
-            self.open_names(&[item.full_path.clone()], w, cx);
+        let rows = self.results.clone();
+        if let Some(item) = rows.get(index).filter(|item| !item.is_folder) {
+            self.open_names(std::slice::from_ref(&item.full_path), w, cx);
         }
     }
 
@@ -129,12 +188,12 @@ impl Search {
     fn remove_from_basket(&mut self, remove: impl Fn(&Entry) -> bool, cx: &mut Context<Self>) {
         self.shelf.cancel();
         Arc::make_mut(&mut self.shelf.entries).retain(|entry| !remove(entry));
-        if self.shelf.entries.is_empty() { self.shelf.open = false; }
+        if self.shelf.entries.is_empty() { self.shelf.close_list(); }
         self.basket_message(Ok(tr("已从暂存列表移除，原文件不变").to_owned()), cx);
     }
 
     pub(super) fn stage(&mut self, index: usize, cx: &mut Context<Self>) {
-        if self.searching { return; }
+        if self.searching || self.shelf.dragging { return; }
         let Some(item) = self.results.get(index).filter(|i| !i.is_folder) else { return };
         let path = item.full_path.clone();
         if self.shelf.entries.iter().any(|e| e.path == path) {
@@ -161,7 +220,7 @@ impl Search {
 
     fn send_basket(&mut self, drag: bool, w: &mut Window, cx: &mut Context<Self>) {
         let entries = self.shelf.entries.clone();
-        if entries.is_empty() || self.shelf.work.is_some() { return; }
+        if entries.is_empty() || self.shelf.work.is_some() || self.shelf.dragging { return; }
         let target = if drag {
             None
         } else {
@@ -194,7 +253,8 @@ impl Search {
                         for (i, item) in Arc::make_mut(&mut s.shelf.entries).iter_mut().enumerate() {
                             item.invalid = failed.contains(&i);
                         }
-                        s.shelf.open = true;
+                        s.press = None;
+                        s.shelf.set_open(true);
                         s.basket_message(Err("部分文件已变化或不可用，本次未交付"), cx);
                         None
                     }
@@ -230,24 +290,26 @@ impl Search {
 
     pub(super) fn shelf_key(&mut self, e: &KeyDownEvent, w: &mut Window, cx: &mut Context<Self>) -> bool {
         if self.preview.is_some() { return false; }
-        let mods = e.keystroke.modifiers;
-        let chord = mods.control && mods.shift && !mods.alt && !mods.platform;
-        match e.keystroke.key.as_str() {
-            "a" if chord && !self.shelf.open && !self.searching && self.active.is_some() => {
-                if let Some(i) = self.active { self.stage(i, cx); }
-            }
-            "c" if chord && !self.shelf.entries.is_empty() => self.send_basket(false, w, cx),
-            "escape" if self.shelf.work.is_some() => {
+        let keys = Shortcuts {
+            open: self.shelf.open,
+            busy: self.shelf.work.is_some(),
+            populated: !self.shelf.entries.is_empty(),
+            active: self.active.filter(|_| !self.searching),
+        };
+        match keys.action(&e.keystroke.key, e.keystroke.modifiers, e.is_held) {
+            Some(Command::Stage(i)) => self.stage(i, cx),
+            Some(Command::Copy) => self.send_basket(false, w, cx),
+            Some(Command::Cancel) => {
                 self.shelf.cancel();
                 self.basket_message(Ok(tr("已取消核对，暂存保留").into()), cx);
             }
-            "escape" if self.shelf.open => {
-                self.shelf.open = false;
+            Some(Command::Close) => {
+                self.shelf.close_list();
                 w.focus(&self.input.focus_handle(cx), cx);
                 cx.notify();
             }
-            _ if self.shelf.open => return true, // leave text editing to the input
-            _ => return false,
+            Some(Command::Consume) => {}
+            None => return keys.open, // leave text editing to the input
         }
         w.prevent_default();
         cx.stop_propagation();
@@ -266,6 +328,65 @@ mod tests {
 
     fn item(path: &str) -> Entry<u32> {
         Entry { path: path.to_owned(), version: 1, invalid: false }
+    }
+
+    #[test]
+    fn one_keypress_can_only_stage_or_copy_once_even_after_the_check_finishes() {
+        let mut keys = Shortcuts { active: Some(2), ..Default::default() };
+        let mods = gpui::Modifiers { control: true, shift: true, ..Default::default() };
+        assert_eq!(keys.action("a", mods, false), Some(Command::Stage(2)));
+        keys.populated = true;
+        assert_eq!(keys.action("c", mods, false), Some(Command::Copy));
+        for busy in [true, false] {
+            keys.busy = busy;
+            for key in ["a", "c"] {
+                assert_eq!(keys.action(key, mods, true), Some(Command::Consume));
+            }
+        }
+        keys.open = true;
+        assert_eq!(keys.action("a", mods, false), None);
+        assert_eq!(keys.action("c", gpui::Modifiers::control(), false), None);
+    }
+
+    #[test]
+    fn space_cannot_hide_cancel_while_waiting_for_a_file_check() {
+        let mut keys = Shortcuts { active: Some(1), busy: true, ..Default::default() };
+        let m = gpui::Modifiers::default();
+        assert_eq!(keys.action("space", m, false), Some(Command::Consume));
+        assert_eq!(keys.action("escape", m, false), Some(Command::Cancel));
+        keys.busy = false;
+        assert_eq!(keys.action("escape", m, true), Some(Command::Consume));
+        assert_eq!(keys.action("space", m, true), Some(Command::Consume));
+        assert_eq!(keys.action("space", m, false), None);
+        keys.open = true;
+        assert_eq!(keys.action("escape", m, false), Some(Command::Close));
+        keys.open = false;
+        keys.active = None; // no preview shortcut, leave spaces to the search input
+        keys.busy = true;
+        assert_eq!(keys.action("space", m, false), None);
+    }
+
+    #[test]
+    fn stale_and_repeated_clicks_cannot_affect_a_new_list_or_check() {
+        let mut shelf = Shelf::default();
+        shelf.set_open(true);
+        let old = shelf.revision();
+        assert!(shelf.accepts(old, 1));
+        shelf.cancel(); // removing one item also invalidates all the other row buttons
+        assert!(!shelf.accepts(old, 1));
+        assert!(!shelf.accepts(shelf.revision(), 2));
+        let check = shelf.start(false);
+        let cancel = shelf.revision();
+        assert!(shelf.finish(&check));
+        let new = shelf.start(false);
+        assert!(!shelf.accepts(cancel, 1));
+        assert!(shelf.finish(&new));
+        let clear = shelf.revision();
+        shelf.close_list();
+        shelf.set_open(true);
+        assert!(!shelf.accepts(clear, 1));
+        shelf.dragging = true;
+        assert!(!shelf.accepts(shelf.revision(), 1));
     }
 
     #[test]

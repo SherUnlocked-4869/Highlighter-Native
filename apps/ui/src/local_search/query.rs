@@ -60,6 +60,10 @@ impl Queries {
         self.selection_lost = false;
     }
 
+    pub(super) fn cancel_click(&mut self) {
+        self.first_click = None;
+    }
+
     pub(super) fn click_opens(&mut self, index: usize, active: Option<usize>, double: bool) -> bool {
         let open = double && self.first_click == Some(index) && active == Some(index);
         self.first_click = (!open).then_some(index);
@@ -283,6 +287,14 @@ mod tests {
         assert_eq!(last.limit, 60);
         assert!(last.ready_at <= Instant::now());
         assert!(queries.pending.is_none());
+    }
+
+    #[test]
+    fn a_button_between_row_clicks_disarms_double_click_to_open() {
+        let mut q = Queries::default();
+        assert!(!q.click_opens(1, Some(1), false));
+        q.cancel_click();
+        assert!(!q.click_opens(1, Some(1), true));
     }
 
     #[test]
