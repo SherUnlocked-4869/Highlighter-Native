@@ -292,8 +292,53 @@ fn selection_and_full_export_controls_fit_narrow_and_wide_dialogs() {
     }
 }
 
+// Reserve a legible source excerpt before splitting the row into buttons.
+// With three equal buttons computed first, the excerpt could end up 0 px wide.
+struct CheckRow {
+    button: i32,
+    sample_offset: i32,
+    extra_height: i32,
+}
+
+fn check_layout(width: i32, d: i32, samples: bool) -> CheckRow {
+    let gap = scale(10, d);
+    let minimum = scale(128, d);
+    let inline = samples && width >= 3 * (scale(112, d) + gap) + minimum;
+    let available = width - 2 * gap - if inline { minimum + gap } else { 0 };
+    let button = (available / 3).min(scale(165, d)).max(1);
+    CheckRow {
+        button,
+        sample_offset: if inline { 3 * (button + gap) } else { 0 },
+        extra_height: if samples && !inline { scale(38, d) } else { 0 },
+    }
+}
+
+#[test]
+fn sample_keeps_space_in_narrow_dialogs_without_wasting_a_row_on_clean_tables() {
+    for d in [96, 120, 144, 168, 192, 240, 480] {
+        for logical in [346, 460, 492, 495, 520, 660, 890, 1600] {
+            let width = scale(logical, d);
+            let gap = scale(10, d);
+            let row = check_layout(width, d, true);
+            assert!(row.button >= scale(107, d));
+            assert!(width - row.sample_offset >= scale(128, d));
+            if row.extra_height == 0 {
+                assert!(row.sample_offset >= 3 * row.button + 3 * gap);
+            } else {
+                assert_eq!(row.sample_offset, 0);
+                assert!(row.extra_height > scale(34, d));
+            }
+            let clean = check_layout(width, d, false);
+            assert_eq!(clean.extra_height, 0);
+            assert!(clean.button * 3 + 2 * gap <= width);
+        }
+    }
+}
+
 fn layout(hwnd: HWND) {
-    let Some(grid) = edit(hwnd, |v| v.grid).filter(|g| !g.is_null()) else {
+    let Some((grid, samples)) =
+        edit(hwnd, |v| (v.grid, !v.table.review.samples.is_empty())).filter(|(g, _)| !g.is_null())
+    else {
         return;
     };
     unsafe {
@@ -305,9 +350,16 @@ fn layout(hwnd: HWND) {
         let width = (area.right - gap * 2).max(1);
         let (cols, button) = action_layout(width, d);
         let bottom = area.bottom - gap - px(34);
-        let guide = if width < px(660) { px(68) } else { px(46) };
+        let row = check_layout(width, d, samples);
+        let guide = if width >= px(660) {
+            px(46)
+        } else if row.extra_height > 0 && area.bottom < px(390) {
+            px(54)
+        } else {
+            px(68)
+        };
         let info = bottom - (4 / cols - 1) * (px(34) + gap) - gap - px(23);
-        let checks = info - px(43);
+        let checks = info - px(43) - row.extra_height;
         MoveWindow(GetDlgItem(hwnd, GUIDE), gap, gap, width, guide, 1);
         MoveWindow(
             grid,
@@ -317,7 +369,7 @@ fn layout(hwnd: HWND) {
             (checks - guide - gap * 2).max(1),
             1,
         );
-        let bw = ((width - 2 * gap) / 3).min(px(165)).max(1);
+        let bw = row.button;
         MoveWindow(GetDlgItem(hwnd, NEXT), gap, checks, bw, px(34), 1);
         MoveWindow(
             GetDlgItem(hwnd, UNIQUE),
@@ -335,12 +387,15 @@ fn layout(hwnd: HWND) {
             px(34),
             1,
         );
-        let left = 4 * gap + 3 * bw;
         MoveWindow(
             GetDlgItem(hwnd, SAMPLE),
-            left,
-            checks,
-            (width + gap - left).max(0),
+            gap + row.sample_offset,
+            checks + row.extra_height,
+            if samples {
+                width - row.sample_offset
+            } else {
+                0
+            },
             px(34),
             1,
         );
