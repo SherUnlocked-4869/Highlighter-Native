@@ -590,7 +590,8 @@ pub fn heatmap(data: &UsageData, spec: &QuerySpec, weeks: usize) -> Result<Heatm
         agg.billable = agg.billable.saturating_add(row.totals.billable_total_tokens);
         agg.total = agg.total.saturating_add(row.totals.total_tokens);
         agg.conversations = agg.conversations.saturating_add(row.totals.conversation_count);
-        *agg.models.entry((row.source, row.model.to_owned())).or_default() += row.totals.total_tokens;
+        let count = agg.models.entry((row.source, row.model.to_owned())).or_default();
+        *count = count.saturating_add(row.totals.total_tokens);
     }
     let max = days.values().map(|d| d.billable).max().unwrap_or(0);
     let mut active_days = 0;
@@ -789,10 +790,12 @@ fn details_summary(data: &UsageData, spec: &QuerySpec, range: &DayRange, prices:
             let mut week_map: BTreeMap<i64, BTreeMap<&str, u64>> = BTreeMap::new();
             for row in &rows {
                 let category = *category_of.entry(row.name.as_str()).or_insert_with(|| tool_category(&row.name));
-                *categories.entry(category).or_default() += row.calls;
+                let total = categories.entry(category).or_default();
+                *total = total.saturating_add(row.calls);
                 let day = calendar.parts(row.hour_start).map_or(0, |p| p.0);
                 let start = day - (day + 3).rem_euclid(7);
-                *week_map.entry(start).or_default().entry(category).or_default() += row.calls;
+                let weekly = week_map.entry(start).or_default().entry(category).or_default();
+                *weekly = weekly.saturating_add(row.calls);
             }
             let mut cats: Vec<ActivityCategory> = categories.into_iter().map(|(name, calls)| ActivityCategory { name: name.to_owned(), calls }).collect();
             cats.sort_by(|a, b| b.calls.cmp(&a.calls).then_with(|| a.name.cmp(&b.name)));

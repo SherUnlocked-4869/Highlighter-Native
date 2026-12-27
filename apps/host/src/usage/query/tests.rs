@@ -21,6 +21,49 @@ fn daily_heatmap_has_exact_inclusive_quarter_bands_even_above_f64_precision() {
 }
 
 #[test]
+fn heatmap_model_counts_saturate_and_borrowed_ties_keep_source_order() {
+    let now = time::day_start_epoch("2026-12-01", TimeZone::Utc).unwrap() + 3600;
+    let mut data = UsageData::default();
+    for (source, hour, amount) in [(Source::Dsh, now, u64::MAX), (Source::Codex, now, u64::MAX - 1), (Source::Codex, now - 1800, 5)] {
+        data.buckets.push(Bucket {
+            source, model: "shared".into(), hour_start: hour, usage_precision: None,
+            totals: Totals { total_tokens: amount, billable_total_tokens: amount, ..Default::default() },
+        });
+    }
+    for i in (0..8).rev() {
+        data.buckets.push(Bucket {
+            source: Source::Codex, model: format!("m{i}"), hour_start: now, usage_precision: None,
+            totals: Totals { total_tokens: 1, ..Default::default() },
+        });
+    }
+    let map = heatmap(&data, &QuerySpec::all(TimeZone::Utc, now), 1).unwrap();
+    let day = map.weeks.iter().flatten().flatten().find(|day| day.value != 0).unwrap();
+    assert_eq!((day.total_tokens, day.level, day.models.len(), day.more_models), (u64::MAX, 4, 8, 2));
+    assert_eq!(day.models[0].source, Source::Codex);
+    assert_eq!(day.models[1].source, Source::Dsh);
+    assert_eq!(day.models[0].total_tokens, u64::MAX);
+    assert_eq!(day.models[7].model, "m5");
+}
+
+#[test]
+fn activity_rollups_saturate_totals_categories_and_weekly_calls() {
+    let now = time::day_start_epoch("2026-12-01", TimeZone::Utc).unwrap();
+    let mut data = UsageData::default();
+    data.details.status.insert(Source::Codex, DetailStatus::Ready);
+    for (name, calls) in [("read", u64::MAX - 1), ("read_file", 4)] {
+        data.details.activities.push(ActivityRow {
+            source: Source::Codex, session: "s".into(), kind: "tool".into(), name: name.into(),
+            calls, hour_start: now, ..Default::default()
+        });
+    }
+    let details = summary(&data, &QuerySpec::all(TimeZone::Utc, now)).unwrap().details.unwrap();
+    assert_eq!(details.tools.calls, u64::MAX);
+    assert_eq!(details.tools.categories[0].calls, u64::MAX);
+    assert_eq!(details.tools.weeks[0].calls["read"], u64::MAX);
+    assert_eq!(details.skills.calls, 0);
+}
+
+#[test]
 fn local_calendar_slots_check_exact_epoch_on_collision() {
     for zone in [TimeZone::Utc, TimeZone::Fixed(-275), TimeZone::Fixed(345)] {
         let mut clock = Calendar::new(zone);
