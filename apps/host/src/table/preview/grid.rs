@@ -37,6 +37,17 @@ impl Layout {
         Self::new(rect.right, rect.bottom, dpi(hwnd))
     }
 
+    fn guide(&self, enabled: bool, focused: bool, start: Pos, selection: Selection) -> Option<Pos> {
+        if !enabled || !focused || selection.kind != Kind::Cells {
+            return None;
+        }
+        let p = selection.tip;
+        let row = p.row.checked_sub(start.row)? as i32;
+        let col = p.col.checked_sub(start.col)? as i32;
+        ((row + 1) * self.row < self.height && self.gutter + col * self.col < self.width)
+            .then_some(p)
+    }
+
     fn hit(&self, start: Pos, x: i32, y: i32) -> (Kind, Pos) {
         let kind = match (x < self.gutter, y < self.row) {
             (true, true) => Kind::All,
@@ -300,6 +311,9 @@ fn keyboard(grid: HWND, vk: u16) {
 fn paint(grid: HWND, dc: HDC, layout: &Layout, v: &View) {
     let range = v.selection.range(&v.table);
     unsafe {
+        let focused = GetFocus() == grid;
+        let guide = layout.guide(v.follow, focused, v.start, v.selection);
+        let line = (layout.row / 32).max(1);
         let saved = SaveDC(dc);
         if !v.font.is_null() {
             SelectObject(dc, v.font);
@@ -343,7 +357,38 @@ fn paint(grid: HWND, dc: HDC, layout: &Layout, v: &View) {
                 };
                 FillRect(dc, &rect, GetSysColorBrush(bg));
                 FrameRect(dc, &rect, GetSysColorBrush(COLOR_3DLIGHT));
-                if !header && p == v.selection.tip && GetFocus() == grid {
+                if let Some(tip) = guide {
+                    let same_row = top > 0 && tip.row == row;
+                    let same_col = left > 0 && tip.col == col;
+                    // Mark the edge, not the content. The header has a thicker
+                    // rule, and selected cells retain their own contrast.
+                    let pen = GetSysColorBrush(if selected {
+                        COLOR_HIGHLIGHTTEXT
+                    } else {
+                        COLOR_HIGHLIGHT
+                    });
+                    let thickness = line * if header { 3 } else { 1 };
+                    if same_row {
+                        let edge = RECT {
+                            top: rect.bottom - thickness - 1,
+                            bottom: rect.bottom - 1,
+                            ..rect
+                        };
+                        FillRect(dc, &edge, pen);
+                    }
+                    if same_col {
+                        let edge = RECT {
+                            left: rect.left + 1,
+                            right: rect.left + 1 + thickness,
+                            ..rect
+                        };
+                        FillRect(dc, &edge, pen);
+                    }
+                    if header && (same_row || same_col) {
+                        FrameRect(dc, &rect, pen);
+                    }
+                }
+                if !header && p == v.selection.tip && focused {
                     InflateRect(&mut rect, -2, -2);
                     DrawFocusRect(dc, &rect);
                 }
@@ -423,6 +468,29 @@ pub(super) unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: usize, lp: i
         }
     }
     0
+}
+
+#[test]
+fn guide_follows_the_active_end_only_when_visible_and_focused() {
+    let start = Pos { row: 30, col: 4 };
+    let tip = Pos { row: 32, col: 6 };
+    let mut s = Selection::default();
+    s.start(Kind::Cells, Pos { row: 38, col: 7 }, false);
+    s.start(Kind::Cells, tip, true);
+    for d in [96, 120, 144, 192] {
+        let layout = Layout::new(scale(660, d), scale(400, d), d);
+        assert_eq!(layout.guide(true, true, start, s), Some(tip));
+        assert_eq!(layout.guide(false, true, start, s), None);
+        assert_eq!(layout.guide(true, false, start, s), None);
+        assert_eq!(layout.guide(true, true, Pos { row: 33, ..start }, s), None);
+        assert_eq!(layout.guide(true, true, Pos { col: 7, ..start }, s), None);
+        assert_eq!(layout.guide(true, true, Pos::default(), s), None);
+        for kind in [Kind::All, Kind::Rows, Kind::Columns] {
+            let mut entire = s;
+            entire.start(kind, tip, false);
+            assert_eq!(layout.guide(true, true, start, entire), None);
+        }
+    }
 }
 
 #[test]

@@ -30,6 +30,7 @@ const SAVE_SELECTED: i32 = 106;
 const NEXT: i32 = 107;
 const UNIQUE: i32 = 108;
 const SAMPLE: i32 = 109;
+const FOLLOW: i32 = 110;
 const CLASS: *const u16 = w!("Highlighter.Native.Table.Cells");
 const FAILED: &str = "无法打开表格预览";
 
@@ -41,6 +42,7 @@ struct View {
     pressed: Option<(u32, HWND)>,
     selection: Selection,
     checks: checks::Checks,
+    follow: bool,
     start: Pos,
     dragging: bool,
     font: HFONT,
@@ -106,6 +108,7 @@ pub(super) fn open(owner: HWND, table: Arc<Table>, private: bool) -> Result<Opti
             pressed: None,
             selection: Selection::default(),
             checks: Default::default(),
+            follow: false,
             start: Pos::default(),
             dragging: false,
             font: null_mut(),
@@ -200,6 +203,8 @@ fn initialize(hwnd: HWND) -> bool {
             || child(INFO, w!("STATIC"), PLAIN | 0x4000, "").is_null()
             || child(NEXT, w!("BUTTON"), WS_TABSTOP, "").is_null()
             || child(UNIQUE, w!("BUTTON"), WS_TABSTOP, checks::unique_label()).is_null()
+            || child(FOLLOW, w!("BUTTON"), WS_TABSTOP | BS_AUTOCHECKBOX as u32,
+                pick("行列跟读", "Crosshair", "行欄跟讀")).is_null()
             || child(SAMPLE, w!("STATIC"), 13, "").is_null()
             || child(COPY, w!("BUTTON"), WS_TABSTOP, "复制选区 (Ctrl+C)").is_null()
             || child(SAVE_SELECTED, w!("BUTTON"), WS_TABSTOP,
@@ -252,6 +257,7 @@ fn set_font(hwnd: HWND) {
             IDCANCEL,
             NEXT,
             UNIQUE,
+            FOLLOW,
         ] {
             SendDlgItemMessageW(hwnd, id, WM_SETFONT, font as usize, 1);
         }
@@ -316,6 +322,14 @@ fn layout(hwnd: HWND) {
         MoveWindow(
             GetDlgItem(hwnd, UNIQUE),
             2 * gap + bw,
+            checks,
+            bw,
+            px(34),
+            1,
+        );
+        MoveWindow(
+            GetDlgItem(hwnd, FOLLOW),
+            3 * gap + 2 * bw,
             checks,
             bw,
             px(34),
@@ -432,6 +446,16 @@ fn command(dialog: HWND, id: i32) {
             return;
         }
         let result = match id {
+            FOLLOW => {
+                let checked = SendDlgItemMessageW(dialog, FOLLOW, BM_GETCHECK, 0, 0) == 1;
+                if let Some(grid) = edit(dialog, |v| {
+                    v.follow = checked;
+                    v.grid
+                }) {
+                    InvalidateRect(grid, null_mut(), 0);
+                }
+                Ok(())
+            }
             NEXT | UNIQUE => {
                 checks::command(dialog, id);
                 Ok(())
