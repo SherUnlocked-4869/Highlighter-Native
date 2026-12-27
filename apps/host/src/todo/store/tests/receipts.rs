@@ -48,6 +48,27 @@ fn undo(s: &Sample, commit: &Commit<()>) -> Board {
 }
 
 #[test]
+fn reviewed_availability_waits_until_the_exact_minute_after_reload_and_undo() {
+    let (s, base, _, _) = seed();
+    let mut draft = base.clone();
+    let row = Task {
+        id: 1,
+        title: "检查演示服务".into(),
+        start: Some(2160),
+        ..Default::default()
+    };
+    let id = draft.import_drafts(&[row], &Task::default()).unwrap()[0];
+    let commit = edit(&s, &base, &draft);
+    let saved = load_at(&s.0).unwrap();
+    let task = saved.get(id).unwrap();
+    assert_eq!(task.start, Some(2160));
+    assert!(task.due.is_none() && task.remind.is_none() && task.alarms.is_empty());
+    assert!(!saved.ready(id, 2159));
+    assert!(saved.ready(id, 2160));
+    assert_eq!(undo(&s, &commit).tasks, base.tasks);
+}
+
+#[test]
 fn reviewed_file_batch_reloads_unlocks_and_undo_preserves_prior_edges() {
     let (s, initial, a, z) = seed();
     let mut linked = initial.clone();

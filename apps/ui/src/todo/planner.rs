@@ -34,7 +34,7 @@ mod view;
 use dates::{Pick, Rect};
 
 /// A tentative local minute is independent of the persisted task (or a
-/// composer's draft) until the user confirms. An absent slot edits a draft.
+/// composer's draft) until the user confirms. An absent slot edits a deadline.
 pub(super) struct Picker {
     pub anchor: Rect,
     pub value: Option<i64>,
@@ -92,6 +92,13 @@ impl Picker {
         self.initial != self.value
     }
 
+    pub fn start_id(&self) -> Option<u64> {
+        match self.slot {
+            Some(DateSlot::Start(id)) => Some(id),
+            _ => None,
+        }
+    }
+
     fn reminder(&self) -> bool {
         matches!(self.slot, Some(DateSlot::Reminder(_) | DateSlot::Extra(..)))
     }
@@ -125,7 +132,7 @@ impl Picker {
 
 pub(super) trait Owner: Sized + 'static {
     fn picker(&mut self) -> &mut Option<Picker>;
-    fn open_due(&mut self, picker: Picker, cx: &mut Context<Self>);
+    fn open_picker(&mut self, picker: Picker, cx: &mut Context<Self>);
     fn finish_picker(&mut self, apply: bool, w: &mut Window, cx: &mut Context<Self>);
     fn picker_changed(&mut self, _cx: &mut Context<Self>) {}
 }
@@ -135,7 +142,7 @@ impl Owner for Page {
         &mut self.form.picker
     }
 
-    fn open_due(&mut self, picker: Picker, cx: &mut Context<Self>) {
+    fn open_picker(&mut self, picker: Picker, cx: &mut Context<Self>) {
         self.form.list_picker.close();
         self.form.picker = Some(picker);
         cx.notify();
@@ -229,11 +236,35 @@ pub(super) fn key<V: Owner>(
 }
 
 pub(super) fn due_field<V: Owner>(value: Option<i64>, active: bool, cx: &Context<V>) -> Div {
+    draft_field(None, value, active, cx)
+}
+
+pub(super) fn start_field<V: Owner>(task: &Task, active: bool, cx: &Context<V>) -> Div {
+    draft_field(Some(DateSlot::Start(task.id)), task.start, active, cx)
+}
+
+fn draft_field<V: Owner>(
+    slot: Option<DateSlot>,
+    value: Option<i64>,
+    active: bool,
+    cx: &Context<V>,
+) -> Div {
     let c = colors();
+    let (id, name) = if slot.is_some() {
+        ("available-field", "可做时间")
+    } else {
+        ("deadline-field", "截止日期")
+    };
     let label = value
-        .map(editor::short_due)
+        .map(|v| {
+            if slot.is_some() {
+                format_time(v)
+            } else {
+                editor::short_due(v)
+            }
+        })
         .unwrap_or_else(|| tr("请选择日期及时间").to_owned());
-    let field = tap("deadline-field", tr("截止日期"))
+    let field = tap(id, tr(name))
         .bg(rgb(c.canvas))
         .border_color(rgb(if active { c.link } else { c.divider }))
         .child(
@@ -245,12 +276,12 @@ pub(super) fn due_field<V: Owner>(value: Option<i64>, active: bool, cx: &Context
     column()
         .flex_1()
         .gap(px(5.))
-        .child(muted(tr("截止日期")))
+        .child(muted(tr(name)))
         .child(dates::trigger(field, cx, move |this, anchor, w, cx| {
             let start = cx.focus_handle().tab_index(0).tab_stop(true);
             let end = cx.focus_handle().tab_index(0).tab_stop(true);
             w.focus(&start, cx);
-            this.open_due(Picker::new(None, value, anchor, start, end), cx);
+            this.open_picker(Picker::new(slot, value, anchor, start, end), cx);
         }))
 }
 

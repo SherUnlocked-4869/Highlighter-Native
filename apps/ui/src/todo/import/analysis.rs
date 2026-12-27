@@ -207,7 +207,11 @@ impl Import {
 
     fn install_review(&mut self, mut rows: Vec<Task>, w: &mut Window, cx: &mut Context<Self>) {
         for row in &mut rows {
-            row.due = row.due.or(self.due);
+            // An availability time (e.g. an expected service restart) does
+            // not imply a deadline on the day selected in the calendar.
+            if row.start.is_none() {
+                row.due = row.due.or(self.due);
+            }
         }
         self.analysis.review = Some(Review::new(rows, w, cx));
         self.analysis.source = false;

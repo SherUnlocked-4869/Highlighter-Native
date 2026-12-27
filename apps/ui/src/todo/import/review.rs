@@ -19,6 +19,7 @@ struct FileReview {
 
 pub(super) struct Review {
     pub board: Board,
+    pub show_start: bool,
     pub index: usize,
     pub title: Input,
     pub notes: Input,
@@ -46,6 +47,8 @@ impl Review {
             .detach();
         }
         let mut review = Self {
+            // Keep this control in place even after clearing a proposed start.
+            show_start: rows.iter().any(|row| row.start.is_some()),
             board: Board {
                 tasks: rows,
                 ..Default::default()
@@ -157,6 +160,14 @@ impl Review {
                     "请检查第 {} 项标题，需为 1 至 180 字的单行文字。",
                     "Check title {}. Use a single line of 1 to 180 characters.",
                     "請檢查第 {} 項標題，需為 1 至 180 字的單行文字。",
+                    i + 1
+                ));
+            }
+            if t.start.zip(t.due).is_some_and(|(start, due)| start > due) {
+                return Err(platform_win::tr_format!(
+                    "第 {} 项的可做时间不能晚于截止时间。",
+                    "Task {} cannot start after its deadline.",
+                    "第 {} 項的可做時間不能晚於截止時間。",
                     i + 1
                 ));
             }

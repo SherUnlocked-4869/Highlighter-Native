@@ -151,6 +151,12 @@ impl Import {
         let due = t
             .due
             .map(editor::short_due)
+            .or_else(|| {
+                t.start.map(|v| {
+                    let date = format_time(v);
+                    platform_win::tr_format!("{date} 起", "From {date}", "{date} 起")
+                })
+            })
             .unwrap_or_else(|| tr("未设截止").to_owned());
         let link = review.dependencies(t);
         let active = review.index == i;
@@ -348,8 +354,24 @@ impl Import {
                         .child(glyph("\u{e76c}", 10., rgb(c.secondary)))
                         .on_click(cx.listener(|this, _, w, cx| this.open_links(w, cx))),
                 );
-        let due = planner::due_field(t.due, self.picker.is_some(), cx);
-        let dates = if fit.narrow {
+        let start_open = self
+            .picker
+            .as_ref()
+            .and_then(planner::Picker::start_id)
+            .is_some();
+        let due = planner::due_field(t.due, self.picker.is_some() && !start_open, cx);
+        let dates = if r.show_start {
+            let start = planner::start_field(t, start_open, cx);
+            let fields = if fit.narrow {
+                column()
+                    .gap(px(6.))
+                    .child(start.flex_none())
+                    .child(due.flex_none())
+            } else {
+                row().items_start().gap(px(12.)).child(start).child(due)
+            };
+            column().gap(px(6.)).child(fields).child(links.flex_none())
+        } else if fit.narrow {
             column()
                 .gap(px(6.))
                 .child(due.flex_none())

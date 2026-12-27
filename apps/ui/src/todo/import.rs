@@ -65,7 +65,7 @@ impl planner::Owner for Import {
         &mut self.picker
     }
 
-    fn open_due(&mut self, picker: planner::Picker, cx: &mut Context<Self>) {
+    fn open_picker(&mut self, picker: planner::Picker, cx: &mut Context<Self>) {
         self.stop_analysis(cx);
         self.list_open = false;
         self.picker = Some(picker);
@@ -78,7 +78,11 @@ impl planner::Owner for Import {
         {
             if let Some(review) = self.analysis.active_mut() {
                 if let Some(t) = review.current_mut() {
-                    t.due = picker.value;
+                    match picker.start_id() {
+                        Some(id) if id == t.id => t.start = picker.value,
+                        None => t.due = picker.value,
+                        _ => {}
+                    }
                 }
             } else {
                 self.due = picker.value;

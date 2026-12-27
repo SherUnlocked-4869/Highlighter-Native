@@ -49,6 +49,14 @@ pub(in crate::todo) fn analyze(
     if text.contains("模拟失败") {
         return Err("模拟失败".into());
     }
+    if text == "合成可做时刻" {
+        return Ok(vec![Task {
+            id: 1,
+            title: "核对演示服务".into(),
+            start: Some((day(now()) + 1) * 1440 + 720),
+            ..Task::default()
+        }]);
+    }
     Ok(vec![
         Task {
             id: 1,
@@ -104,6 +112,41 @@ fn input_text(cx: &mut VisualTestContext, field: &'static str, value: &str) {
     cx.simulate_keystrokes("ctrl-a");
     cx.simulate_input(value);
     cx.run_until_parked();
+}
+
+#[test]
+fn review_can_correct_or_clear_a_start_and_rejects_a_deadline_before_it() {
+    let mut app = TestAppContext::single();
+    let (_, cx) = open(&mut app, "合成可做时刻");
+    let before = load().unwrap();
+    let today = day(now());
+    click(cx, "截止日期");
+    click(cx, "今天");
+    click(cx, "确定");
+    click(cx, "AI 分析");
+    click(cx, "可做时间");
+    click(cx, "清除");
+    click(cx, "确定");
+    click(cx, "可做时间");
+    click(cx, "明天");
+    click(cx, "选择时间");
+    click(cx, "增加小时");
+    click(cx, "确定");
+    click(cx, "截止日期");
+    click(cx, "今天");
+    click(cx, "确定");
+    click(cx, "创建 1 项");
+    assert_eq!(load().unwrap(), before);
+    click(cx, "截止日期");
+    click(cx, "清除");
+    click(cx, "确定");
+    click(cx, "创建 1 项");
+    let saved = load().unwrap();
+    let task = &saved.tasks[0];
+    assert_eq!(task.start, Some((today + 1) * 1440 + 60));
+    assert!(task.due.is_none() && task.remind.is_none());
+    click(cx, "撤销本次转入");
+    assert_eq!(load().unwrap().tasks, before.tasks);
 }
 
 #[test]

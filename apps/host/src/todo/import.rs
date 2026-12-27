@@ -14,8 +14,8 @@ pub(crate) fn validate_drafts(rows: &[Task]) -> Result<(), String> {
 }
 
 impl Board {
-    /// Only the five reviewed fields can come from the extraction. Metadata
-    /// and any external prerequisites are supplied by the local editor.
+    /// Carry only reviewed text, availability, deadline and internal links.
+    /// Metadata and external prerequisites come from the local editor.
     pub fn import_drafts(&mut self, rows: &[Task], base: &Task) -> Result<Vec<u64>, String> {
         validate_drafts(rows)?;
         for &id in &base.deps {
@@ -46,6 +46,7 @@ impl Board {
                     id: ids[&row.id],
                     title: row.title.trim().to_owned(),
                     notes,
+                    start: row.start,
                     due: row.due,
                     deps,
                     created,
@@ -228,7 +229,9 @@ mod draft_tests {
             ..Default::default()
         };
         let mut rows = vec![row(4, &[2, 3]), row(3, &[1]), row(2, &[1]), row(1, &[])];
+        rows[1].start = Some(30000);
         rows[1].due = Some(31415);
+        rows[1].remind = Some(30100);
         rows[1].notes = "确认".into();
         rows[1].source = "外部".into();
         rows[1].done = Some(1234);
@@ -240,6 +243,8 @@ mod draft_tests {
         let t = board.get(ids[1]).unwrap();
         assert_eq!(t.notes, "确认\n\n共用备注");
         assert!(t.active() && t.created.is_some() && t.original.is_empty());
+        assert_eq!(t.start, Some(30000));
+        assert!(t.remind.is_none());
         assert_eq!(t.due, Some(31415));
         assert_eq!(t.source, "划词");
         assert_eq!(t.tags, ["核对"]);
@@ -254,6 +259,14 @@ mod draft_tests {
         let before = board.clone();
         for rows in [
             vec![],
+            vec![
+                row(1, &[]),
+                Task {
+                    start: Some(601),
+                    due: Some(600),
+                    ..row(2, &[])
+                },
+            ],
             vec![row(9, &[1])],
             vec![row(1, &[1])],
             vec![row(1, &[2]), row(2, &[1])],
