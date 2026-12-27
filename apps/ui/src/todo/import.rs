@@ -78,13 +78,7 @@ impl planner::Owner for Import {
             && apply
         {
             if let Some(review) = self.analysis.active_mut() {
-                if let Some(t) = review.current_mut() {
-                    match picker.start_id() {
-                        Some(id) if id == t.id => t.start = picker.value,
-                        None => t.due = picker.value,
-                        _ => {}
-                    }
-                }
+                review.set_time(picker.start_id(), picker.value);
             } else {
                 self.due = picker.value;
             }
@@ -253,6 +247,13 @@ impl Import {
 
     fn changed(&mut self, cx: &mut Context<Self>) {
         self.version = self.version.wrapping_add(1);
+        // Keep the edited tasks, but detach evidence as soon as any source
+        // text, ordering or checkbox changes, even if later changed back.
+        if let Some(review) = &mut self.analysis.review {
+            review.times = None;
+            review.show_times = false;
+            review.sent_rows.clear();
+        }
         self.analysis.replacing = false;
         self.error = self
             .analysis

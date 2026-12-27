@@ -10,6 +10,7 @@ use regex::Regex;
 use std::sync::LazyLock;
 
 mod notice;
+pub(super) mod times;
 pub(crate) use notice::outage_drafts;
 
 const CALENDAR_DAY: &str = concat!(
@@ -107,23 +108,28 @@ fn clock(text: &str) -> Option<(i64, &str)> {
     Some((h * 60 + minute, rest))
 }
 
+fn offset_time(m: &regex::Captures<'_>, at: i64) -> Option<i64> {
+    let amount = match (&m[1], &m[2]) {
+        ("半", "小时" | "小時") => 30,
+        (n, "分钟" | "分鐘") => number(n)?,
+        (n, "小时" | "小時") => number(n)? * 60,
+        (n, "天") => number(n)? * DAY,
+        _ => return None,
+    };
+    if amount == 0 {
+        return None;
+    }
+    let minute = at.checked_add(amount)?;
+    DAYS.contains(&day(minute)).then_some(minute)
+}
+
 fn schedule(raw: &str, at: i64) -> Option<(i64, bool, &str)> {
     let (text, prefix) = raw
         .strip_prefix("提醒我")
         .map_or((raw, false), |s| (s.trim_start(), true));
     let (due, timed, remaining) = if let Some(m) = OFFSET.captures(text) {
-        let amount = match (&m[1], &m[2]) {
-            ("半", "小时" | "小時") => 30,
-            (n, "分钟" | "分鐘") => number(n)?,
-            (n, "小时" | "小時") => number(n)? * 60,
-            (n, "天") => number(n)? * DAY,
-            _ => return None,
-        };
-        if amount == 0 {
-            return None;
-        }
         (
-            at.checked_add(amount)?,
+            offset_time(&m, at)?,
             true,
             text[m.get(0)?.end()..].trim_start(),
         )

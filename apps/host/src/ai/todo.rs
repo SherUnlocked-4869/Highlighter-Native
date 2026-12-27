@@ -1,9 +1,12 @@
 //! Explicit, one-shot text extraction. Do not reuse selection history,
 //! task storage, OCR images, file references, or any custom system prompt.
 use super::{Model, ModelSettings, Provider, Secrets, endpoint, inference, local, stream};
-use crate::todo::{Task, day, format_time, now, outage_drafts, parse_time, validate_drafts};
+use crate::todo::{
+    Task, TimeEvidence, day, format_time, now, outage_drafts, parse_time, validate_drafts,
+};
 use serde::Deserialize;
 use serde_json::{Value, json};
+use std::collections::HashSet;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 pub use super::vision::Destination;
@@ -88,7 +91,14 @@ struct Item {
     depends_on: Vec<u64>,
 }
 
-fn decode(text: &str) -> Result<Vec<Task>, String> {
+struct Decoded {
+    rows: Vec<Task>,
+    // True means availability, false means deadline. Capture this before
+    // local calendar defaults turn a date into 00:00 or 23:59.
+    dates: HashSet<(u64, bool)>,
+}
+
+fn decode(text: &str) -> Result<Decoded, String> {
     let text = text.trim().trim_start_matches('\u{feff}').trim();
     let raw = if let Some(fence) = text.strip_prefix("```") {
         let (language, rest) = fence.split_once('\n').ok_or(INVALID)?;
@@ -104,7 +114,13 @@ fn decode(text: &str) -> Result<Vec<Task>, String> {
         return Err("每次最多创建 500 项，请分批保存。".into());
     }
     let mut rows = Vec::with_capacity(plan.tasks.len());
+    let mut dates = HashSet::new();
     for item in plan.tasks {
+        for (start, raw) in [(true, item.start.as_deref()), (false, item.due.as_str())] {
+            if raw.is_some_and(|s| s.trim().len() == 10) {
+                dates.insert((item.id, start));
+            }
+        }
         let start = match item.start {
             None => None,
             Some(value) if value.trim().is_empty() => return Err(INVALID.into()),
@@ -130,28 +146,30 @@ fn decode(text: &str) -> Result<Vec<Task>, String> {
     if !rows.is_empty() {
         validate_drafts(&rows)?;
     }
-    Ok(rows)
+    Ok(Decoded { rows, dates })
 }
 
 /// Keep locally inferred work distinct from a model's answer all the way to
 /// the preview. An error, refusal or malformed graph never triggers a retry.
 #[derive(Debug)]
-pub enum Extraction {
-    Model(Vec<Task>),
-    Local(Vec<Task>),
+pub struct Extraction {
+    pub rows: Vec<Task>,
+    pub local: bool,
+    pub times: TimeEvidence,
 }
 
 impl Extraction {
     /// Use exactly the checked text and local minute of the original request,
     /// even if the response arrives across midnight.
     pub fn from_reply(output: &str, text: &str, at: i64) -> Result<Self, String> {
-        let rows = decode(output)?;
-        if !rows.is_empty() {
-            return Ok(Self::Model(rows));
+        let Decoded { mut rows, dates } = decode(output)?;
+        let local = rows.is_empty();
+        if local {
+            rows = outage_drafts(text, at).ok_or(EMPTY)?;
+            validate_drafts(&rows)?;
         }
-        let suggestions = outage_drafts(text, at).ok_or(EMPTY)?;
-        validate_drafts(&suggestions)?;
-        Ok(Self::Local(suggestions))
+        let times = TimeEvidence::new(text, at, &rows, &dates);
+        Ok(Self { rows, local, times })
     }
 }
 

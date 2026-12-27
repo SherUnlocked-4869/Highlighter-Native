@@ -168,16 +168,19 @@ impl Import {
                     return this.failed("内容已更改，已停止分析。".into(), cx);
                 }
                 match result {
-                    Ok(Extraction::Model(rows)) => this.install_review(rows, w, cx),
                     // Empty reanalysis is not permission to replace the user's
                     // edited drafts with locally inferred suggestions.
-                    Ok(Extraction::Local(_)) if this.analysis.review.is_some() => {
+                    Ok(batch) if batch.local && this.analysis.review.is_some() => {
                         this.failed("AI 本次未提取到待办，已保留原草稿。".into(), cx)
                     }
-                    Ok(Extraction::Local(rows)) => {
+                    Ok(Extraction { rows, local, times }) => {
                         this.install_review(rows, w, cx);
                         if let Some(review) = this.analysis.active_mut() {
-                            review.local_suggestions = true;
+                            review.local_suggestions = local;
+                            review.times = Some(times);
+                            review.sent_rows = (0..this.draft.len())
+                                .filter(|&n| this.draft.row(n).is_some_and(|(_, keep, _)| keep))
+                                .collect();
                         }
                     }
                     Err(message) => {

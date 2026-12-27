@@ -16,7 +16,9 @@ fn example() -> Value {
 
 #[test]
 fn required_fields_and_local_dates_are_validated_before_review() {
-    let rows = decode(&format!("```json\n{}\n```", example())).unwrap();
+    let rows = decode(&format!("```json\n{}\n```", example()))
+        .unwrap()
+        .rows;
     assert_eq!(rows[0].title, "提交清单");
     assert_eq!(rows[0].deps, [2, 3]);
     assert_eq!(rows[0].notes, "给采购");
@@ -54,13 +56,39 @@ fn required_fields_and_local_dates_are_validated_before_review() {
 }
 
 #[test]
+fn notice_dates_and_explicit_end_of_day_keep_different_evidence() {
+    let at = parse_time("2032-02-28 16:00", false).unwrap().unwrap();
+    let text = "今日17:00 至 明日12:00 停服";
+    let response = Extraction::from_reply(r#"{"tasks":[]}"#, text, at).unwrap();
+    assert!(response.local);
+    assert_eq!(response.times.at, at);
+    for (i, start, expected) in [(0, false, "今日17:00"), (1, true, "明日12:00")] {
+        let (_, hits) = response.times.matches(&response.rows[i], start).unwrap();
+        assert_eq!(&text[hits[0].span.clone()], expected);
+    }
+    let mut answer = example();
+    answer["tasks"][0]["due"] = json!("2032-02-29");
+    answer["tasks"][1]["due"] = json!("2032-02-29 23:59");
+    let response =
+        Extraction::from_reply(&answer.to_string(), "明天交表\n明天 23:59 关闭", at).unwrap();
+    assert!(!response.local);
+    assert_eq!(response.rows[0].due, response.rows[1].due);
+    for (i, date) in [(0, true), (1, false)] {
+        let (precision, hits) = response.times.matches(&response.rows[i], false).unwrap();
+        assert_eq!(precision, date);
+        assert_eq!(hits[0].line, i);
+        assert_eq!(hits[0].date_only, date);
+    }
+    assert!(response.times.matches(&response.rows[2], false).is_none());
+}
+
+#[test]
 fn outage_window_only_suggests_local_drafts_for_a_clean_empty_reply() {
     let at = parse_time("2030-05-14 09:00", false).unwrap().unwrap();
     let text = "演示网络升级，今日17点整至明日12点整，测试应用将不可使用。";
-    let Extraction::Local(rows) = Extraction::from_reply(r#"{"tasks":[]}"#, text, at).unwrap()
-    else {
-        panic!("local draft expected")
-    };
+    let result = Extraction::from_reply(r#"{"tasks":[]}"#, text, at).unwrap();
+    assert!(result.local);
+    let rows = result.rows;
     assert_eq!(rows.len(), 2);
     assert_eq!(format_time(rows[0].due.unwrap()), "2030-05-14 17:00");
     assert_eq!(format_time(rows[1].start.unwrap()), "2030-05-15 12:00");
@@ -74,10 +102,9 @@ fn outage_window_only_suggests_local_drafts_for_a_clean_empty_reply() {
     }
     let mut response = example();
     response["tasks"][2]["start"] = json!("2030-05-15 12:00");
-    let Extraction::Model(rows) = Extraction::from_reply(&response.to_string(), text, at).unwrap()
-    else {
-        panic!("valid answer must win")
-    };
+    let result = Extraction::from_reply(&response.to_string(), text, at).unwrap();
+    assert!(!result.local);
+    let rows = result.rows;
     assert_eq!(rows.len(), 3);
     assert_eq!(rows[0].deps, [2, 3]);
     assert_eq!(format_time(rows[2].start.unwrap()), "2030-05-15 12:00");
@@ -242,15 +269,17 @@ fn synthetic_selection_round_trip_over_chat_and_responses() {
             data,
             json!({"local_time":"2030-05-14 09:00","weekday":"星期二","text":text})
         );
-        match result.unwrap() {
-            Extraction::Model(rows) if !empty => assert_eq!(rows[0].deps, [2, 3]),
-            Extraction::Local(rows) if empty => {
-                assert_eq!(rows.len(), 2);
-                assert_eq!(format_time(rows[0].due.unwrap()), "2030-05-14 17:00");
-                assert_eq!(format_time(rows[1].start.unwrap()), "2030-05-15 12:00");
-                assert!(rows[1].due.is_none());
-            }
-            _ => panic!("incorrect source for preview"),
+        let result = result.unwrap();
+        assert_eq!(result.local, empty);
+        assert_eq!(result.times.at, at);
+        let rows = result.rows;
+        if empty {
+            assert_eq!(rows.len(), 2);
+            assert_eq!(format_time(rows[0].due.unwrap()), "2030-05-14 17:00");
+            assert_eq!(format_time(rows[1].start.unwrap()), "2030-05-15 12:00");
+            assert!(rows[1].due.is_none());
+        } else {
+            assert_eq!(rows[0].deps, [2, 3]);
         }
     }
 }

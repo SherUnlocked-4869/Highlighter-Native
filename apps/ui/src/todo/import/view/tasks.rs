@@ -1,5 +1,6 @@
 use super::*;
 use review::{Review, RowEdit};
+mod timing;
 
 struct DestinationHint(String);
 impl Render for DestinationHint {
@@ -465,6 +466,7 @@ impl Import {
                     .debug_selector(|| "ai-notes".into()),
             )
             .child(dates)
+            .when_some(self.time_review(r, t, cx), |d, proof| d.child(proof))
     }
 
     pub(super) fn review_body(&self, r: &Review, fit: Fit, cx: &mut Context<Self>) -> Div {

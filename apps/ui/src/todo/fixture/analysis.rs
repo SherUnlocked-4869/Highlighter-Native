@@ -55,33 +55,25 @@ pub(in crate::todo) fn analyze(
         return Extraction::from_reply(r#"{"tasks":[]}"#, text, at);
     }
     if text == "合成可做时刻" {
-        return Ok(Extraction::Model(vec![Task {
-            id: 1,
-            title: "核对演示服务".into(),
-            start: Some((day(now()) + 1) * 1440 + 720),
-            ..Task::default()
-        }]));
+        let at = now();
+        let start = format_time((day(at) + 1) * 1440 + 720);
+        return Extraction::from_reply(
+            &format!(
+                r#"{{"tasks":[{{"id":1,"title":"核对演示服务","notes":"","start":"{start}","due":null,"depends_on":[]}}]}}"#
+            ),
+            text,
+            at,
+        );
     }
-    Ok(Extraction::Model(vec![
-        Task {
-            id: 1,
-            title: "核实报价".into(),
-            notes: "单列税费".into(),
-            due: parse_time("2030-05-15 12:00", true)?,
-            ..Default::default()
-        },
-        Task {
-            id: 2,
-            title: "发送采购".into(),
-            deps: vec![1],
-            ..Default::default()
-        },
-        Task {
-            id: 3,
-            title: "预约会议".into(),
-            ..Default::default()
-        },
-    ]))
+    Extraction::from_reply(
+        r#"{"tasks":[
+            {"id":1,"title":"核实报价","notes":"单列税费","due":"2030-05-15 12:00","depends_on":[]},
+            {"id":2,"title":"发送采购","notes":"","due":null,"depends_on":[1]},
+            {"id":3,"title":"预约会议","notes":"","due":null,"depends_on":[]}
+        ]}"#,
+        text,
+        parse_time("2030-05-14 09:00", false)?.unwrap(),
+    )
 }
 
 fn open<'a>(app: &'a mut TestAppContext, text: &str) -> (Entity<Page>, &'a mut VisualTestContext) {
@@ -117,6 +109,31 @@ fn input_text(cx: &mut VisualTestContext, field: &'static str, value: &str) {
     cx.simulate_keystrokes("ctrl-a");
     cx.simulate_input(value);
     cx.run_until_parked();
+}
+
+#[test]
+fn checked_clock_matches_use_visible_row_numbers_and_are_revoked_after_edits() {
+    let mut app = TestAppContext::single();
+    let (_, cx) = open(
+        &mut app,
+        "不发这一行 明日 12:00\n\n通知 明日 12:00\n核对 明日 12:00",
+    );
+    click(cx, "选择第 1 行");
+    click(cx, "AI 分析");
+    click(cx, "核对时间");
+    assert!(cx.debug_bounds("time-source-1").is_none());
+    assert!(cx.debug_bounds("time-source-2").is_some());
+    click(cx, "下一处 1/2");
+    assert!(cx.debug_bounds("time-source-3").is_some());
+    assert_eq!(
+        &*SENT.lock().unwrap(),
+        &["通知 明日 12:00\n核对 明日 12:00"]
+    );
+    click(cx, "截止日期");
+    click(cx, "清除");
+    click(cx, "确定");
+    assert!(cx.debug_bounds("time-proof-details").is_none());
+    assert_eq!(SENT.lock().unwrap().len(), 1);
 }
 
 #[test]

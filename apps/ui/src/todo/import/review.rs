@@ -30,6 +30,10 @@ pub(super) struct Review {
     pub board: Board,
     pub show_start: bool,
     pub local_suggestions: bool,
+    pub times: Option<model::TimeEvidence>,
+    pub sent_rows: Vec<usize>,
+    pub show_times: bool,
+    pub hit_index: [usize; 2],
     pub index: usize,
     pub title: Input,
     pub notes: Input,
@@ -63,6 +67,10 @@ impl Review {
             // Keep this control in place even after clearing a proposed start.
             show_start: rows.iter().any(|row| row.start.is_some()),
             local_suggestions: false,
+            times: None,
+            sent_rows: Vec::new(),
+            show_times: false,
+            hit_index: [0; 2],
             board: Board {
                 tasks: rows,
                 ..Default::default()
@@ -205,6 +213,22 @@ impl Review {
         self.board.tasks.get_mut(self.index)
     }
 
+    pub fn set_time(&mut self, start_id: Option<u64>, value: Option<i64>) {
+        let Some(t) = self.current_mut() else { return };
+        let id = t.id;
+        let field = match start_id {
+            Some(found) if found == id => &mut t.start,
+            None => &mut t.due,
+            _ => return,
+        };
+        if *field != value {
+            *field = value;
+            if let Some(proof) = &mut self.times {
+                proof.remove(id, start_id.is_some());
+            }
+        }
+    }
+
     pub fn flush(&mut self, cx: &App) -> bool {
         let Some(t) = self.board.tasks.get_mut(self.index) else {
             return false;
@@ -220,6 +244,7 @@ impl Review {
     }
 
     fn load(&mut self, index: usize, w: &mut Window, cx: &mut Context<Import>) {
+        self.hit_index = [0; 2];
         self.index = index.min(self.board.tasks.len().saturating_sub(1));
         if let Some(t) = self.current() {
             input::sync_text(&self.title, &t.title, w, cx);
@@ -307,6 +332,10 @@ impl Import {
                     return;
                 };
                 rows.remove(i);
+                if let Some(proof) = &mut review.times {
+                    proof.remove(id, true);
+                    proof.remove(id, false);
+                }
                 review.excluded.remove(&id);
                 if let Some(file) = review.file.as_mut() {
                     file.origins.remove(&id);

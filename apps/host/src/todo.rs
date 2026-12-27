@@ -17,6 +17,7 @@ pub use query::TaskStatus;
 mod recognize;
 pub(crate) use recognize::outage_drafts;
 pub use recognize::recognize;
+pub use recognize::times::{TimeEvidence, TimeHit};
 mod repeat;
 pub mod runtime;
 mod series;
