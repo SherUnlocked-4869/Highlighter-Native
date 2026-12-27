@@ -357,15 +357,19 @@ impl Search {
                             .text_color(p.muted)
                             .child(number),
                     )
-                    .child(state.highlighted(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .font_family("Consolas")
-                            .text_size(px(11.5))
-                            .line_height(px(18.)),
-                        line, start, p,
-                    )),
+                    .child(
+                        state.highlighted(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .font_family("Consolas")
+                                .text_size(px(11.5))
+                                .line_height(px(18.)),
+                            line,
+                            start,
+                            p,
+                        ),
+                    ),
             );
             start += line.len() + 1;
         }
@@ -528,13 +532,17 @@ impl Search {
                 if let Some(issue) = issue {
                     text_block = text_block.child(note(issue));
                 }
-                text_block = text_block.child(state.highlighted(
-                    div()
-                        .font_family("Consolas")
-                        .text_size(px(11.5))
-                        .line_height(px(17.25)),
-                    state.shown(), 0, p,
-                ));
+                text_block = text_block.child(
+                    state.highlighted(
+                        div()
+                            .font_family("Consolas")
+                            .text_size(px(11.5))
+                            .line_height(px(17.25)),
+                        state.shown(),
+                        0,
+                        p,
+                    ),
+                );
                 content = content.child(text_block);
             }
         }
@@ -545,8 +553,13 @@ impl Search {
             .map(|payload| {
                 let size = format_size(payload.size);
                 let time = format_time(payload.modified_at);
-                let decoding = if payload.lossy { tr("含无法解码的字符") }
-                    else if payload.normalized { tr("已统一换行") } else { "" };
+                let decoding = if payload.lossy {
+                    tr("含无法解码的字符")
+                } else if payload.normalized {
+                    tr("已统一换行")
+                } else {
+                    ""
+                };
                 [decoding.to_owned(), size, time]
                     .into_iter()
                     .filter(|part| !part.is_empty())
@@ -569,7 +582,9 @@ impl Search {
             .child(div().min_w_0().text_ellipsis().child(footer_meta))
             .child(div().flex_none().child(tr(if state.find.is_some() {
                 "Enter 下一处 · Shift+Enter 上一处 · Esc 关闭查找"
-            } else { "按空格键关闭预览" })));
+            } else {
+                "按空格键关闭预览"
+            })));
         Some(
             div()
                 .id("local-search-preview")

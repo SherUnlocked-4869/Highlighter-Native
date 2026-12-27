@@ -1,8 +1,8 @@
 //! Standalone local search panel. Queries Everything through the read-only host
 //! client on the background executor, keeps the query window warm while hidden,
 //! and releases its process after one minute out of view.
-mod placement;
 mod names;
+mod placement;
 mod preview;
 mod query;
 mod rows;
@@ -29,8 +29,8 @@ use windows_sys::Win32::{
     System::Time::FileTimeToSystemTime,
     UI::WindowsAndMessaging::{
         GetForegroundWindow, HWND_TOP, IsWindowVisible, RemovePropW, SW_HIDE, SWP_NOACTIVATE,
-        SWP_NOMOVE, SWP_NOOWNERZORDER, SWP_NOSIZE, SWP_SHOWWINDOW, SetForegroundWindow,
-        SetPropW, SetWindowPos, ShowWindow,
+        SWP_NOMOVE, SWP_NOOWNERZORDER, SWP_NOSIZE, SWP_SHOWWINDOW, SetForegroundWindow, SetPropW,
+        SetWindowPos, ShowWindow,
     },
 };
 
@@ -354,12 +354,23 @@ impl Search {
             return;
         }
         let result = crate::file_drag::CopyTarget::capture(w).and_then(|target| {
-            if file { target.file(&item.full_path) } else { target.path(&item.full_path) }
+            if file {
+                target.file(&item.full_path)
+            } else {
+                target.path(&item.full_path)
+            }
         });
         match result {
             Ok(()) => {
                 self.error = None;
-                self.notice = Some(tr(if file { "已复制文件" } else { "已复制路径" }).to_owned());
+                self.notice = Some(
+                    tr(if file {
+                        "已复制文件"
+                    } else {
+                        "已复制路径"
+                    })
+                    .to_owned(),
+                );
             }
             Err(message) => {
                 self.notice = None;
@@ -384,9 +395,15 @@ impl Search {
             && unsafe { ShowWindow(hwnd, SW_HIDE) != 0 && IsWindowVisible(hwnd) == 0 }
         {
             let generation = search::CacheGeneration::changed();
-            let keep = search::plan_search(&self.keyword, &self.current_rule(),
-                self.settings.match_path, self.settings.max_results, &self.settings.sort_mode);
-            cx.background_spawn(async move { generation.trim_hidden(&keep) }).detach();
+            let keep = search::plan_search(
+                &self.keyword,
+                &self.current_rule(),
+                self.settings.match_path,
+                self.settings.max_results,
+                &self.settings.sort_mode,
+            );
+            cx.background_spawn(async move { generation.trim_hidden(&keep) })
+                .detach();
         }
         self.schedule_reclaim(cx);
     }
@@ -397,7 +414,9 @@ impl Search {
             let _ = this.update(cx, |this, cx| {
                 // OLE may pump a deactivate notification during a long drag.
                 // Give the basket its normal lifetime after the drop returns.
-                if this.shelf.dragging { return; }
+                if this.shelf.dragging {
+                    return;
+                }
                 this.reclaim_task = None;
                 cx.quit();
             });
@@ -423,9 +442,9 @@ impl Search {
         cx.notify();
     }
 
-
     fn key(&mut self, event: &KeyDownEvent, w: &mut Window, cx: &mut Context<Self>) {
-        if self.input.read(cx).composing() || self.sort_picker.is_open()
+        if self.input.read(cx).composing()
+            || self.sort_picker.is_open()
             || self.handle_find_key(event, w, cx)
             || self.shelf_key(event, w, cx)
         {
@@ -817,7 +836,9 @@ impl Render for Search {
     fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.palette = Palette::current(w);
         let p = self.palette;
-        if let Some(review) = self.render_names(cx) { return review; }
+        if let Some(review) = self.render_names(cx) {
+            return review;
+        }
         let width = window_frame::breakpoint_width(w);
         let rail = px(if width < px(740.) { 140. } else { 166. });
         let work_width = width - rail - px(6.);

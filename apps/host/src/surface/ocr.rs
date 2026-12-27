@@ -633,7 +633,10 @@ fn history_text_tracks_omission_instead_of_guessing_it_from_length() {
     assert_eq!(partial, prefix);
     let longer = "b".repeat(19_999);
     assert_eq!(index_lines([&longer[..], "Z"]), (longer, true));
-    assert_eq!(index_lines([" \n", "\0", " 沪 ", "😀 "]), ("沪\n😀".into(), false));
+    assert_eq!(
+        index_lines([" \n", "\0", " 沪 ", "😀 "]),
+        ("沪\n😀".into(), false)
+    );
 }
 
 fn recognize(image: pin_snapshot::Input, cancel: &AtomicBool) -> Answer {

@@ -398,14 +398,21 @@ impl Gallery {
                                     ready,
                                 )
                                 .when(ready, |b| {
-                                    b.on_click(cx.listener(move |this, e: &gpui::ClickEvent, _, cx| {
-                                        if !this.busy && let Some(review) = &mut this.cleanup
-                                            && current_click(e.click_count(), &exclude_ticket, &review.ticket)
-                                        {
-                                            review.exclude_linked();
-                                            cx.notify();
-                                        }
-                                    }))
+                                    b.on_click(cx.listener(
+                                        move |this, e: &gpui::ClickEvent, _, cx| {
+                                            if !this.busy
+                                                && let Some(review) = &mut this.cleanup
+                                                && current_click(
+                                                    e.click_count(),
+                                                    &exclude_ticket,
+                                                    &review.ticket,
+                                                )
+                                            {
+                                                review.exclude_linked();
+                                                cx.notify();
+                                            }
+                                        },
+                                    ))
                                 }),
                             )
                         },
@@ -427,7 +434,11 @@ impl Gallery {
                             .when(can_delete, |v| {
                                 v.on_click(cx.listener(move |this, e: &gpui::ClickEvent, w, cx| {
                                     if let Some(review) = &this.cleanup
-                                        && current_click(e.click_count(), &confirm_ticket, &review.ticket)
+                                        && current_click(
+                                            e.click_count(),
+                                            &confirm_ticket,
+                                            &review.ticket,
+                                        )
                                     {
                                         this.confirm_cleanup(review.clone(), w, cx);
                                     }

@@ -329,7 +329,9 @@ impl Page {
             div()
                 .text_size(px(12.))
                 .text_color(rgb(colors().secondary))
-                .child(tr("固定日历沿用原定时间。按间隔重复从本次完成时计算。改动适用于当前和以后各次。")),
+                .child(tr(
+                    "固定日历沿用原定时间。按间隔重复从本次完成时计算。改动适用于当前和以后各次。",
+                )),
         )
         .child(self.repeat_trial(id, cx))
     }

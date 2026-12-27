@@ -641,7 +641,9 @@ fn read_u16_string(data: &[u8], cursor: &mut usize) -> Option<String> {
     *cursor += bytes;
     // A malformed surrogate and a real U+FFFD must never resolve to the
     // same clipboard, drag, preview or shell target.
-    if units.contains(&0) { return None; }
+    if units.contains(&0) {
+        return None;
+    }
     String::from_utf16(&units).ok()
 }
 fn read_u32(data: &[u8], cursor: &mut usize) -> Option<u32> {
@@ -678,10 +680,14 @@ fn parse_item(data: &[u8], flags: u32) -> Option<SearchItem> {
     let mut highlighted_name = String::new();
     let mut highlighted_path = String::new();
     for (flag, _) in REQUEST_FLAGS_ORDER {
-        if flags & flag == 0 { continue; }
+        if flags & flag == 0 {
+            continue;
+        }
         match flag {
             REQ_SIZE => size = read_u64(data, &mut cursor)?,
-            REQ_DATE_MODIFIED => modified_at = filetime_to_unix_ms(read_u64(data, &mut cursor)?).unwrap_or(0),
+            REQ_DATE_MODIFIED => {
+                modified_at = filetime_to_unix_ms(read_u64(data, &mut cursor)?).unwrap_or(0)
+            }
             REQ_ATTRIBUTES => attributes = read_u32(data, &mut cursor)?,
             REQ_FILE_NAME => name = read_u16_string(data, &mut cursor)?,
             REQ_PATH => path = read_u16_string(data, &mut cursor)?,
@@ -691,16 +697,24 @@ fn parse_item(data: &[u8], flags: u32) -> Option<SearchItem> {
             _ => {}
         }
     }
-    if name.is_empty() { return None; }
+    if name.is_empty() {
+        return None;
+    }
     let full_path = if path.ends_with(['\\', '/']) {
         format!("{path}{name}")
     } else {
         format!("{path}\\{name}")
     };
     Some(SearchItem {
-        name, path, extension, size, modified_at, full_path,
+        name,
+        path,
+        extension,
+        size,
+        modified_at,
+        full_path,
         is_folder: attributes & FILE_ATTRIBUTE_DIRECTORY != 0,
-        highlighted_name, highlighted_path,
+        highlighted_name,
+        highlighted_path,
     })
 }
 
@@ -711,19 +725,31 @@ fn parse_reply(data: &[u8], expected_flags: u32) -> Result<(u32, Vec<SearchItem>
     let total = u32::from_le_bytes(data[0..4].try_into().unwrap());
     let num_items = u32::from_le_bytes(data[4..8].try_into().unwrap());
     let reply_flags = u32::from_le_bytes(data[12..16].try_into().unwrap()) & expected_flags;
-    if num_items == 0 { return Ok((total, Vec::new())); }
+    if num_items == 0 {
+        return Ok((total, Vec::new()));
+    }
     let required = expected_flags & (REQ_FILE_NAME | REQ_PATH);
-    if reply_flags & required != required { return Err("bad-reply".into()); }
+    if reply_flags & required != required {
+        return Err("bad-reply".into());
+    }
     let payload = 20 + 8 * num_items as usize;
     let headers = data.get(20..payload).ok_or("bad-reply")?;
     // LIST2 has one independent byte offset per row. Decode from the back
     // so a short row cannot consume a later valid record, and an invalid
     // offset inside a good record cannot truncate it. Restore result order.
-    let mut offsets: Vec<_> = headers.as_chunks::<8>().0.iter().take(5000).enumerate()
+    let mut offsets: Vec<_> = headers
+        .as_chunks::<8>()
+        .0
+        .iter()
+        .take(5000)
+        .enumerate()
         .filter_map(|(i, header)| {
             let start = u32::from_le_bytes(header[4..].try_into().ok()?) as usize;
-            (payload..data.len()).contains(&start).then_some((std::cmp::Reverse(start), i))
-        }).collect();
+            (payload..data.len())
+                .contains(&start)
+                .then_some((std::cmp::Reverse(start), i))
+        })
+        .collect();
     offsets.sort_unstable();
     offsets.dedup_by_key(|entry| entry.0);
     let mut end = data.len();
@@ -734,7 +760,9 @@ fn parse_reply(data: &[u8], expected_flags: u32) -> Result<(u32, Vec<SearchItem>
             end = start;
         }
     }
-    if rows.is_empty() { return Err("bad-reply".into()); }
+    if rows.is_empty() {
+        return Err("bad-reply".into());
+    }
     rows.sort_unstable_by_key(|entry| entry.0);
     Ok((total, rows.into_iter().map(|(_, item)| item).collect()))
 }
@@ -1076,8 +1104,12 @@ pub fn query_with_generation(
     generation.check()?;
     if current.as_ref().is_some_and(|t| t.same_instance(&target)) && status.ready() {
         *current = Some(target);
-        query_cache().lock().unwrap_or_else(|e| e.into_inner())
-            .insert_live(spec, &result, Instant::now(), || generation == CacheGeneration::current());
+        query_cache()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert_live(spec, &result, Instant::now(), || {
+                generation == CacheGeneration::current()
+            });
     }
     Ok((result, Some(status)))
 }
@@ -1444,7 +1476,9 @@ pub fn preview_file(target: &str) -> Preview {
         };
     }
 
-    let Ok(file) = std::fs::File::open(&path) else { return preview.unreadable() };
+    let Ok(file) = std::fs::File::open(&path) else {
+        return preview.unreadable();
+    };
     text::read(file, kind, preview)
 }
 
@@ -1590,8 +1624,12 @@ mod tests {
     #[test]
     fn invalid_utf16_never_redirects_to_a_literal_replacement_character() {
         let (mut data, positions) = two_field_reply(&[
-            ("before", "C:\\A"), ("�.txt", "C:\\B"), ("�.txt", "C:\\B"),
-            ("a", "C:\\�"), ("a", "C:\\�"), ("📎", "C:\\D"),
+            ("before", "C:\\A"),
+            ("�.txt", "C:\\B"),
+            ("�.txt", "C:\\B"),
+            ("a", "C:\\�"),
+            ("a", "C:\\�"),
+            ("📎", "C:\\D"),
         ]);
         let name = positions[1] + 4;
         data[name..name + 2].copy_from_slice(&0xd800u16.to_le_bytes());
@@ -1599,17 +1637,27 @@ mod tests {
         data[folder..folder + 2].copy_from_slice(&0xdc00u16.to_le_bytes());
         let (total, items) = parse_reply(&data, QUERY_REQUEST_FLAGS).unwrap();
         assert_eq!(total, 6);
-        assert_eq!(items.iter().map(|item| item.full_path.as_str()).collect::<Vec<_>>(),
-            [r"C:\A\before", r"C:\B\�.txt", r"C:\�\a", r"C:\D\📎"]);
+        assert_eq!(
+            items
+                .iter()
+                .map(|item| item.full_path.as_str())
+                .collect::<Vec<_>>(),
+            [r"C:\A\before", r"C:\B\�.txt", r"C:\�\a", r"C:\D\📎"]
+        );
     }
 
     #[test]
     fn short_rows_bad_offsets_and_missing_terminators_leave_valid_neighbors_in_order() {
-        let (data, positions) = two_field_reply(&[
-            ("one", "C:\\A"), ("bad", "C:\\B"), ("three", "C:\\C"),
-        ]);
-        let names = |bytes: &[u8]| parse_reply(bytes, QUERY_REQUEST_FLAGS).unwrap().1
-            .into_iter().map(|item| item.name).collect::<Vec<_>>();
+        let (data, positions) =
+            two_field_reply(&[("one", "C:\\A"), ("bad", "C:\\B"), ("three", "C:\\C")]);
+        let names = |bytes: &[u8]| {
+            parse_reply(bytes, QUERY_REQUEST_FLAGS)
+                .unwrap()
+                .1
+                .into_iter()
+                .map(|item| item.name)
+                .collect::<Vec<_>>()
+        };
         for bad in [0, 28, positions[0] + 1, data.len(), u32::MAX as usize] {
             let mut reply = data.clone();
             reply[32..36].copy_from_slice(&(bad as u32).to_le_bytes());

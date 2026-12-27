@@ -658,8 +658,12 @@ impl Editor {
         let style = self.current().map_or(self.style, |item| item.style);
         match action {
             Action::Pick(t) => self.sampling.is_none() && self.tool == t,
-            Action::Sample => self.sampling.is_some_and(|s| s.mode != probe::Mode::Distance),
-            Action::Measure => self.sampling.is_some_and(|s| s.mode == probe::Mode::Distance),
+            Action::Sample => self
+                .sampling
+                .is_some_and(|s| s.mode != probe::Mode::Distance),
+            Action::Measure => self
+                .sampling
+                .is_some_and(|s| s.mode == probe::Mode::Distance),
             Action::Privacy => self.privacy.is_some(),
             Action::OutputStyle => self.output.enabled,
             Action::Palette => self.palette.is_some(),

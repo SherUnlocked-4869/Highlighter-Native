@@ -89,10 +89,10 @@ impl Gallery {
                     .bg(rgb(if pending { 0xe2eefe } else { 0xffffff }))
                     .child(self.index.label(item))
                     .when(!pending, |v| v.cursor_pointer())
-                    .on_click(move |e,w,cx| {
+                    .on_click(move |e, w, cx| {
                         cx.stop_propagation();
                         if !pending {
-                            inspect(e,w,cx);
+                            inspect(e, w, cx);
                         }
                     }),
             )
@@ -197,17 +197,52 @@ impl Gallery {
                     .gap_1()
                     .child(
                         div()
-                            .flex().flex_wrap().items_center().gap(px(4.))
-                            .child(div().flex_1().min_w(px(124.)).text_ellipsis()
-                                .font_weight(gpui::FontWeight::MEDIUM)
-                                .text_size(px(12.5)).child(item.date.clone()))
-                            .child(div().flex().flex_wrap().gap(px(4.))
-                                .child(button(("todo-shot", token), "转为待办")
-                                    .flex_none().h(px(22.)).px(px(5.)).tab_index(0)
-                                    .on_click(handler(owner, item, Action::Todo)))
-                                .child(button(("linked-tasks", token), platform_win::locale::pick("相关待办","Linked tasks","相關待辦"))
-                                    .flex_none().h(px(22.)).px(px(5.)).tab_index(0)
-                                    .on_click(handler(owner, item, Action::Linked)))),
+                            .flex()
+                            .flex_wrap()
+                            .items_center()
+                            .gap(px(4.))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w(px(124.))
+                                    .text_ellipsis()
+                                    .font_weight(gpui::FontWeight::MEDIUM)
+                                    .text_size(px(12.5))
+                                    .child(item.date.clone()),
+                            )
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_wrap()
+                                    .gap(px(4.))
+                                    .child(
+                                        button(("todo-shot", token), "转为待办")
+                                            .flex_none()
+                                            .h(px(22.))
+                                            .px(px(5.))
+                                            .tab_index(0)
+                                            .on_click(handler(owner, item, Action::Todo)),
+                                    )
+                                    .child(
+                                        button(
+                                            ("linked-tasks", token),
+                                            platform_win::locale::pick(
+                                                "相关待办",
+                                                "Linked tasks",
+                                                "相關待辦",
+                                            ),
+                                        )
+                                        .flex_none()
+                                        .h(px(22.))
+                                        .px(px(5.))
+                                        .tab_index(0)
+                                        .on_click(handler(
+                                            owner,
+                                            item,
+                                            Action::Linked,
+                                        )),
+                                    ),
+                            ),
                     )
                     .child(
                         div()
@@ -361,12 +396,21 @@ impl Gallery {
             .cursor_pointer()
             .w(layout.size.width)
             .h(layout.size.height)
-            .child(gpui::img(p.displayed_image()).size_full().object_fit(gpui::ObjectFit::Fill))
+            .child(
+                gpui::img(p.displayed_image())
+                    .size_full()
+                    .object_fit(gpui::ObjectFit::Fill),
+            )
             .when_some(p.tone.as_ref(), |v, tone| v.child(tone.measure()))
             .when(detail, |v| v.child(self.viewer.overlay(p, cx)))
             .on_click(cx.listener(move |this, e: &gpui::ClickEvent, w, cx| {
                 cx.stop_propagation();
-                if e.click_count() > 1 || !this.preview.as_ref().is_some_and(|p| p.image.id == image_id) {
+                if e.click_count() > 1
+                    || !this
+                        .preview
+                        .as_ref()
+                        .is_some_and(|p| p.image.id == image_id)
+                {
                     return;
                 }
                 if this.preview.as_ref().is_some_and(|p| p.tone.is_some()) {
@@ -525,8 +569,10 @@ impl Gallery {
                             )
                         } else {
                             platform_win::locale::tr_error(&self.message)
-                        }, cx)),
-                );
+                        },
+                        cx,
+                    )),
+            );
         gpui::deferred(
             gpui::anchored()
                 .position(gpui::point(px(0.), px(0.)))
@@ -642,12 +688,20 @@ impl Render for Gallery {
                 })),
             )
             .child(
-                search::mark(hit, &["清空截图历史"],
-                    action_button("clear-gallery", tr("清空截图历史").into(), false, can_clear))
-                    .when(can_clear, |d| d.text_color(rgb(0xac4240))
-                        .on_click(cx.listener(|this, e: &gpui::ClickEvent, w, cx| {
-                            if e.click_count() <= 1 { this.remove(Removal::History, w, cx); }
-                        }))),
+                search::mark(
+                    hit,
+                    &["清空截图历史"],
+                    action_button("clear-gallery", tr("清空截图历史").into(), false, can_clear),
+                )
+                .when(can_clear, |d| {
+                    d.text_color(rgb(0xac4240)).on_click(cx.listener(
+                        |this, e: &gpui::ClickEvent, w, cx| {
+                            if e.click_count() <= 1 {
+                                this.remove(Removal::History, w, cx);
+                            }
+                        },
+                    ))
+                }),
             );
         let filters = search::mark(hit, &["截图标签与搜索"], row())
             .flex_wrap()

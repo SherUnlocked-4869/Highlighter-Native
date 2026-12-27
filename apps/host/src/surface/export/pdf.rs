@@ -138,7 +138,8 @@ pub(in crate::surface) fn paginated(
     let mut rows = item.rgb_input()?;
     let mut start = 0;
     for &end in ends {
-        if end <= start || end > item.height
+        if end <= start
+            || end > item.height
             || u64::from(end - start) * 59528 > u64::from(item.width) * 84189
         {
             return Err(io::ErrorKind::InvalidData.into());

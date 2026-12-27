@@ -249,7 +249,9 @@ impl Home {
         cx.notify();
     }
     fn shortcut_hint(&self, i: usize) -> gpui::SharedString {
-        if self.recording == Some(i) { return tr("请按组合键…").into(); }
+        if self.recording == Some(i) {
+            return tr("请按组合键…").into();
+        }
         self.shortcut_diagnosis(i).map_or_else(
             || tr("无法读取快捷键").into(),
             |status| status.describe().into(),

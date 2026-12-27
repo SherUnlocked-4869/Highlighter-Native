@@ -1,7 +1,7 @@
 //! One background reader/decoder per search window. Cancelling a GPUI task
 //! does not stop a synchronous codec, so only its completion frees the slot.
-mod image;
 mod find;
+mod image;
 mod view;
 
 use super::{Context, Search, search};

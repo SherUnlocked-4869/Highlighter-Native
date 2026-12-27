@@ -1,10 +1,12 @@
 use super::*;
 use windows_sys::Win32::Graphics::Gdi::*;
 
-mod recovery;
 mod menu;
+mod recovery;
 pub(super) use menu::{append_pins, return_focus};
-pub(super) use recovery::{RECOVER_TIMER, Registration, changed, recover, retry, start, tick, tip_changed};
+pub(super) use recovery::{
+    RECOVER_TIMER, Registration, changed, recover, retry, start, tick, tip_changed,
+};
 
 pub(super) const TIMER: usize = 21;
 const KEY_SELECT: u32 = WM_USER + 1; // NIN_KEYSELECT

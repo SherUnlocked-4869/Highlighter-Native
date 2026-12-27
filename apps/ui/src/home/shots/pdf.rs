@@ -187,7 +187,10 @@ impl Gallery {
             return;
         }
         let Some(review) = &self.pdf else { return };
-        if review.width.is_some() || review.pages.is_empty() || review.pages.iter().any(|p| !p.available) {
+        if review.width.is_some()
+            || review.pages.is_empty()
+            || review.pages.iter().any(|p| !p.available)
+        {
             return;
         }
         let Some(owner) = handle(w).map(|hwnd| hwnd as isize) else {

@@ -163,7 +163,10 @@ impl Timeline {
         let mut next = self.clips.clone();
         let mut expected = 0u64;
         for span in chosen {
-            let clip = Clip { start: span.start_ms, end: span.end_ms };
+            let clip = Clip {
+                start: span.start_ms,
+                end: span.end_ms,
+            };
             expected = expected.checked_add(clip.duration())?;
             Self::subtract(&mut next, clip);
         }
@@ -287,7 +290,13 @@ fn reviewed_savings_match_one_undo_and_do_not_drop_subminimum_remainders() {
     assert!(timeline.checked_savings(&[]).is_none());
     timeline.apply(Cut::SkipAll, 0, &cuts).unwrap();
     assert_eq!(timeline.total(), 820);
-    assert_eq!(timeline.clips[1], Clip { start: 2820, end: 3280 });
+    assert_eq!(
+        timeline.clips[1],
+        Clip {
+            start: 2820,
+            end: 3280
+        }
+    );
     assert_eq!(timeline.undo.len(), 1);
     timeline.apply(Cut::Undo, 0, &[]).unwrap();
     assert_eq!(timeline.clips, original);
@@ -296,8 +305,10 @@ fn reviewed_savings_match_one_undo_and_do_not_drop_subminimum_remainders() {
     assert!(timeline.checked_savings(&cuts).is_none());
 
     let full = Timeline::new(70_000, None);
-    let many = (0..20).map(|i| span(3000*i+180, 3000*i+2820)).collect::<Vec<_>>();
-    assert_eq!(full.checked_savings(&many[..19]), Some(19*2640));
+    let many = (0..20)
+        .map(|i| span(3000 * i + 180, 3000 * i + 2820))
+        .collect::<Vec<_>>();
+    assert_eq!(full.checked_savings(&many[..19]), Some(19 * 2640));
     assert!(full.checked_savings(&many).is_none());
 }
 

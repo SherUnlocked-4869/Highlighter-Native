@@ -545,7 +545,9 @@ impl Home {
                 "按一下按鍵框錄製組合鍵，按右鍵清除。紅色標記同鍵、格式無效、註冊或儲存失敗。",
             )));
             if let Some(rows) = rows {
-                if rows.is_empty() { return page; }
+                if rows.is_empty() {
+                    return page;
+                }
                 return page.child(self.quick_group("快捷键", &rows, false, cx).flex_none());
             }
         } else {

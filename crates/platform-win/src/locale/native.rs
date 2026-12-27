@@ -88,7 +88,10 @@ pub(super) fn lookup(key: &str) -> Option<(&'static str, &'static str)> {
         "单点取色" => ("Single color", "單點取色"),
         "复制两色与比值" => ("Copy colors and ratio", "複製兩色與比值"),
         "已复制两色与比值" => ("Colors and ratio copied", "已複製兩色與比值"),
-        "请先撤销标注再比较两点" => ("Undo annotations before comparing colors", "請先復原標註再比較兩點"),
+        "请先撤销标注再比较两点" => (
+            "Undo annotations before comparing colors",
+            "請先復原標註再比較兩點",
+        ),
         "颜色" => ("Color", "顏色"),
         "细" => ("Thin", "細"),
         "中" => ("Medium", "中"),

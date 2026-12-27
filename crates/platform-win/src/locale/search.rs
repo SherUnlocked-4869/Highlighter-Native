@@ -105,12 +105,30 @@ pub(super) fn lookup(key: &str) -> Option<(&'static str, &'static str)> {
         "无法打开所在目录" => ("Could not open the containing folder", "無法開啟所在目錄"),
         "无法启动本地搜索" => ("Could not start local search", "無法啟動本機搜尋"),
         "无结果" => ("No results", "沒有結果"),
-        "无法解码此图片，仅显示元数据" => ("This image could not be decoded; showing metadata only", "無法解碼此圖片，僅顯示中繼資料"),
-        "代码过长，仅显示前 4000 行" => ("Code is long; showing the first 4000 lines", "程式碼過長，僅顯示前 4000 行"),
-        "仅预览前 512 KiB，未核验完整文件" => ("Only the first 512 KiB are shown. The full file was not checked.", "僅預覽前 512 KiB，未核驗完整檔案"),
-        "已读完整文件，无法按 JSON 排版" => ("Read the entire file. Could not format as JSON.", "已讀完整檔案，無法按 JSON 排版"),
-        "排版结果过长，按原文显示" => ("Formatted text is too long. Showing source.", "排版結果過長，按原文顯示"),
-        "嵌套过深，按原文显示" => ("Too many nested levels. Showing source.", "巢狀層級過深，按原文顯示"),
+        "无法解码此图片，仅显示元数据" => (
+            "This image could not be decoded; showing metadata only",
+            "無法解碼此圖片，僅顯示中繼資料",
+        ),
+        "代码过长，仅显示前 4000 行" => (
+            "Code is long; showing the first 4000 lines",
+            "程式碼過長，僅顯示前 4000 行",
+        ),
+        "仅预览前 512 KiB，未核验完整文件" => (
+            "Only the first 512 KiB are shown. The full file was not checked.",
+            "僅預覽前 512 KiB，未核驗完整檔案",
+        ),
+        "已读完整文件，无法按 JSON 排版" => (
+            "Read the entire file. Could not format as JSON.",
+            "已讀完整檔案，無法按 JSON 排版",
+        ),
+        "排版结果过长，按原文显示" => (
+            "Formatted text is too long. Showing source.",
+            "排版結果過長，按原文顯示",
+        ),
+        "嵌套过深，按原文显示" => (
+            "Too many nested levels. Showing source.",
+            "巢狀層級過深，按原文顯示",
+        ),
         "已统一换行" => ("Line endings normalized", "已統一換行"),
         "含无法解码的字符" => ("Some characters could not be decoded", "含無法解碼的字元"),
         "在预览中查找" => ("Find in preview", "在預覽中尋找"),
@@ -124,30 +142,72 @@ pub(super) fn lookup(key: &str) -> Option<(&'static str, &'static str)> {
         "显示原文" => ("Show source", "顯示原文"),
         "排版" => ("Format", "排版"),
         "查找 Ctrl+F" => ("Find Ctrl+F", "尋找 Ctrl+F"),
-        "Enter 下一处 · Shift+Enter 上一处 · Esc 关闭查找" => ("Enter next · Shift+Enter previous · Esc close find", "Enter 下一處 · Shift+Enter 上一處 · Esc 關閉尋找"),
-        "代码块过大，仅显示前 400 行" => ("Code block is large; showing the first 400 lines", "程式碼區塊過大，僅顯示前 400 行"),
-        "内容较大，仅显示前 2000 个块" => ("Content is large; showing the first 2000 blocks", "內容較大，僅顯示前 2000 個區塊"),
+        "Enter 下一处 · Shift+Enter 上一处 · Esc 关闭查找" => (
+            "Enter next · Shift+Enter previous · Esc close find",
+            "Enter 下一處 · Shift+Enter 上一處 · Esc 關閉尋找",
+        ),
+        "代码块过大，仅显示前 400 行" => (
+            "Code block is large; showing the first 400 lines",
+            "程式碼區塊過大，僅顯示前 400 行",
+        ),
+        "内容较大，仅显示前 2000 个块" => (
+            "Content is large; showing the first 2000 blocks",
+            "內容較大，僅顯示前 2000 個區塊",
+        ),
         "暂存" => ("Stage", "暫存"),
         "移除暂存" => ("Unstage", "移除暫存"),
-        "已暂存，隐藏 60 秒后清空" => ("Staged. Clears after 60 seconds hidden.", "已暫存，隱藏 60 秒後清空"),
+        "已暂存，隐藏 60 秒后清空" => (
+            "Staged. Clears after 60 seconds hidden.",
+            "已暫存，隱藏 60 秒後清空",
+        ),
         "隐藏 60 秒后清空" => ("Clears after 60 seconds hidden", "隱藏 60 秒後清空"),
-        "已从暂存列表移除，原文件不变" => ("Removed from the list. Files are unchanged.", "已從暫存清單移除，原檔案不變"),
+        "已从暂存列表移除，原文件不变" => (
+            "Removed from the list. Files are unchanged.",
+            "已從暫存清單移除，原檔案不變",
+        ),
         "此文件已经暂存" => ("This file is already staged", "此檔案已暫存"),
         "正在核对文件，请稍候" => ("Checking files…", "正在核對檔案，請稍候"),
         "取消核对" => ("Cancel check", "取消核對"),
-        "已取消核对，暂存保留" => ("Check cancelled. Files remain staged.", "已取消核對，暫存保留"),
+        "已取消核对，暂存保留" => (
+            "Check cancelled. Files remain staged.",
+            "已取消核對，暫存保留",
+        ),
         "失效" => ("Unavailable", "失效"),
         "移除失效项" => ("Remove unavailable", "移除失效項目"),
-        "部分文件已变化或不可用，本次未交付" => ("Some files have changed or are unavailable. Nothing was sent.", "部分檔案已變更或無法使用，本次未交付"),
-        "最多暂存 128 个文件，路径列表不超过 256 KiB" => ("Stage up to 128 files with a path list of up to 256 KiB", "最多暫存 128 個檔案，路徑清單不超過 256 KiB"),
-        "仅支持可核对的本地普通文件" => ("Only verifiable local files are supported", "僅支援可核對的本機普通檔案"),
-        "文件已变化，请刷新后重新暂存" => ("File changed. Refresh and stage it again.", "檔案已變更，請重新整理後再次暫存"),
-        "文件已变化、被占用或不可访问" => ("File changed, locked, or unavailable", "檔案已變更、被佔用或無法存取"),
+        "部分文件已变化或不可用，本次未交付" => (
+            "Some files have changed or are unavailable. Nothing was sent.",
+            "部分檔案已變更或無法使用，本次未交付",
+        ),
+        "最多暂存 128 个文件，路径列表不超过 256 KiB" => (
+            "Stage up to 128 files with a path list of up to 256 KiB",
+            "最多暫存 128 個檔案，路徑清單不超過 256 KiB",
+        ),
+        "仅支持可核对的本地普通文件" => (
+            "Only verifiable local files are supported",
+            "僅支援可核對的本機普通檔案",
+        ),
+        "文件已变化，请刷新后重新暂存" => (
+            "File changed. Refresh and stage it again.",
+            "檔案已變更，請重新整理後再次暫存",
+        ),
+        "文件已变化、被占用或不可访问" => (
+            "File changed, locked, or unavailable",
+            "檔案已變更、被佔用或無法存取",
+        ),
         "复制已选" => ("Copy selected", "複製已選"),
         "按住拖出" => ("Drag files", "按住拖出"),
-        "已取消拖放，暂存保留" => ("Drag cancelled. Files remain staged.", "已取消拖放，暫存保留"),
-        "目标未接受，暂存保留" => ("Drop declined. Files remain staged.", "目標未接受，暫存保留"),
-        "核对期间已松开鼠标，请按住重新拖出" => ("Mouse released during the check. Hold and drag again.", "核對期間已鬆開滑鼠，請按住重新拖出"),
+        "已取消拖放，暂存保留" => (
+            "Drag cancelled. Files remain staged.",
+            "已取消拖放，暫存保留",
+        ),
+        "目标未接受，暂存保留" => (
+            "Drop declined. Files remain staged.",
+            "目標未接受，暫存保留",
+        ),
+        "核对期间已松开鼠标，请按住重新拖出" => (
+            "Mouse released during the check. Hold and drag again.",
+            "核對期間已鬆開滑鼠，請按住重新拖出",
+        ),
         "检查名称" => ("Check names", "檢查名稱"),
         "原名" => ("Original", "原名"),
         "恢复原名" => ("Restore name", "還原原名"),
@@ -155,44 +215,124 @@ pub(super) fn lookup(key: &str) -> Option<(&'static str, &'static str)> {
         "输入试填名称" => ("Try a file name", "輸入試填名稱"),
         "假想目标目录" => ("Target folder", "假想目標目錄"),
         "可选，例如 D:\\附件" => ("Optional, e.g. D:\\Files", "選填，例如 D:\\附件"),
-        "试填仅供核对，复制仍用原名" => ("Trial names are for comparison only. Copies use the originals.", "試填僅供核對，複製仍用原名"),
-        "未检查目标已有文件" => ("Existing files in the target were not checked.", "未檢查目標已有檔案"),
-        "试填页不写入剪贴板" => ("Clipboard writes are disabled here.", "試填頁不寫入剪貼簿"),
-        "试填超过 32767 个 UTF-16 单元，缩短或恢复原名后继续" => ("Over 32,767 UTF-16 units. Shorten the name or restore the original.", "試填超過 32767 個 UTF-16 單元，縮短或還原原名後繼續"),
-        "仅按盘符绝对目录估算长度，当前未估算" => ("Length needs an absolute folder with a drive letter.", "僅按磁碟機代號絕對目錄估算長度，目前未估算"),
-        "↑↓ 切换文件，点击重名提示定位" => ("Use ↑↓ to switch files. Click a match to locate it.", "↑↓ 切換檔案，按一下重名提示定位"),
+        "试填仅供核对，复制仍用原名" => (
+            "Trial names are for comparison only. Copies use the originals.",
+            "試填僅供核對，複製仍用原名",
+        ),
+        "未检查目标已有文件" => (
+            "Existing files in the target were not checked.",
+            "未檢查目標已有檔案",
+        ),
+        "试填页不写入剪贴板" => {
+            ("Clipboard writes are disabled here.", "試填頁不寫入剪貼簿")
+        }
+        "试填超过 32767 个 UTF-16 单元，缩短或恢复原名后继续" => (
+            "Over 32,767 UTF-16 units. Shorten the name or restore the original.",
+            "試填超過 32767 個 UTF-16 單元，縮短或還原原名後繼續",
+        ),
+        "仅按盘符绝对目录估算长度，当前未估算" => (
+            "Length needs an absolute folder with a drive letter.",
+            "僅按磁碟機代號絕對目錄估算長度，目前未估算",
+        ),
+        "↑↓ 切换文件，点击重名提示定位" => (
+            "Use ↑↓ to switch files. Click a match to locate it.",
+            "↑↓ 切換檔案，按一下重名提示定位",
+        ),
         "原名与所在目录" => ("Original name and folder", "原名與所在目錄"),
         "试填名称与检查结果" => ("Trial name and findings", "試填名稱與檢查結果"),
         "完全重名" => ("Identical", "完全重名"),
         "可能重名" => ("Case match", "可能重名"),
         "名称不能为空" => ("A name is required", "名稱不能為空"),
-        "名称不能包含路径分隔符" => ("Path separators are not allowed", "名稱不能包含路徑分隔符號"),
-        "含控制字符或禁用字符" => ("Control or forbidden character", "含控制字元或禁用字元"),
+        "名称不能包含路径分隔符" => (
+            "Path separators are not allowed",
+            "名稱不能包含路徑分隔符號",
+        ),
+        "含控制字符或禁用字符" => {
+            ("Control or forbidden character", "含控制字元或禁用字元")
+        }
         "末尾有空格或句点" => ("Trailing space or period", "結尾有空格或句點"),
         "保留设备名" => ("Reserved device name", "保留裝置名稱"),
-        "待办导入不支持此设备名" => ("Unsupported device name for task import", "待辦匯入不支援此裝置名稱"),
-        "待办导入不支持此控制字符" => ("Unsupported control character for task import", "待辦匯入不支援此控制字元"),
-        "名称含替换字符，无法可靠核对" => ("Name contains a replacement character and cannot be checked reliably", "名稱含替換字元，無法可靠核對"),
+        "待办导入不支持此设备名" => (
+            "Unsupported device name for task import",
+            "待辦匯入不支援此裝置名稱",
+        ),
+        "待办导入不支持此控制字符" => (
+            "Unsupported control character for task import",
+            "待辦匯入不支援此控制字元",
+        ),
+        "名称含替换字符，无法可靠核对" => (
+            "Name contains a replacement character and cannot be checked reliably",
+            "名稱含替換字元，無法可靠核對",
+        ),
         "部分名称无法比较" => ("Some names could not be compared", "部分名稱無法比較"),
-        "超过传统 260 限制，部分程序可能不支持" => ("Beyond the legacy 260 limit. Some apps may fail.", "超過傳統 260 限制，部分程式可能不支援"),
+        "超过传统 260 限制，部分程序可能不支持" => (
+            "Beyond the legacy 260 limit. Some apps may fail.",
+            "超過傳統 260 限制，部分程式可能不支援",
+        ),
         "复制文件" => ("Copy file", "複製檔案"),
         "已复制文件" => ("File copied", "已複製檔案"),
-        "只能拖动存在的文件" => ("Only existing files can be dragged", "只能拖曳存在的檔案"),
+        "只能拖动存在的文件" => {
+            ("Only existing files can be dragged", "只能拖曳存在的檔案")
+        }
         "无法启动拖放" => ("Could not start dragging", "無法啟動拖放"),
-        "只能复制存在的文件" => ("Only existing files can be copied", "只能複製存在的檔案"),
+        "只能复制存在的文件" => {
+            ("Only existing files can be copied", "只能複製存在的檔案")
+        }
         "无法准备复制内容" => ("Could not prepare the copied content", "無法準備複製內容"),
-        "剪贴板忙，请稍后再试" => ("The clipboard is busy; try again shortly", "剪貼簿忙碌，請稍後再試"),
+        "剪贴板忙，请稍后再试" => (
+            "The clipboard is busy; try again shortly",
+            "剪貼簿忙碌，請稍後再試",
+        ),
         "无法清空剪贴板" => ("Could not clear the clipboard", "無法清空剪貼簿"),
         "无法复制文件" => ("Could not copy the file", "無法複製檔案"),
-        "已写入，但关闭剪贴板失败，请核对后再粘贴" => ("Written, but the clipboard did not close. Check before pasting.", "已寫入，但關閉剪貼簿失敗，請核對後再貼上"),
-        "剪贴板已清空，内容写入失败" => ("Clipboard cleared, but writing failed", "剪貼簿已清空，內容寫入失敗"),
-        "剪贴板所有者已变，未复制" => ("The clipboard owner changed. Nothing copied.", "剪貼簿擁有者已變，未複製"),
-        "未检测到运行中的 Everything，打开搜索窗口时将使用系统实例或按需启动内置组件" => ("No running Everything detected; opening the search window will use a system instance or start the bundled component on demand", "未偵測到執行中的 Everything，開啟搜尋視窗時將使用系統執行個體或依需求啟動內建元件"),
-        "未检测到运行中的 Everything，当前仅连接系统已安装的 Everything（外接模式）" => ("No running Everything detected; currently using only your installed Everything (external mode)", "未偵測到執行中的 Everything，目前僅連線系統已安裝的 Everything（外接模式）"),
-        "未检测到运行中的 Everything，打开搜索窗口时可使用系统实例或按需启动内置组件" => ("No running Everything detected; opening the search window can use a system instance or start the bundled component on demand", "未偵測到執行中的 Everything，開啟搜尋視窗時可使用系統執行個體或依需求啟動內建元件"),
-        "未检测到运行中的 Everything，当前为外接模式，请先安装并启动 Everything" => ("No running Everything detected; currently in external mode, install and start Everything first", "未偵測到執行中的 Everything，目前為外接模式，請先安裝並啟動 Everything"),
-        "已检测到随包 Everything 组件；优先连接现有实例，未运行且开启此开关时按需启动。" => ("A bundled Everything component was found; existing instances are preferred and the bundled one starts on demand only when none is running and this switch is on.", "已偵測到隨附 Everything 元件；優先連線現有執行個體，未執行且開啟此開關時依需求啟動。"),
-        "当前版本未随包提供 Everything 或缺少许可文件，仅连接系统已有实例（外接模式）；内置启动不可用。" => ("This build does not include Everything or is missing its license file; only existing system instances are used (external mode) and bundled startup is unavailable.", "目前版本未隨附 Everything 或缺少授權檔案，僅連線系統現有執行個體（外接模式）；內建啟動無法使用。"),
+        "已写入，但关闭剪贴板失败，请核对后再粘贴" => (
+            "Written, but the clipboard did not close. Check before pasting.",
+            "已寫入，但關閉剪貼簿失敗，請核對後再貼上",
+        ),
+        "剪贴板已清空，内容写入失败" => (
+            "Clipboard cleared, but writing failed",
+            "剪貼簿已清空，內容寫入失敗",
+        ),
+        "剪贴板所有者已变，未复制" => (
+            "The clipboard owner changed. Nothing copied.",
+            "剪貼簿擁有者已變，未複製",
+        ),
+        "未检测到运行中的 Everything，打开搜索窗口时将使用系统实例或按需启动内置组件" => {
+            (
+                "No running Everything detected; opening the search window will use a system instance or start the bundled component on demand",
+                "未偵測到執行中的 Everything，開啟搜尋視窗時將使用系統執行個體或依需求啟動內建元件",
+            )
+        }
+        "未检测到运行中的 Everything，当前仅连接系统已安装的 Everything（外接模式）" => {
+            (
+                "No running Everything detected; currently using only your installed Everything (external mode)",
+                "未偵測到執行中的 Everything，目前僅連線系統已安裝的 Everything（外接模式）",
+            )
+        }
+        "未检测到运行中的 Everything，打开搜索窗口时可使用系统实例或按需启动内置组件" => {
+            (
+                "No running Everything detected; opening the search window can use a system instance or start the bundled component on demand",
+                "未偵測到執行中的 Everything，開啟搜尋視窗時可使用系統執行個體或依需求啟動內建元件",
+            )
+        }
+        "未检测到运行中的 Everything，当前为外接模式，请先安装并启动 Everything" => {
+            (
+                "No running Everything detected; currently in external mode, install and start Everything first",
+                "未偵測到執行中的 Everything，目前為外接模式，請先安裝並啟動 Everything",
+            )
+        }
+        "已检测到随包 Everything 组件；优先连接现有实例，未运行且开启此开关时按需启动。" => {
+            (
+                "A bundled Everything component was found; existing instances are preferred and the bundled one starts on demand only when none is running and this switch is on.",
+                "已偵測到隨附 Everything 元件；優先連線現有執行個體，未執行且開啟此開關時依需求啟動。",
+            )
+        }
+        "当前版本未随包提供 Everything 或缺少许可文件，仅连接系统已有实例（外接模式）；内置启动不可用。" => {
+            (
+                "This build does not include Everything or is missing its license file; only existing system instances are used (external mode) and bundled startup is unavailable.",
+                "目前版本未隨附 Everything 或缺少授權檔案，僅連線系統現有執行個體（外接模式）；內建啟動無法使用。",
+            )
+        }
         "搜索本地文件" => ("Search local files", "搜尋本機檔案"),
         "路径" => ("Path", "路徑"),
         _ => return None,

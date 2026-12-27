@@ -316,7 +316,9 @@ impl Gallery {
     // A deferred list callback can still fire after a modal review has paused
     // the grid. All grid work and entry points share the same exclusion.
     fn review_active(&self) -> bool {
-        self.preview.is_some() || self.pdf.is_some() || self.cleanup.is_some()
+        self.preview.is_some()
+            || self.pdf.is_some()
+            || self.cleanup.is_some()
             || self.comparison.is_some()
             || self.sheet.is_some()
             || self.linked.is_some()
@@ -591,11 +593,22 @@ impl Gallery {
         w.focus(&self.focus, cx);
         cx.notify();
     }
-    fn act(&mut self, id: &str, token: u64, action: Action, w: &mut Window, cx: &mut Context<Self>) {
+    fn act(
+        &mut self,
+        id: &str,
+        token: u64,
+        action: Action,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if self.departing.is_some() || self.review_active() {
             return;
         }
-        let Some(i) = self.items.iter().position(|item| item.id() == id && item.thumbnail_token() == token) else {
+        let Some(i) = self
+            .items
+            .iter()
+            .position(|item| item.id() == id && item.thumbnail_token() == token)
+        else {
             return;
         };
         if self.busy {

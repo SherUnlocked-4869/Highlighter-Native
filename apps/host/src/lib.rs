@@ -508,7 +508,9 @@ fn set_tip(icon: &mut NOTIFYICONDATAW, text: &str) {
     icon.szTip.fill(0);
     let mut used = 0;
     for ch in text.chars() {
-        if used + ch.len_utf16() >= icon.szTip.len() { break; }
+        if used + ch.len_utf16() >= icon.szTip.len() {
+            break;
+        }
         used += ch.encode_utf16(&mut icon.szTip[used..]).len();
     }
 }
@@ -516,7 +518,12 @@ fn set_tip(icon: &mut NOTIFYICONDATAW, text: &str) {
 fn refresh_tip() {
     let icon = STATE.with_borrow_mut(|state| {
         let before = state.icon.szTip;
-        let mut tip = locale::tr(tip_label(state.game_mode, state.soak, state.instant_capture)).to_owned();
+        let mut tip = locale::tr(tip_label(
+            state.game_mode,
+            state.soak,
+            state.instant_capture,
+        ))
+        .to_owned();
         if !state.game_mode && !state.soak {
             if let Some(tools) = &state.tools {
                 tip.push('\n');

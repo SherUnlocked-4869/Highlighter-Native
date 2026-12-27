@@ -96,11 +96,7 @@ impl Pair {
 
 impl Gallery {
     pub(super) fn compare(&mut self, w: &mut Window, cx: &mut Context<Self>) {
-        if self.busy
-            || self.loading
-            || self.departing.is_some()
-            || self.review_active()
-        {
+        if self.busy || self.loading || self.departing.is_some() || self.review_active() {
             return;
         }
         let Ok(docs): Result<[Item; 2], _> = self.picked().try_into() else {

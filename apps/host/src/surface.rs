@@ -1267,9 +1267,8 @@ unsafe extern "system" fn callback(hwnd: HWND, msg: u32, wp: usize, lp: isize) -
             }
             WM_LBUTTONUP | WM_MOUSEWHEEL
                 if CANVASES.with_borrow(|all| {
-                    all.get(&hwnd).is_some_and(|c| {
-                        c.editor.sampling.is_some() && c.editor.pressed.is_none()
-                    })
+                    all.get(&hwnd)
+                        .is_some_and(|c| c.editor.sampling.is_some() && c.editor.pressed.is_none())
                 }) =>
             {
                 // Sampling does not start a stroke, drag or text insertion.
@@ -1371,7 +1370,10 @@ unsafe extern "system" fn callback(hwnd: HWND, msg: u32, wp: usize, lp: isize) -
                             SetTimer(hwnd, PIN_PRESS, 450, None);
                         }
                         c.editor.copy_start = None;
-                        if matches!(action, Action::Copy | Action::PinCopy | Action::CopyContrast) {
+                        if matches!(
+                            action,
+                            Action::Copy | Action::PinCopy | Action::CopyContrast
+                        ) {
                             c.editor.copy_start = Some(CopyPress {
                                 snapshot: (GetClipboardSequenceNumber(), GetClipboardOwner()),
                                 private: wp & SHIFT_HELD != 0,
@@ -1550,7 +1552,8 @@ unsafe extern "system" fn callback(hwnd: HWND, msg: u32, wp: usize, lp: isize) -
                         return 0;
                     }
                 }
-                if let Some(action @ (Action::Copy | Action::PinCopy | Action::CopyContrast)) = run {
+                if let Some(action @ (Action::Copy | Action::PinCopy | Action::CopyContrast)) = run
+                {
                     if let Some(press) = copy_start {
                         if press.private == (wp & SHIFT_HELD != 0) {
                             dispatch(hwnd, action, Some(press.snapshot), press.private);

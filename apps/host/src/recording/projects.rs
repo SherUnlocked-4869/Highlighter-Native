@@ -1322,8 +1322,7 @@ fn parse_intervals(stderr: &str, duration_ms: u64, from: &str, to: &str) -> Vec<
 fn silent_pauses(raw: Vec<IdleSuggestion>) -> Vec<IdleSuggestion> {
     // Never bridge a short audible gap. Each separate detection keeps its
     // own word-boundary padding, even for a one millisecond cue.
-    raw
-        .into_iter()
+    raw.into_iter()
         .filter(|span| span.end_ms.saturating_sub(span.start_ms) >= 700)
         .filter_map(|span| {
             let start_ms = span.start_ms.saturating_add(180);
@@ -1346,7 +1345,8 @@ pub fn suggest_idle_segments(
     if audio {
         return Ok(silent_pauses(raw));
     }
-    Ok(raw.into_iter()
+    Ok(raw
+        .into_iter()
         .filter(|s| s.end_ms.saturating_sub(s.start_ms) >= 2000)
         .take(60)
         .collect())

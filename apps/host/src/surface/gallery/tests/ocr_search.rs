@@ -80,7 +80,7 @@ fn incomplete_input_is_not_a_reusable_exclusion() {
     for (i, item) in items.iter_mut().enumerate().take(2) {
         item.ocr_scope = Some(OcrScope {
             original: (20, 20),
-            sampled: if i == 0 { (10,10) } else { (20,20) },
+            sampled: if i == 0 { (10, 10) } else { (20, 20) },
             truncated: i == 1,
             careful: false,
         });

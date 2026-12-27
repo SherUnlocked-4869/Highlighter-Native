@@ -145,8 +145,12 @@ impl RowTarget {
     fn update(&self, cx: &mut gpui::App, action: impl FnOnce(&mut Search, &mut Context<Search>)) {
         let Some(seq) = self.seq else { return };
         let _ = self.owner.update(cx, |this, cx| {
-            if this.names.is_none() && this.preview.is_none() && !this.shelf.open()
-                && this.reclaim_task.is_none() && !this.searching && this.queries.revision() == seq
+            if this.names.is_none()
+                && this.preview.is_none()
+                && !this.shelf.open()
+                && this.reclaim_task.is_none()
+                && !this.searching
+                && this.queries.revision() == seq
             {
                 action(this, cx);
             }
@@ -154,7 +158,9 @@ impl RowTarget {
     }
 
     fn button(
-        &self, event: &gpui::ClickEvent, cx: &mut gpui::App,
+        &self,
+        event: &gpui::ClickEvent,
+        cx: &mut gpui::App,
         action: impl FnOnce(&mut Search, &mut Context<Search>),
     ) {
         cx.stop_propagation();
@@ -177,16 +183,36 @@ fn row_action(
     } else {
         tr(label).into()
     };
-    let button = div().id(id).role(Role::Button).aria_label(hint.clone()).cursor_pointer()
-        .h(px(28.)).px(px(7.)).flex().items_center().justify_center().rounded(general::edge(6.))
-        .text_size(px(11.)).text_color(p.muted)
+    let button = div()
+        .id(id)
+        .role(Role::Button)
+        .aria_label(hint.clone())
+        .cursor_pointer()
+        .h(px(28.))
+        .px(px(7.))
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded(general::edge(6.))
+        .text_size(px(11.))
+        .text_color(p.muted)
         .hover(|d| d.bg(p.soft).text_color(p.accent))
-        .when(rows.compact || stage, |d| d.tooltip(move |_, cx| cx.new(|_| SearchHint(hint.to_string())).into()))
+        .when(rows.compact || stage, |d| {
+            d.tooltip(move |_, cx| cx.new(|_| SearchHint(hint.to_string())).into())
+        })
         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation());
     if rows.compact {
-        button.w(px(28.)).font_family("Segoe Fluent Icons").text_size(px(14.)).child(mark)
+        button
+            .w(px(28.))
+            .font_family("Segoe Fluent Icons")
+            .text_size(px(14.))
+            .child(mark)
     } else {
-        button.border_1().border_color(p.line).bg(p.surface).child(tr(label))
+        button
+            .border_1()
+            .border_color(p.line)
+            .bg(p.surface)
+            .child(tr(label))
     }
 }
 
@@ -370,10 +396,15 @@ fn render_row(search: &Rows, weak: &RowTarget, index: usize) -> AnyElement {
                 .items_center()
                 .gap(px(4.))
                 .child(
-                    row_action(("local-search-reveal", index), "打开所在目录", "\u{e838}", search)
-                        .on_click(move |event, _, cx| {
-                            weak_reveal.button(event, cx, |this, cx| this.activate(index, true, cx));
-                        }),
+                    row_action(
+                        ("local-search-reveal", index),
+                        "打开所在目录",
+                        "\u{e838}",
+                        search,
+                    )
+                    .on_click(move |event, _, cx| {
+                        weak_reveal.button(event, cx, |this, cx| this.activate(index, true, cx));
+                    }),
                 )
                 .when(!item.is_folder, |actions| {
                     let staged = search.staged.iter().any(|e| e.path == item.full_path);
@@ -382,29 +413,48 @@ fn render_row(search: &Rows, weak: &RowTarget, index: usize) -> AnyElement {
                     } else {
                         ("暂存", "\u{e710}")
                     };
-                    actions.child(
-                        row_action(("local-search-names", index), "检查名称", "\u{e8ac}", search)
+                    actions
+                        .child(
+                            row_action(
+                                ("local-search-names", index),
+                                "检查名称",
+                                "\u{e8ac}",
+                                search,
+                            )
                             .on_click(move |event, w, cx| {
-                                weak_names.button(event, cx, |this, cx| this.check_current_name(index, w, cx));
+                                weak_names.button(event, cx, |this, cx| {
+                                    this.check_current_name(index, w, cx)
+                                });
                             }),
-                    ).child(
-                        row_action(("local-search-stage", index), label, mark, search)
-                            .aria_selected(staged)
-                            .when(staged, |d| d.bg(p.soft).text_color(p.on_soft))
-                            .on_click(move |event, _, cx| {
-                                weak_stage.button(event, cx, |this, cx| this.stage(index, cx));
-                            }),
-                    ).child(
-                        row_action(("local-search-copy-file", index), "复制文件", "\u{e8c8}", search)
+                        )
+                        .child(
+                            row_action(("local-search-stage", index), label, mark, search)
+                                .aria_selected(staged)
+                                .when(staged, |d| d.bg(p.soft).text_color(p.on_soft))
+                                .on_click(move |event, _, cx| {
+                                    weak_stage.button(event, cx, |this, cx| this.stage(index, cx));
+                                }),
+                        )
+                        .child(
+                            row_action(
+                                ("local-search-copy-file", index),
+                                "复制文件",
+                                "\u{e8c8}",
+                                search,
+                            )
                             .on_click(move |event, w, cx| {
-                                weak_copy_file.button(event, cx, |this, cx| this.copy_result(index, true, w, cx));
+                                weak_copy_file.button(event, cx, |this, cx| {
+                                    this.copy_result(index, true, w, cx)
+                                });
                             }),
-                    )
+                        )
                 })
                 .child(
                     row_action(("local-search-copy", index), "复制路径", "\u{e71b}", search)
                         .on_click(move |event, w, cx| {
-                            weak_copy.button(event, cx, |this, cx| this.copy_result(index, false, w, cx));
+                            weak_copy.button(event, cx, |this, cx| {
+                                this.copy_result(index, false, w, cx)
+                            });
                         }),
                 ),
         );

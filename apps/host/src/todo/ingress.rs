@@ -7,9 +7,9 @@ use url::Url;
 mod file;
 pub use file::local_file;
 mod links;
-pub use links::{CaptureLink, capture_links};
 #[cfg(test)]
 pub(crate) use links::capture_links_in;
+pub use links::{CaptureLink, capture_links};
 
 pub fn web_address(text: &str) -> Option<Reference> {
     let target = text.trim();

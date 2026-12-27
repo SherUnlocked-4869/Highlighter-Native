@@ -1,12 +1,8 @@
 //! Native file drag source and checked clipboard output for local search.
 mod copy;
-pub(crate) use copy::CopyTarget;
 use crate::clipboard::encode_file_list;
-use std::{
-    mem::ManuallyDrop,
-    path::Path,
-    ptr::null_mut,
-};
+pub(crate) use copy::CopyTarget;
+use std::{mem::ManuallyDrop, path::Path, ptr::null_mut};
 use windows::{
     Win32::{
         Foundation::{
@@ -38,7 +34,9 @@ struct FileDrag {
 struct Block(HGLOBAL);
 impl Drop for Block {
     fn drop(&mut self) {
-        unsafe { let _ = GlobalFree(Some(self.0)); }
+        unsafe {
+            let _ = GlobalFree(Some(self.0));
+        }
     }
 }
 
@@ -71,7 +69,8 @@ impl IDataObject_Impl for FileDrag_Impl {
         if format.cfFormat != CF_HDROP.0 || format.tymed & TYMED_HGLOBAL.0 as u32 == 0 {
             return Err(Error::from_hresult(DV_E_FORMATETC));
         }
-        let block = hglobal_from_bytes(&self.bytes).ok_or_else(|| Error::from_hresult(E_OUTOFMEMORY))?;
+        let block =
+            hglobal_from_bytes(&self.bytes).ok_or_else(|| Error::from_hresult(E_OUTOFMEMORY))?;
         let handle = ManuallyDrop::new(block).0;
         Ok(STGMEDIUM {
             tymed: TYMED_HGLOBAL.0 as u32,
@@ -213,10 +212,19 @@ pub(crate) fn drag_files(paths: &[String]) -> Result<DropOutcome, &'static str> 
 
 #[test]
 fn drag_cancel_and_unaccepted_drop_are_not_successful_copies() {
-    assert_eq!(outcome(DRAGDROP_S_CANCEL, DROPEFFECT_COPY), Ok(DropOutcome::Cancelled));
-    assert_eq!(outcome(DRAGDROP_S_DROP, DROPEFFECT(0)), Ok(DropOutcome::Rejected));
+    assert_eq!(
+        outcome(DRAGDROP_S_CANCEL, DROPEFFECT_COPY),
+        Ok(DropOutcome::Cancelled)
+    );
+    assert_eq!(
+        outcome(DRAGDROP_S_DROP, DROPEFFECT(0)),
+        Ok(DropOutcome::Rejected)
+    );
     assert_eq!(outcome(S_OK, DROPEFFECT_COPY), Ok(DropOutcome::Rejected));
-    assert_eq!(outcome(DRAGDROP_S_DROP, DROPEFFECT_COPY), Ok(DropOutcome::Copied));
+    assert_eq!(
+        outcome(DRAGDROP_S_DROP, DROPEFFECT_COPY),
+        Ok(DropOutcome::Copied)
+    );
     assert!(outcome(E_INVALIDARG, DROPEFFECT_COPY).is_err());
 }
 
@@ -233,7 +241,13 @@ fn hdrop_layout_prefixes_utf16_paths() {
     assert_eq!(u32::from_le_bytes(bytes[0..4].try_into().unwrap()), 20);
     assert_eq!(u32::from_le_bytes(bytes[16..20].try_into().unwrap()), 1);
     let joined = format!("{}\0{}\0\0", paths[0], paths[1]);
-    assert_eq!(&bytes[20..], joined.encode_utf16().flat_map(u16::to_le_bytes).collect::<Vec<_>>());
+    assert_eq!(
+        &bytes[20..],
+        joined
+            .encode_utf16()
+            .flat_map(u16::to_le_bytes)
+            .collect::<Vec<_>>()
+    );
     assert!(encode_file_list(&["\0".to_owned()]).is_err());
     assert!(encode_file_list(&["x".repeat(32_768)]).is_err());
 }

@@ -49,7 +49,9 @@ impl Item {
     /// Switching back from fit-width must not authorize exporting the old
     /// head if a newer revision appeared while the review was open.
     pub fn export_whole_pdf(&self, owner: isize) -> Result<Option<usize>, PdfFailure> {
-        let Some(path) = choose_pdf(owner)? else { return Ok(None) };
+        let Some(path) = choose_pdf(owner)? else {
+            return Ok(None);
+        };
         self.write_whole_pdf(&path).map(Some)
     }
 
@@ -66,9 +68,15 @@ impl Item {
                 }
                 Ok(())
             },
-            || self.head_unchanged().then_some(()).ok_or_else(|| PdfFailure::image(0, 0)),
+            || {
+                self.head_unchanged()
+                    .then_some(())
+                    .ok_or_else(|| PdfFailure::image(0, 0))
+            },
         );
-        if bad.is_some() { return Err(PdfFailure::image(0, 0)); }
+        if bad.is_some() {
+            return Err(PdfFailure::image(0, 0));
+        }
         result.map(|_| 1)
     }
 }
