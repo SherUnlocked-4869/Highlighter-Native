@@ -154,17 +154,18 @@ impl Gallery {
             .flex_1()
             .min_h_0()
             .overflow_y_scroll();
-        let mut buttons = div().flex().flex_wrap().gap_2().items_center().child(
-            control("links-close", "返回", false).on_click(cx.listener(
-                move |this, e: &gpui::ClickEvent, w, cx| {
-                    if this.linked.as_ref().is_some_and(|s| {
-                        current_click(e.click_count(), &close_ticket, &s.ticket)
-                    }) {
-                        this.leave_links(w, cx);
-                    }
-                },
-            )),
-        );
+        let mut buttons =
+            div().flex().flex_wrap().gap_2().items_center().child(
+                control("links-close", "返回", false).on_click(cx.listener(
+                    move |this, e: &gpui::ClickEvent, w, cx| {
+                        if this.linked.as_ref().is_some_and(|s| {
+                            current_click(e.click_count(), &close_ticket, &s.ticket)
+                        }) {
+                            this.leave_links(w, cx);
+                        }
+                    },
+                )),
+            );
         match &view.data {
             None => {
                 body = body.child(note(pick(
