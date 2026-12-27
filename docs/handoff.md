@@ -4,12 +4,15 @@
 
 ## 新会话从这里接手
 
+<a id="todo-transfer-feedback-20261227"></a>
+**2026-12-27 · 待办转入实机反馈已处理，后续源码未制包。** 用户核对实测版本为下方 0.9.4.7。停服通知分析返回空清单，转入页展开「所属清单」会挤动布局。后续代码调整通知提取，在模型明确返回空清单时可按单一停服时段提供标明来源的本机建议，转入页也改用悬浮选择器。保留手动与 AI 两条路径，增加逐项勾选、前置搜索、星标和近七天直接筛选、「今日完成」明细。[待办交接](todo/handoff.md#start) · [开发与离线验证](progress.md#todo-transfer-feedback-20261227) · [待用户复验](todo/validation.md#todo-transfer-feedback-20261227)
+
 <a id="latest-build"></a>
 **2026-12-27 13:47 · 0.9.4.7 首次截图复制修复版已制包，用户自行安装。** [Windows x64 安装包](../dist/history/0.9.4-20261227.1346.00007/Highlighter-Native-Setup-0.9.4-x64.exe) · [SHA-256](../dist/history/0.9.4-20261227.1346.00007/Highlighter-Native-Setup-0.9.4-x64.exe.sha256) · [构建清单](../dist/history/0.9.4-20261227.1346.00007/build.json)。构建号 **`20261227.1346.00007`**，源码 `92b8b91a039b`。未签名，可手选安装目录。[制包核验](progress.md#capture-first-copy-setup-20261227)
 
 **首次截图待复验**　用户反馈开机后先复制文字才能复制截图，实测构建号未知。已包含[初始剪贴板校验修复](progress.md#capture-first-copy-20261227) `76ff040`。请安装后核对「设置 → 关于与更新」的构建号。重新登录，在复制任何内容前直接框选截图并点「复制」，粘贴到画图核对选区。再复制一段文字，用 Ctrl+C 复制第二张截图。
 
-**[待办清单后续开发交接](todo/handoff.md)**　同版已包含[「所属清单」悬浮选择器修复](todo/validation.md#todo-list-popup-20261227)、[Markdown / CSV 导入](todo/validation.md#todo-files-20261227)和[回顾趋势统计](todo/validation.md#todo-trends-20261227)。升级前建议保存草稿，并在「设置 → 数据与备份」勾选「待办清单」备份。实机结果待用户确认。
+**[待办清单后续开发交接](todo/handoff.md)**　同版已包含[新建等表单的「所属清单」悬浮修复](todo/validation.md#todo-list-popup-20261227)、[Markdown / CSV 导入](todo/validation.md#todo-files-20261227)和[回顾趋势统计](todo/validation.md#todo-trends-20261227)。这三项的实机结果待用户确认。升级前建议保存草稿，并在「设置 → 数据与备份」勾选「待办清单」备份。
 
 <a id="todo-analysis-20261227"></a>
 **2026-12-27 11:50 · 0.9.4.6 待办交互与 AI 转入版已制包，用户自行安装。** [Windows x64 安装包](../dist/history/0.9.4-20261227.1147.00006/Highlighter-Native-Setup-0.9.4-x64.exe) · [SHA-256](../dist/history/0.9.4-20261227.1147.00006/Highlighter-Native-Setup-0.9.4-x64.exe.sha256) · [构建清单](../dist/history/0.9.4-20261227.1147.00006/build.json)。构建号 **`20261227.1147.00006`**，源码 `1d423f14fcaf`。安装包未签名，保留手选安装目录。[制包核验](progress.md#todo-analysis-setup-20261227) · [实机复验清单](todo/validation.md#todo-analysis-20261227)
