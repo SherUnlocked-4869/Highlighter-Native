@@ -269,21 +269,19 @@ fn read_limited(path: &Path, max: u64) -> Result<Option<Vec<u8>>, StoreError> {
     }
 }
 
-fn write_atomic(path: &Path, bytes: &[u8], backup: Option<&Path>) -> Result<(), StoreError> {
-    let tmp = path.with_extension("json.tmp");
-    {
+fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), StoreError> {
+    let tmp = path.with_added_extension("tmp");
+    let result = (|| -> std::io::Result<()> {
         let mut file = fs::File::create(&tmp)?;
         file.write_all(bytes)?;
         file.sync_all()?;
-    }
-    if let Some(backup) = backup && path.exists() {
-        let _ = fs::copy(path, backup);
-    }
-    if let Err(error) = fs::rename(&tmp, path) {
+        drop(file);
+        fs::rename(&tmp, path)
+    })();
+    if result.is_err() {
         let _ = fs::remove_file(&tmp);
-        return Err(error.into());
     }
-    Ok(())
+    result.map_err(Into::into)
 }
 
 impl Store {
@@ -307,71 +305,56 @@ impl Store {
     pub fn dir(&self) -> &Path { &self.dir }
 
     pub fn load(&self) -> Result<UsageData, StoreError> {
-        let _guard = LOCK.lock().ok().ok_or(StoreError::Io)?;
-        self.load_unlocked()
+        let _guard = LOCK.lock().map_err(|_| StoreError::Io)?;
+        self.load_unlocked().map(|(data, _)| data)
     }
 
-    fn load_unlocked(&self) -> Result<UsageData, StoreError> {
-        let main = self.dir.join(DATA_FILE);
-        let bytes = match read_limited(&main, MAX_DATA_BYTES)? {
-            Some(bytes) => Some(bytes),
-            None => None,
-        };
-        if let Some(bytes) = bytes {
-            match serde_json::from_slice::<UsageData>(&bytes) {
-                Ok(mut data) => {
-                    if data.version == 0 { data.version = DATA_VERSION; }
-                    if data.version > DATA_VERSION { return Err(StoreError::Corrupt); }
-                    return Ok(data);
-                }
-                Err(_) => {}
-            }
+    // Only a validated primary may become the next backup. Keep the exact
+    // bytes we decoded instead of reopening a possibly changed file.
+    fn load_unlocked(&self) -> Result<(UsageData, Option<Vec<u8>>), StoreError> {
+        let mut present = false;
+        for name in [DATA_FILE, BACKUP_FILE] {
+            let Some(bytes) = read_limited(&self.dir.join(name), MAX_DATA_BYTES)? else { continue };
+            present = true;
+            let Ok(mut data) = serde_json::from_slice::<UsageData>(&bytes) else { continue };
+            if data.version > DATA_VERSION { return Err(StoreError::Corrupt); }
+            data.version = DATA_VERSION;
+            return Ok((data, (name == DATA_FILE).then_some(bytes)));
         }
-        let backup = self.dir.join(BACKUP_FILE);
-        if let Some(bytes) = read_limited(&backup, MAX_DATA_BYTES)? {
-            if let Ok(mut data) = serde_json::from_slice::<UsageData>(&bytes) {
-                data.version = DATA_VERSION;
-                return Ok(data);
-            }
-        }
-        if main.exists() || backup.exists() {
-            return Err(StoreError::Corrupt);
-        }
-        Ok(UsageData::default())
+        if present { Err(StoreError::Corrupt) } else { Ok((UsageData::default(), None)) }
     }
 
     pub fn save(&self, data: &UsageData) -> Result<(), StoreError> {
-        let _guard = LOCK.lock().ok().ok_or(StoreError::Io)?;
-        self.save_unlocked(data)
+        let _guard = LOCK.lock().map_err(|_| StoreError::Io)?;
+        let (_, primary) = self.load_unlocked()?;
+        self.save_unlocked(data, primary)
     }
 
-    fn save_unlocked(&self, data: &UsageData) -> Result<(), StoreError> {
+    fn save_unlocked(&self, data: &UsageData, primary: Option<Vec<u8>>) -> Result<(), StoreError> {
+        if data.version > DATA_VERSION { return Err(StoreError::Corrupt); }
         safe_dir(&self.dir)?;
         let bytes = serde_json::to_vec(data).map_err(|_| StoreError::Io)?;
         if bytes.len() as u64 > MAX_DATA_BYTES { return Err(StoreError::TooLarge); }
-        write_atomic(&self.dir.join(DATA_FILE), &bytes, Some(&self.dir.join(BACKUP_FILE)))
+        if let Some(previous) = primary {
+            write_atomic(&self.dir.join(BACKUP_FILE), &previous)?;
+        }
+        write_atomic(&self.dir.join(DATA_FILE), &bytes)
     }
 
     pub fn update<R>(&self, f: impl FnOnce(&mut UsageData) -> Result<R, StoreError>) -> Result<R, StoreError> {
-        let _guard = LOCK.lock().ok().ok_or(StoreError::Io)?;
-        let mut data = self.load_unlocked()?;
+        let _guard = LOCK.lock().map_err(|_| StoreError::Io)?;
+        let (mut data, primary) = self.load_unlocked()?;
         let result = f(&mut data)?;
-        self.save_unlocked(&data)?;
+        self.save_unlocked(&data, primary)?;
         Ok(result)
     }
 
     pub fn clear_usage(&self) -> Result<(), StoreError> {
-        self.update(|data| {
-            data.buckets.clear();
-            data.sources.clear();
-            data.cache.clear();
-            data.details = DetailsIndex::default();
-            data.last_scan_at = None;
-            data.detail_scan_at = None;
-            Ok(())
-        })?;
-        // Saving the empty ledger above copied the pre-clear document to
-        // usage.json.bak. Clearing must not leave that old copy behind.
+        let _guard = LOCK.lock().map_err(|_| StoreError::Io)?;
+        let (data, _) = self.load_unlocked()?;
+        // Do not rotate the very data we are clearing. Keep the lock until
+        // the old backup and imported snapshots have also been removed.
+        self.save_unlocked(&UsageData { prices: data.prices, ..Default::default() }, None)?;
         for name in [BACKUP_FILE, SNAPSHOT_FILE] {
             match fs::remove_file(self.dir.join(name)) {
                 Ok(()) => {}
@@ -383,15 +366,15 @@ impl Store {
     }
 
     pub fn snapshots_raw(&self) -> Result<Option<Vec<u8>>, StoreError> {
-        let _guard = LOCK.lock().ok().ok_or(StoreError::Io)?;
+        let _guard = LOCK.lock().map_err(|_| StoreError::Io)?;
         read_limited(&self.dir.join(SNAPSHOT_FILE), MAX_SNAPSHOT_BYTES)
     }
 
     pub fn save_snapshots_raw(&self, bytes: &[u8]) -> Result<(), StoreError> {
-        let _guard = LOCK.lock().ok().ok_or(StoreError::Io)?;
+        let _guard = LOCK.lock().map_err(|_| StoreError::Io)?;
         if bytes.len() as u64 > MAX_SNAPSHOT_BYTES { return Err(StoreError::TooLarge); }
         safe_dir(&self.dir)?;
-        write_atomic(&self.dir.join(SNAPSHOT_FILE), bytes, None)
+        write_atomic(&self.dir.join(SNAPSHOT_FILE), bytes)
     }
 }
 
@@ -420,6 +403,53 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
         dir
+    }
+
+    #[test]
+    fn failed_update_after_recovery_preserves_last_readable_backup() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let dir = temp_dir();
+        let store = Store::at(dir.clone());
+        let good = UsageData { last_scan_at: Some(100), ..Default::default() };
+        store.save(&good).unwrap();
+        store.save(&good).unwrap();
+        let main = dir.join(DATA_FILE);
+        let backup = dir.join(BACKUP_FILE);
+        let prior = fs::read(&backup).unwrap();
+        fs::write(&main, b"damaged").unwrap();
+        assert_eq!(store.load().unwrap().last_scan_at, Some(100));
+        let guard = fs::File::options().read(true).share_mode(1).open(&main).unwrap();
+        let change = |data: &mut UsageData| { data.last_scan_at = Some(200); Ok(()) };
+        assert_eq!(store.update(change), Err(StoreError::Io));
+        drop(guard);
+        assert_eq!(fs::read(&backup).unwrap(), prior);
+        assert_eq!(store.load().unwrap().last_scan_at, Some(100));
+        store.update(change).unwrap();
+        assert_eq!(store.load().unwrap().last_scan_at, Some(200));
+        assert_eq!(fs::read(&backup).unwrap(), prior);
+        fs::write(&main, b"damaged again").unwrap();
+        store.save(&good).unwrap();
+        assert_eq!(fs::read(&backup).unwrap(), prior);
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn failed_backup_rotation_leaves_both_generations_intact() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let dir = temp_dir();
+        let store = Store::at(dir.clone());
+        for value in [100, 200] {
+            store.save(&UsageData { last_scan_at: Some(value), ..Default::default() }).unwrap();
+        }
+        let backup = dir.join(BACKUP_FILE);
+        let prior = fs::read(&backup).unwrap();
+        let guard = fs::File::options().read(true).share_mode(1).open(&backup).unwrap();
+        assert_eq!(store.update(|data| { data.last_scan_at = Some(300); Ok(()) }), Err(StoreError::Io));
+        drop(guard);
+        assert_eq!(fs::read(&backup).unwrap(), prior);
+        assert_eq!(store.load().unwrap().last_scan_at, Some(200));
+        assert_eq!(fs::read_dir(&dir).unwrap().count(), 2);
+        fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
