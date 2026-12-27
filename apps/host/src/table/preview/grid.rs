@@ -111,8 +111,9 @@ pub(super) fn refresh(grid: HWND, changed: bool) {
         let detail = changed.then(|| {
             let selected = v.selection.range(&v.table);
             let cell = visible(v.table.get(v.selection.tip), 512);
+            let label = checks::reason(v);
             format!(
-                "{}    ·    {} × {}      {cell}",
+                "{}    ·    {label}{} × {}      {cell}",
                 selected.address(),
                 selected.last.row - selected.first.row + 1,
                 selected.last.col - selected.first.col + 1
@@ -136,9 +137,22 @@ pub(super) fn refresh(grid: HWND, changed: bool) {
         }
         if let Some(detail) = detail {
             notice(dialog, &detail);
+            let sample = GetDlgItem(dialog, SAMPLE);
+            if !sample.is_null() {
+                InvalidateRect(sample, null_mut(), 1);
+            }
         }
         InvalidateRect(grid, null_mut(), 0);
     }
+}
+
+pub(super) fn jump(grid: HWND, pos: Pos) {
+    let layout = Layout::read(grid);
+    edit(grid, |v| {
+        v.selection.start(Kind::Cells, pos, false);
+        layout.reveal(v);
+    });
+    refresh(grid, true);
 }
 
 fn scroll(grid: HWND, horizontal: bool, command: i32, track: usize) {

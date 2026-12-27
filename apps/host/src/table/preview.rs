@@ -19,6 +19,7 @@ use windows_sys::{
     core::w,
 };
 
+mod checks;
 mod grid;
 const CELLS: i32 = 101;
 const GUIDE: i32 = 102;
@@ -26,6 +27,9 @@ const INFO: i32 = 103;
 const SAVE: i32 = 104;
 const COPY: i32 = 105;
 const SAVE_SELECTED: i32 = 106;
+const NEXT: i32 = 107;
+const UNIQUE: i32 = 108;
+const SAMPLE: i32 = 109;
 const CLASS: *const u16 = w!("Highlighter.Native.Table.Cells");
 const FAILED: &str = "无法打开表格预览";
 
@@ -36,6 +40,7 @@ struct View {
     private: bool,
     pressed: Option<(u32, HWND)>,
     selection: Selection,
+    checks: checks::Checks,
     start: Pos,
     dragging: bool,
     font: HFONT,
@@ -100,6 +105,7 @@ pub(super) fn open(owner: HWND, table: Arc<Table>, private: bool) -> Result<Opti
             private,
             pressed: None,
             selection: Selection::default(),
+            checks: Default::default(),
             start: Pos::default(),
             dragging: false,
             font: null_mut(),
@@ -192,6 +198,9 @@ fn initialize(hwnd: HWND) -> bool {
         if grid.is_null()
             || child(GUIDE, w!("STATIC"), PLAIN, "拖选单元格，点行号或列标整行整列选择。粘贴纯文本时数字或公式可能被重新解释，XLSX 保留文本。").is_null()
             || child(INFO, w!("STATIC"), PLAIN | 0x4000, "").is_null()
+            || child(NEXT, w!("BUTTON"), WS_TABSTOP, "").is_null()
+            || child(UNIQUE, w!("BUTTON"), WS_TABSTOP, checks::unique_label()).is_null()
+            || child(SAMPLE, w!("STATIC"), 13, "").is_null()
             || child(COPY, w!("BUTTON"), WS_TABSTOP, "复制选区 (Ctrl+C)").is_null()
             || child(SAVE_SELECTED, w!("BUTTON"), WS_TABSTOP,
                 pick("导出选区 XLSX", "Save selection as XLSX", "匯出選取範圍 XLSX")).is_null()
@@ -202,6 +211,7 @@ fn initialize(hwnd: HWND) -> bool {
         edit(hwnd, |v| v.grid = grid);
         set_font(hwnd);
         layout(hwnd);
+        checks::refresh(hwnd);
         grid::refresh(grid, true);
         SetFocus(grid);
         true
@@ -233,7 +243,16 @@ fn set_font(hwnd: HWND) {
             DeleteObject(font);
             return;
         };
-        for id in [GUIDE, INFO, COPY, SAVE_SELECTED, SAVE, IDCANCEL] {
+        for id in [
+            GUIDE,
+            INFO,
+            COPY,
+            SAVE_SELECTED,
+            SAVE,
+            IDCANCEL,
+            NEXT,
+            UNIQUE,
+        ] {
             SendDlgItemMessageW(hwnd, id, WM_SETFONT, font as usize, 1);
         }
         if !old.is_null() {
@@ -282,13 +301,33 @@ fn layout(hwnd: HWND) {
         let bottom = area.bottom - gap - px(34);
         let guide = if width < px(660) { px(68) } else { px(46) };
         let info = bottom - (4 / cols - 1) * (px(34) + gap) - gap - px(23);
+        let checks = info - px(43);
         MoveWindow(GetDlgItem(hwnd, GUIDE), gap, gap, width, guide, 1);
         MoveWindow(
             grid,
             gap,
             guide + gap,
             width,
-            (info - guide - gap * 2).max(1),
+            (checks - guide - gap * 2).max(1),
+            1,
+        );
+        let bw = ((width - 2 * gap) / 3).min(px(165)).max(1);
+        MoveWindow(GetDlgItem(hwnd, NEXT), gap, checks, bw, px(34), 1);
+        MoveWindow(
+            GetDlgItem(hwnd, UNIQUE),
+            2 * gap + bw,
+            checks,
+            bw,
+            px(34),
+            1,
+        );
+        let left = 4 * gap + 3 * bw;
+        MoveWindow(
+            GetDlgItem(hwnd, SAMPLE),
+            left,
+            checks,
+            (width + gap - left).max(0),
+            px(34),
             1,
         );
         MoveWindow(GetDlgItem(hwnd, INFO), gap, info, width, px(23), 1);
@@ -393,6 +432,10 @@ fn command(dialog: HWND, id: i32) {
             return;
         }
         let result = match id {
+            NEXT | UNIQUE => {
+                checks::command(dialog, id);
+                Ok(())
+            }
             SAVE | SAVE_SELECTED => match choose(dialog, id == SAVE_SELECTED) {
                 Ok(true) => {
                     EndDialog(dialog, 1);
@@ -429,7 +472,7 @@ unsafe extern "system" fn dialog(hwnd: HWND, msg: u32, wp: usize, lp: isize) -> 
                 let bounds = &mut *(lp as *mut MINMAXINFO);
                 let d = dpi(hwnd);
                 bounds.ptMinTrackSize.x = scale(384, d);
-                bounds.ptMinTrackSize.y = scale(348, d);
+                bounds.ptMinTrackSize.y = scale(406, d);
             }
             WM_SIZE => layout(hwnd),
             WM_DPICHANGED => {
@@ -449,6 +492,10 @@ unsafe extern "system" fn dialog(hwnd: HWND, msg: u32, wp: usize, lp: isize) -> 
                 return 0;
             }
             WM_CLOSE => command(hwnd, IDCANCEL),
+            WM_DRAWITEM if wp == SAMPLE as usize && lp != 0 => {
+                let item = &*(lp as *const windows_sys::Win32::UI::Controls::DRAWITEMSTRUCT);
+                checks::paint(hwnd, item.hDC, &item.rcItem);
+            }
             WM_COMMAND if (wp >> 16) == BN_CLICKED as usize => command(hwnd, (wp & 0xffff) as i32),
             WM_MOUSEWHEEL | WM_MOUSEHWHEEL => {
                 SendDlgItemMessageW(hwnd, CELLS, msg, wp, lp);

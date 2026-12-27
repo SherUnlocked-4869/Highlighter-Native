@@ -1,7 +1,7 @@
 //! Sparse, zero-based coordinates shared by the grid, keyboard and both writers.
 use super::{Result, Table, xlsx};
 
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, PartialOrd, Ord)]
 pub(super) struct Pos {
     pub row: usize,
     pub col: usize,
@@ -138,6 +138,7 @@ impl Table {
             rows,
             columns: last.col - first.col + 1,
             merges,
+            review: Default::default(),
         })
     }
 
@@ -200,6 +201,7 @@ mod tests {
 
     fn sample() -> Table {
         Table {
+            review: Default::default(),
             columns: 4,
             rows: vec![
                 vec![
@@ -274,6 +276,7 @@ mod tests {
             col_span,
         };
         let book = Workbook(Arc::new(Table {
+            review: Default::default(),
             columns: 5,
             rows,
             merges: vec![merge(3, 0, 1, 2), merge(3, 3, 1, 2), merge(4, 1, 2, 2)],
@@ -379,6 +382,7 @@ fn maximum_sparse_range_keeps_empty_columns_without_allocating_cell_objects() {
     let mut rows = vec![vec![]; 2048];
     rows[2047] = vec![(255, "end".to_owned())];
     let t = Table {
+        review: Default::default(),
         columns: 256,
         rows,
         merges: vec![],

@@ -1,6 +1,7 @@
 //! Bounded, local table extraction. The workbook uses inline strings so
 //! leading zeroes, long IDs and formula-like text are always preserved as text.
 mod preview;
+mod review;
 mod selection;
 mod xlsx;
 use crate::surface::export::file;
@@ -67,7 +68,8 @@ impl Workbook {
                 text: block.text,
             });
         }
-        let table = grid(cells)?;
+        let mut table = grid(cells)?;
+        table.review.sample(w, h, pixels, bottom_up, cancel);
         if cancel.load(Ordering::Acquire) {
             return Err("表格识别已取消");
         }
@@ -117,6 +119,15 @@ struct Table {
     columns: usize,
     rows: Vec<Vec<(usize, String)>>,
     merges: Vec<Merge>,
+    review: review::Review,
+}
+
+struct Entry {
+    col: usize,
+    end_col: usize,
+    text: String,
+    bounds: [u32; 4],
+    joined: bool,
 }
 
 fn grid(mut cells: Vec<Cell>) -> Result<Table> {
@@ -231,9 +242,9 @@ fn grid(mut cells: Vec<Cell>) -> Result<Table> {
             cells.iter().map(|cell| cell.mid).sum::<f32>() / cells.len().max(1) as f32
         })
         .collect();
-    let mut raw_rows: Vec<Vec<(usize, usize, String, f32, f32)>> = Vec::new();
+    let mut raw_rows = Vec::with_capacity(lines.len());
     for line in lines {
-        let mut row: Vec<(usize, usize, String, f32, f32)> = Vec::new();
+        let mut row: Vec<Entry> = Vec::new();
         let mut right = 0.;
         for word in line {
             let col = cuts
@@ -242,23 +253,36 @@ fn grid(mut cells: Vec<Cell>) -> Result<Table> {
             let edge = word.end - unit * 0.1;
             let end_col = (cuts.partition_point(|&x| x < edge) + 1).clamp(col + 1, columns);
             if let Some(last) = row.last_mut()
-                && last.0 == col
+                && last.col == col
             {
-                last.1 = last.1.max(end_col);
+                last.end_col = last.end_col.max(end_col);
                 if word.x - right > 0.2 * unit
-                    || (last.2.ends_with(|c: char| c.is_ascii_alphanumeric())
+                    || (last.text.ends_with(|c: char| c.is_ascii_alphanumeric())
                         && word.text.starts_with(|c: char| c.is_ascii_alphanumeric()))
                 {
-                    last.2.push(' ');
+                    last.text.push(' ');
                 }
-                last.2.push_str(&word.text);
-                if last.2.len() > 32767 {
+                last.text.push_str(&word.text);
+                if last.text.len() > 32767 {
                     return Err(LIMIT);
                 }
-                last.3 = last.3.min(word.top);
-                last.4 = last.4.max(word.bottom);
+                last.bounds[1] = last.bounds[1].min(word.top as u32);
+                last.bounds[2] = last.bounds[2].max(word.end as u32);
+                last.bounds[3] = last.bounds[3].max(word.bottom as u32);
+                last.joined = true;
             } else {
-                row.push((col, end_col, word.text, word.top, word.bottom));
+                row.push(Entry {
+                    col,
+                    end_col,
+                    text: word.text,
+                    bounds: [
+                        word.x as u32,
+                        word.top as u32,
+                        word.end as u32,
+                        word.bottom as u32,
+                    ],
+                    joined: false,
+                });
             }
             right = word.end;
         }
@@ -268,15 +292,14 @@ fn grid(mut cells: Vec<Cell>) -> Result<Table> {
         return Err(NONE);
     }
     let mut merges = Vec::new();
-    let mut entries_by_row: Vec<Vec<(usize, String)>> = Vec::new();
-    for (row_index, row) in raw_rows.iter().enumerate() {
-        let mut entries = Vec::new();
-        for (col, end_col, text, top, bottom) in row {
-            let col_span = (*end_col - *col).max(1);
-            let mut row_span = 1usize;
-            if *bottom - *top > unit * 1.7 {
-                for center in row_centers.iter().skip(row_index + 1) {
-                    if *center >= *top && *center <= *bottom + unit * 0.2 {
+    for (row, entries) in raw_rows.iter().enumerate() {
+        for entry in entries {
+            let col_span = entry.end_col - entry.col;
+            let [_, top, _, bottom] = entry.bounds;
+            let mut row_span = 1;
+            if (bottom - top) as f32 > unit * 1.7 {
+                for &center in row_centers.iter().skip(row + 1) {
+                    if center >= top as f32 && center <= bottom as f32 + unit * 0.2 {
                         row_span += 1;
                     } else {
                         break;
@@ -285,41 +308,26 @@ fn grid(mut cells: Vec<Cell>) -> Result<Table> {
             }
             if col_span > 1 || row_span > 1 {
                 merges.push(Merge {
-                    row: row_index,
-                    col: *col,
+                    row,
+                    col: entry.col,
                     row_span,
                     col_span,
                 });
             }
-            entries.push((*col, text.clone()));
         }
-        entries.sort_by_key(|(col, _)| *col);
-        entries_by_row.push(entries);
     }
-    merges.sort_by_key(|merge| (merge.row, merge.col));
-    let mut rows = Vec::with_capacity(entries_by_row.len());
-    for (row_index, entries) in entries_by_row.into_iter().enumerate() {
-        let mut kept = Vec::new();
-        for (col, text) in entries {
-            let covered = merges.iter().any(|merge| {
-                (merge.row == row_index
-                    && merge.col < col
-                    && col < merge.col + merge.col_span)
-                    || (merge.row < row_index
-                        && row_index < merge.row + merge.row_span
-                        && merge.col <= col
-                        && col < merge.col + merge.col_span)
-            });
-            if !covered {
-                kept.push((col, text));
-            }
-        }
-        rows.push(kept);
-    }
+    // A guessed span can only join empty coordinates. Never discard an OCR
+    // entry to make a guessed span appear valid.
+    let review = review::validate(&raw_rows, columns, &mut merges);
+    let rows = raw_rows
+        .into_iter()
+        .map(|entries| entries.into_iter().map(|e| (e.col, e.text)).collect())
+        .collect();
     Ok(Table {
         columns,
         rows,
         merges,
+        review,
     })
 }
 
@@ -327,7 +335,7 @@ fn grid(mut cells: Vec<Cell>) -> Result<Table> {
 mod tests {
     use super::*;
 
-    fn cell(text: &str, left: f32, top: f32, right: f32, bottom: f32) -> Cell {
+    pub(super) fn cell(text: &str, left: f32, top: f32, right: f32, bottom: f32) -> Cell {
         Cell {
             x: left,
             end: right,
@@ -349,8 +357,14 @@ mod tests {
         ];
         let table = grid(plain).unwrap();
         assert_eq!(table.rows.len(), 2);
-        assert_eq!(table.rows[0], vec![(0, "A".to_owned()), (1, "B".to_owned())]);
-        assert_eq!(table.rows[1], vec![(0, "1".to_owned()), (1, "2".to_owned())]);
+        assert_eq!(
+            table.rows[0],
+            vec![(0, "A".to_owned()), (1, "B".to_owned())]
+        );
+        assert_eq!(
+            table.rows[1],
+            vec![(0, "1".to_owned()), (1, "2".to_owned())]
+        );
         assert!(table.merges.is_empty());
 
         let merged_header = vec![
