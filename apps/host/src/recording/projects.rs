@@ -416,13 +416,6 @@ fn visible_recording_files(settings: &RecordingSettings) -> Vec<(PathBuf, System
     files
 }
 
-/// List project history, adding untracked MP4 and WebM recordings in the current
-/// output folder as stable legacy projects. Missing media is flagged at read
-/// time so a deleted or moved file is visible without losing the project id.
-pub fn list_projects(settings: &RecordingSettings) -> Result<Vec<Project>, &'static str> {
-    list_projects_with_capacity(settings).map(|(items, _)| items)
-}
-
 #[cfg(test)]
 pub(super) fn read_test_projects(path: &Path) -> Vec<Project> {
     let mut store = read_store(path).unwrap();
@@ -442,6 +435,8 @@ pub fn pending_published_outputs(settings: &RecordingSettings) -> Vec<String> {
         .collect()
 }
 
+/// Include untracked MP4/WebM files as legacy projects. Mark missing media
+/// at read time without losing the stable project ID or its history.
 pub fn list_projects_with_capacity(settings: &RecordingSettings) -> Result<(Vec<Project>, ProjectCapacity), &'static str> {
     let candidates = visible_recording_files(settings);
     let pending = recovery_pending(settings);
@@ -590,27 +585,6 @@ pub fn set_project_removed(target: &ProjectTarget, removed: bool) -> Result<(), 
         project.removed = removed;
         project.modified_at = now_ms();
         Ok(())
-    })
-}
-
-pub fn append_project_edit(
-    target: &ProjectTarget,
-    kind: &str,
-    note: &str,
-) -> Result<ProjectEdit, &'static str> {
-    if kind.trim().is_empty() || kind.len() > 64 || note.len() > 512 {
-        return Err("编辑记录无效");
-    }
-    update_project(target, PROJECT_LOCK_MS, true, |project| {
-        let edit = ProjectEdit {
-            id: unique_id(&[]),
-            kind: kind.trim().to_owned(),
-            created_at: now_ms(),
-            note: note.trim().to_owned(),
-            data: String::new(),
-        };
-        project.push_edit(edit.clone());
-        Ok(edit)
     })
 }
 
