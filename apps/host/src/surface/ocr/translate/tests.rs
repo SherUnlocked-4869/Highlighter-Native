@@ -253,8 +253,12 @@ fn audit_uses_sent_correction_and_preserves_only_compatible_manual_edits() {
     apply_progress(&mut t, None, 1, vec![(0, "{name} 15".into())]);
     let matched = t.paragraphs[0].audit.as_ref().unwrap();
     assert!(matched.corrected && !matched.differs());
+    let too_long = "9".repeat(33);
+    assert!(t.revise(0, &too_long, true));
+    assert!(t.paragraphs[0].audit.is_none());
     assert!(t.revise(0, "150 {name}", true));
     let issue = t.paragraphs[0].audit.clone().unwrap();
+    assert!(issue.corrected);
     assert_eq!(issue.missing, [("15".into(), 1)]);
     assert_eq!(issue.extra, [("150".into(), 1)]);
     send(&mut t);
@@ -262,6 +266,16 @@ fn audit_uses_sent_correction_and_preserves_only_compatible_manual_edits() {
     assert!(finish_retry(&mut t, &Retry::One(0), Ok(vec![(0, "15 {name}".into())])).is_none());
     assert!(!t.paragraphs[0].audit.as_ref().unwrap().differs());
     assert!(t.restore_edit(0));
+    assert_eq!(t.paragraphs[0].audit.as_ref(), Some(&issue));
+    // A saved manual version can be uncheckable while its input remains
+    // valid. Restoring it must allow a subsequent short edit to be checked.
+    assert!(t.revise(0, &too_long, true));
+    send(&mut t);
+    apply_progress(&mut t, None, 1, vec![(0, "15 {name}".into())]);
+    assert!(t.restore_edit(0));
+    assert_eq!(t.text, too_long);
+    assert!(t.paragraphs[0].audit.is_none());
+    assert!(t.revise(0, "150 {name}", true));
     assert_eq!(t.paragraphs[0].audit.as_ref(), Some(&issue));
     assert!(t.limit_to(choose("16 {name}"), recipient()));
     assert_eq!(send(&mut t), ["16 {name}"]);
@@ -274,6 +288,38 @@ fn audit_uses_sent_correction_and_preserves_only_compatible_manual_edits() {
     assert!(!t.paragraphs[0].audit.as_ref().unwrap().differs());
     assert!(t.restore_edit(0));
     assert!(t.paragraphs[0].audit.is_none());
+    // The old manual version cannot inherit the newly submitted 16.
+    assert!(t.revise(0, "16 {name}", true));
+    assert!(t.paragraphs[0].audit.is_none());
+}
+
+#[test]
+fn audit_can_resume_after_an_oversized_model_answer_or_manual_edit() {
+    let mut t = paragraphs::Translation::grouped(
+        &[(
+            Area {
+                x: 0,
+                y: 0,
+                w: 80,
+                h: 20,
+            },
+            "15".encode_utf16().collect(),
+        )],
+        0,
+    );
+    let (_, ranges) = retry_input(&t, &[0]);
+    remember_inputs(&mut t, &ranges);
+    apply_progress(&mut t, None, 1, vec![(0, "3".repeat(33))]);
+    assert!(t.paragraphs[0].audit.is_none());
+    assert!(t.revise(0, "15", true));
+    assert!(!t.paragraphs[0].audit.as_ref().unwrap().differs());
+    assert!(t.revise(0, &"9".repeat(33), true));
+    assert!(t.paragraphs[0].audit.is_none());
+    assert!(t.revise(0, "150", true));
+    let issue = t.paragraphs[0].audit.as_ref().unwrap();
+    assert!(!issue.corrected);
+    assert_eq!(issue.missing, [("15".into(), 1)]);
+    assert_eq!(issue.extra, [("150".into(), 1)]);
 }
 
 #[test]

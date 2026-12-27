@@ -19,13 +19,21 @@ pub(super) struct Paragraph {
     pub manual: Option<String>,
     pending_audit: Option<crate::comparison::audit::Input>,
     pub audit: Option<crate::comparison::audit::Audit>,
-    manual_audit: Option<crate::comparison::audit::Audit>,
+    // An oversized answer can be uncheckable while its sent input is still
+    // known. Rebuild counts on edit from the unchanged, permitted passage.
+    audit_bound: bool,
+    manual_bound: bool,
     pub edited: bool,
     pub busy: bool,
     pub skipped: bool,
     kind: Kind,
 }
 impl Paragraph {
+    fn bind_audit(&mut self, input: Option<crate::comparison::audit::Input>, value: &str) {
+        self.audit_bound = input.is_some();
+        self.audit = input.and_then(|input| input.check(value));
+    }
+
     pub fn missing(&self) -> bool {
         !self.skipped && self.translated.is_empty()
     }
@@ -226,7 +234,8 @@ fn groups(lines: &[Line], order: &[usize]) -> Vec<Paragraph> {
             manual: None,
             pending_audit: None,
             audit: None,
-            manual_audit: None,
+            audit_bound: false,
+            manual_bound: false,
             edited: false,
             busy: false,
             skipped: false,
@@ -535,7 +544,8 @@ impl Translation {
                 || self.scope.as_ref().and_then(|s| s.corrections.get(&id)) != corrections.get(&id)
             {
                 p.audit = None;
-                p.manual_audit = None;
+                p.audit_bound = false;
+                p.manual_bound = false;
             }
             p.pending_audit = None;
             // Unchecked translations may stay on the screen, but they are
@@ -637,6 +647,12 @@ pub(super) fn joined(pieces: &[String]) -> Option<String> {
     (!text.is_empty()).then_some(text)
 }
 
+enum Revision {
+    Reply,
+    Manual,
+    Restore,
+}
+
 impl Translation {
     const MAX: usize = 96 * 1024;
 
@@ -664,6 +680,19 @@ impl Translation {
     // Each failed block keeps its space. Edits cannot crowd another
     // paragraph or the copyable text of a later untranslated block out.
     pub fn revise(&mut self, index: usize, value: &str, manual: bool) -> bool {
+        self.revise_with(
+            index,
+            value,
+            if manual {
+                Revision::Manual
+            } else {
+                Revision::Reply
+            },
+        )
+    }
+
+    fn revise_with(&mut self, index: usize, value: &str, revision: Revision) -> bool {
+        let manual = !matches!(revision, Revision::Reply);
         if value.trim().is_empty()
             || value.contains('\0')
             || self.paragraphs.get(index).is_none_or(|p| p.skipped)
@@ -696,21 +725,18 @@ impl Translation {
         if total > Self::MAX {
             return false;
         }
-        let audit = if manual {
-            self.paragraphs[index]
-                .audit
-                .as_ref()
-                .and_then(|_| self.audit_input(index))
-        } else {
-            self.paragraphs[index].pending_audit.take()
-        }
-        .and_then(|input| input.check(value));
+        let input = match revision {
+            Revision::Reply => self.paragraphs[index].pending_audit.take(),
+            Revision::Manual if self.paragraphs[index].audit_bound => self.audit_input(index),
+            Revision::Restore if self.paragraphs[index].manual_bound => self.audit_input(index),
+            _ => None,
+        };
         let p = &mut self.paragraphs[index];
+        p.bind_audit(input, value);
         if manual {
             p.manual = Some(value.to_owned());
-            p.manual_audit = audit.clone();
+            p.manual_bound = p.audit_bound;
         }
-        p.audit = audit;
         p.edited = manual;
         p.translated = value.encode_utf16().collect();
         self.rebuild();
@@ -724,14 +750,7 @@ impl Translation {
         let Some(value) = p.manual.clone() else {
             return false;
         };
-        let saved = p.manual_audit.clone();
-        if !self.revise(index, &value, true) {
-            return false;
-        }
-        let p = &mut self.paragraphs[index];
-        p.manual_audit = saved.clone();
-        p.audit = saved;
-        true
+        self.revise_with(index, &value, Revision::Restore)
     }
 
     pub fn apply(&mut self, changes: Vec<(usize, String)>) {
@@ -765,7 +784,8 @@ impl Translation {
             let extra = text.encode_utf16().count().saturating_sub(p.reserve());
             if extra <= free {
                 free -= extra;
-                p.audit = p.pending_audit.take().and_then(|input| input.check(&text));
+                let input = p.pending_audit.take();
+                p.bind_audit(input, &text);
                 p.translated = text.encode_utf16().collect();
                 p.edited = false;
             }
