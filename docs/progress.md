@@ -1,5 +1,13 @@
 # 开发进度 · Windows 11 x64
 
+<a id="capture-first-copy-20261227"></a>
+## 2026-12-27 · 开机后首次截图复制
+
+- **实机反馈**　用户反馈首次截图点击「复制」提示“剪贴板无响应，无法完成复制”，复制任意文字后恢复。实测构建号未知。0.9.4.6 对应源码 `1d423f14fcaf` 和本次修复前的[截图入口](../apps/host/src/surface.rs)在生成图片前直接拒绝序号 0，提示“无法核对剪贴板，未复制”。这与[此前登录后划词时观察到的初始序号](#selection-startup-20261220)吻合。本次未采集故障现场，无法确认两条提示是否来自同一路径。
+- **源码 `76ff040`**　截图和划词共用[初始状态校验](../crates/platform-win/src/clipboard.rs)。[序号为 0](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-getclipboardsequencenumber) 时，须无所有者、[格式计数](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-countclipboardformats)成功且为 0，并核对序号及所有者未变。普通截图在生成图片前检查，[打开剪贴板后](../apps/host/src/surface/dib.rs)在清空前再次检查。贴图并复制沿用按下时的快照。非零序号不查格式。保留前台窗口和跳过历史检查，未放宽分享复核、识字后自动复制或自动粘贴的序号限制。未新增启动写入或后台轮询。
+- **离线验证**　`cargo check --workspace --locked --offline --all-targets` 通过。宿主 7 项、平台库 4 项定向单测通过，覆盖空初态、格式查询失败、非空、序号及所有者变化、失焦取消、图片交接和排除标记。未读写真实剪贴板，未启动产品。平台库改动文件格式检查通过，两个宿主文件的 rustfmt 差异与修改前一致。
+- **交付与复验**　未制包、安装或推送，0.9.4.6 不含修复。下一版待用户确认构建号，重新登录后先不要复制任何内容。直接框选并点击「复制」，粘贴到画图核对选区。再复制一段文字，第二次截图用 Ctrl+C 复制并粘贴，确认仍可用。
+
 <a id="todo-trends-20261227"></a>
 ## 2026-12-27 · 待办增强 9 · 趋势统计
 
