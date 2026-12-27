@@ -122,6 +122,9 @@ fn request_budget_and_cancellation_reject_before_contacting_a_provider() {
     let mut m = Model::default();
     assert!(messages(" ", 0, &m).is_err());
     assert!(messages(&"字".repeat(32_769), 0, &m).is_err());
+    m.capabilities.context = Some(2048);
+    let notice = "演示系统维护，今日17点整至明日12点整，测试服务不可使用。";
+    assert!(messages(&notice.repeat(4), 0, &m).is_ok());
     m.capabilities.context = Some(100);
     assert!(messages("字", 0, &m).is_err());
     assert_eq!(
