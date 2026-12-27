@@ -3,7 +3,7 @@
 //! document; imported snapshots live in a separate file.
 use super::details::{ActivityRow, DetailStatus, DetailsIndex, SessionBucket};
 use super::time;
-use super::types::{Bucket, PriceVersion, Source, SourceStatus, Totals};
+use super::types::{Bucket, PriceVersion, Source, SourceState, SourceStatus, Totals};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::fs;
@@ -167,9 +167,7 @@ impl UsageData {
         let mut activities: Vec<ActivityRow> = Vec::new();
         let mut status: BTreeMap<Source, DetailStatus> = BTreeMap::new();
         for (source, cache) in &self.cache {
-            let mut source_status = if cache.files.is_empty() {
-                DetailStatus::Ready
-            } else if cache.files.values().any(|f| f.partial) {
+            let source_status = if cache.files.values().any(|f| f.partial) {
                 DetailStatus::Partial
             } else {
                 DetailStatus::Ready
@@ -188,14 +186,24 @@ impl UsageData {
             // when a session spans files (forks or compressed + plain copies).
             merge_session_rows(&mut sessions);
             merge_activity_rows(&mut activities);
-            if source_status == DetailStatus::Ready && sessions.iter().all(|r| r.source != *source) {
-                // No detail rows is still a complete (empty) detail scan.
-                source_status = DetailStatus::Ready;
-            }
             status.insert(*source, source_status);
         }
         self.details = DetailsIndex { sessions, activities, status };
+        self.restore_detail_failures();
         self.detail_scan_at = Some(time::now_epoch());
+    }
+
+    // A failed discovery, a new unreadable log or a broken title index
+    // has no cached file to carry its partial bit. Older ledgers may have
+    // lost this status during a subsequent source rebuild.
+    pub(super) fn restore_detail_failures(&mut self) {
+        for (&source, status) in &self.sources {
+            if matches!(status.state, SourceState::Unreadable | SourceState::Error)
+                || status.last_error.is_some() || status.detail.as_deref() == Some("partial")
+            {
+                self.details.status.insert(source, DetailStatus::Partial);
+            }
+        }
     }
 }
 
@@ -319,6 +327,7 @@ impl Store {
             let Ok(mut data) = serde_json::from_slice::<UsageData>(&bytes) else { continue };
             if data.version > DATA_VERSION { return Err(StoreError::Corrupt); }
             data.version = DATA_VERSION;
+            data.restore_detail_failures();
             return Ok((data, (name == DATA_FILE).then_some(bytes)));
         }
         if present { Err(StoreError::Corrupt) } else { Ok((UsageData::default(), None)) }

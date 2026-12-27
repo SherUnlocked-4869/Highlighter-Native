@@ -2,7 +2,7 @@
 //! opened for reading; every byte of mutable state lives under the Native data
 //! directory.
 use super::codex;
-use super::details::{ActivityRow, DetailStatus, SessionBucket, stable_id};
+use super::details::{ActivityRow, SessionBucket, stable_id};
 use super::dsh;
 use super::opencode;
 use super::store::{CachedFile, FileCursor, SourceCache, Store, StoreError};
@@ -422,7 +422,6 @@ pub fn scan_source(
             data.sources.insert(source, discovery_status(None));
             data.rebuild_source_buckets(source);
             data.rebuild_details();
-            data.details.status.insert(source, DetailStatus::Ready);
             data.last_scan_at = Some(now);
             Ok(())
         })?;
@@ -434,6 +433,7 @@ pub fn scan_source(
     if matches!(discovery.state, SourceState::Unreadable | SourceState::Error) {
         store.update(|data| {
             data.sources.insert(source, discovery_status(None));
+            data.restore_detail_failures();
             data.last_scan_at = Some(now);
             Ok(())
         })?;
@@ -562,9 +562,7 @@ pub fn scan_source(
             last_error: error_summary, detail: if partial { Some("partial".to_owned()) } else { None },
             coverage_start_at: coverage,
         });
-        if partial { data.details.status.insert(source, DetailStatus::Partial); }
         data.prune_before(cutoff);
-        if partial { data.details.status.insert(source, DetailStatus::Partial); }
         data.last_scan_at = Some(now);
         Ok(())
     })?;
@@ -592,7 +590,7 @@ pub fn scanning_allowed() -> bool { crate::settings::enabled(crate::settings::US
 mod tests {
     use super::*;
     use crate::usage::query;
-    use crate::usage::{Period, QuerySpec, RangeError, TimeZone};
+    use crate::usage::{DetailStatus, Period, QuerySpec, RangeError, TimeZone};
     use serde_json::json;
     use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -614,6 +612,42 @@ mod tests {
                 "last_token_usage": { "input_tokens": last.0, "cached_input_tokens": last.1, "cache_creation_input_tokens": 0, "output_tokens": last.2, "reasoning_output_tokens": last.3, "total_tokens": last.4 }
             } }
         })
+    }
+
+    #[test]
+    fn later_sources_keep_partial_details_until_the_failure_is_resolved() {
+        let root = temp_root();
+        let dir = root.join(".codex/sessions");
+        fs::create_dir_all(&dir).unwrap();
+        let lines = [
+            json!({"timestamp":"2026-03-14T01:15:00Z","type":"session_meta","payload":{"id":"test","cwd":"C:/fixtures"}}),
+            json!({"timestamp":"2026-03-14T01:15:01Z","type":"turn_context","payload":{"model":"demo","current_date":"2026-03-14"}}),
+            token_count("2026-03-14T01:15:10Z", 100, 50, 20, 0, 120, (100, 50, 20, 0, 120)),
+        ].map(|v| v.to_string()).join("\n") + "\n";
+        fs::write(dir.join("rollout-2026-03-14-synthetic.jsonl"), &lines).unwrap();
+        let broken = dir.join("rollout-broken.jsonl.zst");
+        fs::write(&broken, b"invalid compressed frame").unwrap();
+        let env = ScanEnv::sample(&root);
+        let store = Store::at(root.join("usage"));
+        let now = time::days_from_civil(2026, 3, 16).unwrap() * time::DAY_SECS;
+        let mut spec = QuerySpec::all(TimeZone::Utc, now);
+        spec.sources = vec![Source::Codex];
+        let details = || query::summary(&store.load().unwrap(), &spec).unwrap().details.unwrap();
+        assert!(scan_source(&store, Source::Codex, &env, now, &mut |_| {}).unwrap().partial);
+        assert_eq!(details().status, DetailStatus::Partial);
+        let reports = scan_all(&store, &env, now, &mut |_| {}).unwrap();
+        assert!(reports[0].partial && reports[0].error.is_some());
+        assert_eq!(details().session_count, 1);
+        assert_eq!(details().status, DetailStatus::Partial);
+        fs::remove_file(broken).unwrap();
+        scan_all(&store, &env, now, &mut |_| {}).unwrap();
+        assert_eq!(details().status, DetailStatus::Ready);
+        fs::write(root.join(".dsh"), b"not a directory").unwrap();
+        scan_all(&store, &env, now, &mut |_| {}).unwrap();
+        let data = store.load().unwrap();
+        assert_eq!(data.details.status[&Source::Dsh], DetailStatus::Partial);
+        assert_eq!(details().status, DetailStatus::Ready);
+        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
