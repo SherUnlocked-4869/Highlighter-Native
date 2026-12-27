@@ -342,7 +342,7 @@ impl Search {
     }
 
     fn activate(&mut self, index: usize, reveal: bool, cx: &mut Context<Self>) {
-        let Some(item) = self.results.get(index).cloned() else {
+        let Some(item) = self.results.get(index) else {
             return;
         };
         let path = item.full_path.clone();

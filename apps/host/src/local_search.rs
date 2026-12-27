@@ -213,7 +213,7 @@ impl Status {
     }
 }
 
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, Default, Serialize)]
 pub struct SearchItem {
     pub name: String,
     pub path: String,
@@ -345,44 +345,49 @@ fn item_name(item: &SearchItem) -> String {
         .unwrap_or("")
         .to_lowercase()
 }
-fn compare_search_items(a: &SearchItem, b: &SearchItem, sort_mode: &str) -> std::cmp::Ordering {
-    use std::cmp::Ordering;
-    let primary = match normalize_sort(sort_mode) {
-        "name-asc" => item_name(a).cmp(&item_name(b)),
-        "name-desc" => item_name(b).cmp(&item_name(a)),
-        "path-asc" => a.full_path.to_lowercase().cmp(&b.full_path.to_lowercase()),
-        "path-desc" => b.full_path.to_lowercase().cmp(&a.full_path.to_lowercase()),
-        "size-asc" => a.size.cmp(&b.size),
-        "size-desc" => b.size.cmp(&a.size),
-        "modified-asc" => a.modified_at.cmp(&b.modified_at),
-        _ => b.modified_at.cmp(&a.modified_at),
-    };
-    if primary != Ordering::Equal {
-        primary
-    } else {
-        a.full_path.to_lowercase().cmp(&b.full_path.to_lowercase())
+/// The first hit owns the display fields (including highlights). A single
+/// batch retains Everything's ordering, even for a non-default sort.
+pub fn merge_results(mut batches: Vec<QueryResult>, sort_mode: &str) -> QueryResult {
+    use std::collections::HashSet;
+    if batches.len() == 1 {
+        let mut only = batches.pop().unwrap();
+        let mut seen = HashSet::with_capacity(only.items.len());
+        only.items.retain(|item| {
+            !item.full_path.is_empty() && seen.insert(item.full_path.to_lowercase())
+        });
+        return only;
     }
-}
-/// Merge two batches, deduplicating by case-insensitive full path. A single
-/// batch keeps Everything's native order; multiple batches are re-sorted.
-pub fn merge_results(batches: Vec<QueryResult>, sort_mode: &str) -> QueryResult {
-    let count = batches.len();
-    let mut merged = QueryResult::default();
-    let mut seen = std::collections::HashSet::new();
-    for batch in batches {
-        merged.total = merged.total.max(batch.total);
-        for item in batch.items {
-            let key = item.full_path.to_lowercase();
-            if key.is_empty() || !seen.insert(key) {
-                continue;
-            }
-            merged.items.push(item);
+
+    let total = batches.iter().map(|b| b.total).max().unwrap_or_default();
+    let sort = normalize_sort(sort_mode);
+    let by_name = matches!(sort, "name-asc" | "name-desc");
+    // Both deduplication and tie-breaking borrow the same lowercase strings.
+    // Sort references, then move only the selected results out of the batches.
+    let paths: Vec<_> = batches.iter().flat_map(|b| &b.items)
+        .map(|item| item.full_path.to_lowercase()).collect();
+    let mut seen = HashSet::with_capacity(paths.len());
+    let mut rows = Vec::with_capacity(paths.len());
+    for (item, path) in batches.iter_mut().flat_map(|b| &mut b.items).zip(&paths) {
+        if !path.is_empty() && seen.insert(path.as_str()) {
+            rows.push((path, by_name.then(|| item_name(item)), item));
         }
     }
-    if count > 1 {
-        merged.items.sort_by(|a, b| compare_search_items(a, b, sort_mode));
-    }
-    merged
+    drop(seen);
+    // After deduplication the path tie-breaker gives a total ordering.
+    rows.sort_unstable_by(|(pa, na, a), (pb, nb, b)| {
+        match sort {
+            "name-asc" => na.cmp(nb),
+            "name-desc" => nb.cmp(na),
+            "path-asc" => pa.cmp(pb),
+            "path-desc" => pb.cmp(pa),
+            "size-asc" => a.size.cmp(&b.size),
+            "size-desc" => b.size.cmp(&a.size),
+            "modified-asc" => a.modified_at.cmp(&b.modified_at),
+            _ => b.modified_at.cmp(&a.modified_at),
+        }.then_with(|| pa.cmp(pb))
+    });
+    let items = rows.into_iter().map(|(_, _, item)| std::mem::take(item)).collect();
+    QueryResult { total, items }
 }
 
 // ==================== Everything IPC bridge ====================
@@ -1744,6 +1749,39 @@ mod tests {
         assert_eq!(merged.items.len(), 3);
         assert_eq!(merged.items.iter().map(|i| i.name.as_str()).collect::<Vec<_>>(), vec!["A", "B", "C"]);
     }
+    #[test]
+    fn merged_order_uses_first_hit_fallback_names_and_stable_ties() {
+        let item = |path: &str, name: &str, size, modified_at| SearchItem {
+            full_path: path.into(), name: name.into(), size, modified_at,
+            highlighted_name: format!("hit-{path}"), ..Default::default()
+        };
+        let a = QueryResult { total: 12, items: vec![
+            item("D:/Z", "", 1, 2), item("C:\\Ä", "b", 1, 3),
+            item("c:\\ä", "ignored", 99, 99), item("", "invalid", 99, 99),
+        ] };
+        let b = QueryResult { total: 18, items: vec![
+            item("C:\\A", "", 3, 2), item("c:\\Ä", "ignored", 99, 99),
+            item("E:/f", "B", 2, 1),
+        ] };
+        let paths = |r: QueryResult| r.items.into_iter().map(|i| i.full_path).collect::<Vec<_>>();
+        let (z, mid, first, last) = ("D:/Z", "C:\\Ä", "C:\\A", "E:/f");
+        assert_eq!(paths(merge_results(vec![a.clone()], "name-asc")), [z, mid]);
+        for (sort, expected) in [
+            ("name-asc", [first, mid, last, z]), ("name-desc", [z, mid, last, first]),
+            ("path-asc", [first, mid, z, last]), ("path-desc", [last, z, mid, first]),
+            ("size-asc", [mid, z, last, first]), ("size-desc", [first, last, mid, z]),
+            ("modified-asc", [last, first, z, mid]), ("modified-desc", [mid, first, z, last]),
+            ("invalid", [mid, first, z, last]),
+        ] {
+            let result = merge_results(vec![a.clone(), b.clone()], sort);
+            assert_eq!(result.total, 18);
+            let kept = result.items.iter().find(|i| i.full_path == mid).unwrap();
+            assert_eq!(kept.highlighted_name, "hit-C:\\Ä");
+            assert_eq!(paths(result), expected, "{sort}");
+        }
+        assert!(merge_results(Vec::new(), "name-asc").items.is_empty());
+    }
+
     #[test]
     fn candidate_rank_prefers_answering_index() {
         let yes = CandidateSignals { probe: ProbeState::Answered(0), ipc_available: true, db_loaded: true, has_version: true };
