@@ -123,6 +123,14 @@ fn next_reveals_a_distant_paragraph_and_ignore_never_submits_a_command() {
             "{width} × {height}"
         );
         assert!(inbox.is_empty());
+        cx.simulate_keystrokes("ctrl-a");
+        cx.update(|_, cx| {
+            let review = view.read(cx);
+            assert!(
+                review.selection.copy(&review.items).is_some(),
+                "dismiss lost keyboard focus"
+            );
+        });
         changed(&view, cx, mismatch(37, "161"), false);
         click(cx, "review-next-audit");
         assert!(cx.debug_bounds("ignore-audit-37").is_some());
