@@ -63,7 +63,7 @@ impl Input {
 // thousands separator, perform a conversion or normalize a leading-zero ID.
 fn count(text: &str, change: i16, out: &mut BTreeMap<String, i16>) -> Option<()> {
     static TOKEN: LazyLock<Regex> = LazyLock::new(|| {
-        Regex::new(r"\{[a-zA-Z0-9_]+\}|%[sd]|[+-]?[0-9]+(?:[.,][0-9]+)*").unwrap()
+        Regex::new(r"\{[a-zA-Z0-9_]+\}|%[sd]|[-+−＋－]?[0-9]+(?:[.,][0-9]+)*").unwrap()
     });
     if text.len() > 64 * 1024 {
         return None;
@@ -74,21 +74,31 @@ fn count(text: &str, change: i16, out: &mut BTreeMap<String, i16>) -> Option<()>
         }
         let mut key = token.as_str().to_owned();
         if !key.starts_with(['{', '%']) {
-            let tail = text[token.end()..].trim_start_matches([' ', '\t', '\u{00a0}']);
+            if key.starts_with(['−', '－']) {
+                key.replace_range(..'−'.len_utf8(), "-");
+            } else if key.starts_with('＋') {
+                key.replace_range(..'＋'.len_utf8(), "+");
+            }
+            let tail = text[token.end()..]
+                .trim_start_matches([' ', '\t', '\u{00a0}', '\u{202f}', '\u{3000}']);
             if tail.starts_with('％')
                 || (tail.starts_with('%') && !tail.starts_with("%s") && !tail.starts_with("%d"))
             {
                 key.push('%');
             } else if let Some(unit) = [
                 "ms", "s", "min", "h", "mm", "cm", "km", "m", "kg", "g", "mg", "ml", "mL", "L",
-                "KB", "MB", "GB", "KiB", "MiB", "GiB", "B", "°C", "°F",
+                "KB", "MB", "GB", "KiB", "MiB", "GiB", "B", "°C", "°F", "℃", "℉",
             ]
             .into_iter()
             .find(|unit| {
                 tail.strip_prefix(unit)
                     .is_some_and(|rest| !rest.starts_with(|c: char| c.is_ascii_alphanumeric()))
             }) {
-                key.push_str(unit);
+                key.push_str(match unit {
+                    "℃" => "°C",
+                    "℉" => "°F",
+                    other => other,
+                });
             }
         }
         *out.entry(key).or_default() += change;
@@ -128,6 +138,20 @@ mod tests {
             [("1.100".into(), 1), ("2g".into(), 1), ("5".into(), 1)]
         );
         assert!(!check("5 ms 2 kg", "2kg 5ms").differs());
+    }
+
+    #[test]
+    fn signs_and_temperature_symbols_retain_their_meaning() {
+        for source in ["−5 °C", "－5℃", "-5\u{202f}°C"] {
+            let changed = check(source, "5°C");
+            assert_eq!(changed.missing, [("-5°C".to_owned(), 1)]);
+            assert_eq!(changed.extra, [("5°C".to_owned(), 1)]);
+            assert!(!check(source, "-5℃").differs());
+        }
+        assert!(check("－5℃", "＋5℃").differs());
+        assert!(!check("＋5 ℉", "+5°F").differs());
+        assert!(check("5℃", "5℉").differs());
+        assert!(!check("5°C", "5℃").differs());
     }
 
     #[test]
