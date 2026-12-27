@@ -10,9 +10,9 @@ thread_local! {
     pub(super) static PROBES: Cell<usize> = const { Cell::new(0) };
 }
 
-struct Sample(PathBuf, Vec<u8>);
+pub(super) struct Sample(PathBuf, Vec<u8>);
 impl Sample {
-    fn new() -> Self {
+    pub(super) fn new() -> Self {
         let root = Path::new(env!("CARGO_MANIFEST_DIR"))
             .parent()
             .unwrap()
@@ -32,7 +32,7 @@ impl Sample {
         save::encode_frame((1, 1, &[1, 2, 3, 255]), false, true, &mut png).unwrap();
         Self(path, png)
     }
-    fn add(&self, n: usize) -> PathBuf {
+    pub(super) fn add(&self, n: usize) -> PathBuf {
         let path = self
             .0
             .join(format!("HN1-{n:020}-20261219000000-region-1-1.png"));

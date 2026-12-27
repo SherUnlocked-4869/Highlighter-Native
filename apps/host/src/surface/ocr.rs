@@ -593,27 +593,47 @@ pub(super) fn history_text(
     h: u32,
     pixels: Vec<u8>,
     cancel: &AtomicBool,
-) -> Result<String, &'static str> {
+) -> Result<(String, bool), &'static str> {
     let lines = Image::gray(w, h, pixels)?.recognize(cancel)?;
+    Ok(index_lines(lines.iter().map(|line| line.text.as_str())))
+}
+
+// Count the separator together with the next scalar. A full index can be
+// complete, and a truncated index can be shorter than 20,000 UTF-16 units.
+fn index_lines<'a>(lines: impl IntoIterator<Item = &'a str>) -> (String, bool) {
     let mut text = String::new();
     let mut units = 0;
     for line in lines {
-        if line.text.trim().is_empty() {
-            continue;
-        }
-        if !text.is_empty() {
-            text.push('\n');
-            units += 1;
-        }
-        for ch in line.text.trim().chars().filter(|ch| *ch != '\0') {
-            units += ch.len_utf16();
+        let mut separator = !text.is_empty();
+        for ch in line.trim().chars().filter(|ch| *ch != '\0') {
+            units += usize::from(separator) + ch.len_utf16();
             if units > 20_000 {
-                return Ok(text.trim_end().to_owned());
+                text.truncate(text.trim_end().len());
+                return (text, true);
+            }
+            if separator {
+                text.push('\n');
+                separator = false;
             }
             text.push(ch);
         }
     }
-    Ok(text)
+    (text, false)
+}
+
+#[test]
+fn history_text_tracks_omission_instead_of_guessing_it_from_length() {
+    let prefix = "a".repeat(19_998);
+    let (exact, cut) = index_lines([&prefix[..], "Z", " ", "\0"]);
+    assert!(!cut);
+    assert_eq!(exact.encode_utf16().count(), 20_000);
+    assert!(exact.ends_with("\nZ"));
+    let (partial, cut) = index_lines([&prefix[..], "😀"]);
+    assert!(cut);
+    assert_eq!(partial, prefix);
+    let longer = "b".repeat(19_999);
+    assert_eq!(index_lines([&longer[..], "Z"]), (longer, true));
+    assert_eq!(index_lines([" \n", "\0", " 沪 ", "😀 "]), ("沪\n😀".into(), false));
 }
 
 fn recognize(image: pin_snapshot::Input, cancel: &AtomicBool) -> Answer {

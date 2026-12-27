@@ -8,6 +8,8 @@ use std::collections::HashMap;
 enum Outcome {
     Hit,
     Miss(u64, Identity),
+    // A miss in known abbreviated input does not exclude longer searches.
+    Limited,
     Unknown,
 }
 
@@ -135,6 +137,13 @@ impl OcrSearch {
                         }
                         match item.check_text(&path, &result.query) {
                             Some((true, _)) => Outcome::Hit,
+                            Some((false, _))
+                                if item
+                                    .ocr_scope
+                                    .is_some_and(|scope| scope.scaled() || scope.truncated) =>
+                            {
+                                Outcome::Limited
+                            }
                             Some((false, (size, id))) => Outcome::Miss(size, id),
                             None => Outcome::Unknown,
                         }

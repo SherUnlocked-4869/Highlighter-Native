@@ -56,6 +56,11 @@ fn dimensions(w: u32, h: u32) -> Result<(u32, u32)> {
 }
 
 impl Image {
+    /// Use the same budget as the recognizer when streaming history PNG rows.
+    pub(crate) fn target_size(w: u32, h: u32) -> Result<(u32, u32)> {
+        dimensions(w, h)
+    }
+
     pub fn bgra(
         w: u32,
         h: u32,

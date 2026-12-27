@@ -75,6 +75,23 @@ fn appending_only_skips_proven_misses_with_the_same_rules() {
 }
 
 #[test]
+fn incomplete_input_is_not_a_reusable_exclusion() {
+    let (_sample, mut items) = library(6);
+    for (i, item) in items.iter_mut().enumerate().take(2) {
+        item.ocr_scope = Some(OcrScope {
+            original: (20, 20),
+            sampled: if i == 0 { (10,10) } else { (20,20) },
+            truncated: i == 1,
+            careful: false,
+        });
+    }
+    let prior = run(&items, "miss", None);
+    let longer = run(&items, "missed", Some(prior));
+    assert_eq!(longer.reads, 2);
+    assert!(!longer.partial());
+}
+
+#[test]
 fn same_name_rewrite_bad_index_cancel_and_root_switch_are_conservative() {
     let (sample, mut items) = library(48);
     let mut gap = run(&items, "demo", None);

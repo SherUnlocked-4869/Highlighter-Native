@@ -2,7 +2,11 @@
 //! in the page's queue, so a restart cannot leave a permanent "running" badge.
 use super::*;
 use std::sync::atomic::{AtomicBool, Ordering};
+mod scope;
 mod search;
+#[cfg(test)]
+mod tests;
+pub use scope::OcrScope;
 pub use search::OcrSearch;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -21,6 +25,41 @@ impl Ocr {
 const HEADER: usize = 24;
 const MAX_BYTES: u64 = HEADER as u64 + 60_000;
 const FAIL: u32 = u32::MAX;
+const GONE: &str = "截图或文字索引已变更，请重新核对";
+static ACTIVE: Mutex<()> = Mutex::new(());
+type Side = Option<(u64, Identity)>;
+
+pub struct OcrDraft {
+    item: Item,
+    before: Side,
+    text: String,
+    scope: OcrScope,
+}
+
+impl OcrDraft {
+    pub fn text(&self) -> &str {
+        &self.text
+    }
+    pub fn scope(&self) -> OcrScope {
+        self.scope
+    }
+}
+
+fn side_identity(side: &Path) -> Result<Side, &'static str> {
+    match stamp(side) {
+        Ok(id) => Ok(Some(id)),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(_) => Err("文字索引无法读取，原文件已保留"),
+    }
+}
+
+fn available(cancel: &AtomicBool) -> Result<(), &'static str> {
+    if cancel.load(Ordering::Acquire) {
+        return Err("已取消");
+    }
+    index_access()
+}
+
 pub fn index_access() -> Result<(), &'static str> {
     if !enabled() {
         return Err("截图历史已关闭，未识别");
@@ -64,9 +103,15 @@ impl Item {
         };
         Some((file, status))
     }
-    pub(super) fn index_status(&self, path: &Path) -> Ocr {
-        self.index_file(path)
-            .map_or(Ocr::Missing, |(_, status)| status)
+    pub(super) fn index_status(&mut self, path: &Path) -> Ocr {
+        self.ocr_scope = None;
+        let Some((file, status)) = self.index_file(path) else {
+            return Ocr::Missing;
+        };
+        if matches!(status, Ocr::Done(_) | Ocr::Empty) {
+            self.ocr_scope = scope::recalled(self, &file);
+        }
+        status
     }
     // The grid reads only the 24-byte header. The body is opened on a
     // background search and discarded after checking this one record.
@@ -93,12 +138,13 @@ impl Item {
         }
         Some((matches_text(&text, query), id))
     }
-    fn recognize(&self, cancel: &AtomicBool) -> Result<String, &'static str> {
-        const SIDE: u32 = 2048;
-        let long = self.width.max(self.height);
-        let scale =
-            |n: u32| ((u64::from(n) * u64::from(long.min(SIDE))) / u64::from(long)).max(1) as u32;
-        let (w, h) = (scale(self.width), scale(self.height));
+    fn recognize(
+        &self,
+        cancel: &AtomicBool,
+        careful: bool,
+    ) -> Result<(String, OcrScope), &'static str> {
+        let original = (self.width, self.height);
+        let (w, h) = scope::dimensions(self.width, self.height, careful)?;
         let mut gray = Vec::with_capacity((w * h) as usize);
         // Average each source rectangle instead of losing thin glyphs to nearest-neighbour sampling.
         let mut sums = vec![0u64; w as usize];
@@ -108,7 +154,7 @@ impl Item {
             if cancel.load(Ordering::Acquire) {
                 return Err(io::ErrorKind::Interrupted.into());
             }
-            if long <= SIDE {
+            if (w, h) == original {
                 gray.extend(rgb.as_chunks::<3>().0.iter().map(|&[r, g, b]| {
                     ((77 * u32::from(r) + 150 * u32::from(g) + 29 * u32::from(b) + 128) >> 8) as u8
                 }));
@@ -138,55 +184,117 @@ impl Item {
             Ok(())
         })
         .map_err(|_| "无法读取历史截图")?;
-        index_access()?;
-        super::super::ocr::history_text(w, h, gray, cancel)
+        available(cancel)?;
+        let (text, truncated) = super::super::ocr::history_text(w, h, gray, cancel)?;
+        Ok((
+            text,
+            OcrScope {
+                original,
+                sampled: (w, h),
+                truncated,
+                careful,
+            },
+        ))
+    }
+
+    fn baseline(&self) -> Result<Side, &'static str> {
+        let _image = self.checked_head().map_err(|_| GONE)?;
+        side_identity(&self.path("ocr").map_err(|_| GONE)?)
+    }
+
+    /// Reread this one flattened head without publishing or changing status.
+    pub fn inspect_text(&self, cancel: &AtomicBool) -> Result<OcrDraft, &'static str> {
+        let _job = ACTIVE.lock().unwrap_or_else(|e| e.into_inner());
+        available(cancel)?;
+        let before = self.baseline()?;
+        let (text, scope) = self.recognize(cancel, true)?;
+        available(cancel)?;
+        if self.baseline()? != before {
+            return Err(GONE);
+        }
+        Ok(OcrDraft {
+            item: self.clone(),
+            before,
+            text,
+            scope,
+        })
+    }
+
+    pub fn accept_text(
+        &mut self,
+        draft: &OcrDraft,
+        cancel: &AtomicBool,
+    ) -> Result<(), &'static str> {
+        let _job = ACTIVE.lock().unwrap_or_else(|e| e.into_inner());
+        available(cancel)?;
+        if !self.same_file(&draft.item) {
+            return Err(GONE);
+        }
+        self.publish_text(draft.before, Some((&draft.text, draft.scope)), cancel)
     }
 
     pub fn index_text(&mut self, cancel: &AtomicBool) -> Result<String, &'static str> {
         // A just-closed page can still be releasing its recognizer.
-        static ACTIVE: Mutex<()> = Mutex::new(());
         let _job = ACTIVE.lock().unwrap_or_else(|e| e.into_inner());
-        const GONE: &str = "截图已删除或变更";
-        index_access()?;
-        if cancel.load(Ordering::Acquire) {
-            return Err("已取消");
+        available(cancel)?;
+        let before = self.baseline()?;
+        let result = self.recognize(cancel, false);
+        available(cancel)?;
+        if let Err(reason) = &result
+            && before.is_some()
+            && !self
+                .index_file(&self.original().ok_or(GONE)?)
+                .is_some_and(|(_, status)| status == Ocr::Failed)
+        {
+            return Err(reason);
         }
+        let value = result
+            .as_ref()
+            .ok()
+            .map(|(text, scope)| (text.as_str(), *scope));
+        self.publish_text(before, value, cancel)?;
+        result.map(|(text, _)| text)
+    }
+
+    fn publish_text(
+        &mut self,
+        before: Side,
+        value: Option<(&str, OcrScope)>,
+        cancel: &AtomicBool,
+    ) -> Result<(), &'static str> {
+        let _image = self.checked_head().map_err(|_| GONE)?;
         let path = self.original().ok_or(GONE)?;
-        let stamp = self.stamp(&path).ok_or(GONE)?;
-        let result = self.recognize(cancel);
-        // A cancelled request must not turn a missing index into a persisted failure.
-        if cancel.load(Ordering::Acquire) {
-            return Err("已取消");
-        }
-        index_access()?;
-        if self.original().as_ref() != Some(&path) || self.stamp(&path) != Some(stamp) {
+        let header = self.stamp(&path).ok_or(GONE)?;
+        let side = path.with_extension("ocr");
+        if side_identity(&side)? != before || cancel.load(Ordering::Acquire) {
             return Err(GONE);
         }
-        let side = path.with_extension("ocr");
-        let count = result
-            .as_ref()
-            .map_or(FAIL, |text| text.encode_utf16().count() as u32);
-        export::file::write_to(side.clone(), |mut out| {
-            out.write_all(&stamp)?;
+        let count = value.map_or(FAIL, |(text, _)| text.encode_utf16().count() as u32);
+        export::file::publish(side.clone(), before.is_some(), |mut out| {
+            out.write_all(&header)?;
             out.write_all(&count.to_le_bytes())?;
-            if let Ok(text) = &result {
+            if let Some((text, _)) = value {
                 out.write_all(text.as_bytes())?;
             }
-            out.flush()
-        })?;
-        // Deletion or normal gallery eviction may race the last rename.
-        if self.stamp(&path) != Some(stamp) {
-            if regular(&side).is_ok() {
-                let _ = fs::remove_file(side);
+            out.flush()?;
+            if cancel.load(Ordering::Acquire)
+                || !self.head_unchanged()
+                || side_identity(&side) != Ok(before)
+            {
+                return Err(io::ErrorKind::Interrupted.into());
             }
-            return Err(GONE);
-        }
+            Ok(())
+        })?;
         self.ocr = match count {
             0 => Ocr::Empty,
             FAIL => Ocr::Failed,
             n => Ocr::Done(n as usize),
         };
-        result
+        self.ocr_scope = value.map(|(_, scope)| scope);
+        if let Some(scope) = self.ocr_scope {
+            scope::remember(self, &side, scope);
+        }
+        Ok(())
     }
 }
 
