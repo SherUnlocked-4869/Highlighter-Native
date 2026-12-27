@@ -192,7 +192,8 @@ impl Page {
                 p.audio.preview_original = true;
                 p.playing = true;
                 let position = p.position_ms;
-                self.player_seek_to(position, cx);
+                let audition = p.audition.take();
+                self.player_seek_part(position, audition, cx);
                 self.start_player_tick(w, cx);
             }
             AudioAction::Preview => (),
@@ -302,6 +303,9 @@ impl Page {
                         .tab_index(0)
                         .on_click(cx.listener(|this, _, _, cx| {
                             if let Some(p) = this.player.as_mut() {
+                                if p.audio.prompt == Some(AudioAction::Preview) && !p.playing {
+                                    p.audition = None;
+                                }
                                 p.audio.prompt = None;
                             }
                             cx.notify();

@@ -4,6 +4,7 @@ mod application;
 mod editor;
 mod library;
 mod markers;
+mod pauses;
 mod playback;
 use playback::player_position;
 mod preflight;
@@ -85,6 +86,8 @@ struct PlayerState {
     annotations: Vec<host_recording::TextAnnotation>,
     annotation_input: Entity<input::TextInput>,
     idle_suggestions: Vec<host_recording::IdleSuggestion>,
+    pauses: Option<pauses::Review>,
+    audition: Option<pauses::Audition>,
     idle_note: Option<String>,
     idle_cancel: Option<AnalysisCancel>,
     idle_task: Option<gpui::Task<()>>,
@@ -108,6 +111,10 @@ impl PlayerState {
     }
 
     fn changed(&mut self) {
+        if self.pauses.as_ref().is_some_and(|r| !r.matches(self)) {
+            self.pauses = None;
+            self.idle_note = Some(pauses::changed().into());
+        }
         self.draft.changed();
     }
     fn plan(&self) -> host_recording::EditData {
@@ -431,6 +438,9 @@ impl Page {
                 if let Some(p) = self.player.as_mut()
                     && p.audio.prompt.take().is_some()
                 {
+                    if !p.playing {
+                        p.audition = None;
+                    }
                     cx.notify();
                     return true;
                 }
@@ -1043,6 +1053,7 @@ impl Page {
         p.idle_cancel = Some(AnalysisCancel(cancel.clone()));
         p.idle_note = None;
         p.idle_suggestions.clear();
+        p.pauses = None;
         let path = p.target.path.clone();
         let id = p.target.id.clone();
         let duration = p.duration_ms;

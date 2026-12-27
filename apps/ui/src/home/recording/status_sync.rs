@@ -376,6 +376,7 @@ impl Page {
             if let Some(p) = self.player.as_mut() {
                 p.idle_cancel = None;
                 p.idle_task = None;
+                p.pauses = None;
                 p.position_ms = player_position(p);
                 p.playing = false;
                 p.play_started = None;

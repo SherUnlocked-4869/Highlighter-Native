@@ -194,6 +194,8 @@ impl Page {
             annotations,
             annotation_input,
             idle_suggestions: Vec::new(),
+            pauses: None,
+            audition: None,
             idle_note: None,
             idle_cancel: None,
             idle_task: None,
@@ -280,6 +282,22 @@ impl Page {
                     }
                     if player.playing {
                         let pos = player_position(player);
+                        if let Some(part) = player.audition {
+                            if ended || pos >= part.range.end {
+                                if let Some(next) = part.after() {
+                                    this.player_seek_part(next.range.start, Some(next), cx);
+                                    return true;
+                                }
+                                player.position_ms = part.range.end;
+                                player.playing = false;
+                                player.play_started = None;
+                                player.stop_preview(cx);
+                            } else {
+                                player.position_ms = pos;
+                            }
+                            cx.notify();
+                            return true;
+                        }
                         match playback_step(&player.timeline, pos, ended) {
                             Some(PlaybackStep::Seek(next)) => {
                                 this.player_seek_to(next, cx);

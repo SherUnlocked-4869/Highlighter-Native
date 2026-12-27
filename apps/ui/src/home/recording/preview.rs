@@ -19,6 +19,7 @@ impl Drop for Preview {
 
 struct Request {
     path: String,
+    source: Option<host_recording::FrameSource>,
     seek: u64,
     end: u64,
     audio: Option<ExportAudio>,
@@ -30,6 +31,7 @@ struct Request {
 
 impl Request {
     fn start(self, cancelled: Arc<AtomicBool>) -> Result<PlayerSession, &'static str> {
+        let _held = self.source.map(|s|s.hold_if_current(&self.path)).transpose()?;
         host_recording::start_player(
             &self.path,
             self.seek,
@@ -51,6 +53,7 @@ impl Request {
 
 impl PlayerState {
     pub(super) fn stop_preview(&mut self, cx: &mut Context<Page>) {
+        self.audition = None;
         self.preview.pending = None;
         if let Some(cancel) = &self.preview.starting {
             cancel.store(true, Ordering::Release);
@@ -117,6 +120,15 @@ impl PlayerState {
 
 impl Page {
     pub(super) fn player_seek_to(&mut self, position_ms: u64, cx: &mut Context<Self>) {
+        self.player_seek_part(position_ms, None, cx);
+    }
+
+    pub(super) fn player_seek_part(
+        &mut self,
+        position_ms: u64,
+        part: Option<pauses::Audition>,
+        cx: &mut Context<Self>,
+    ) {
         let Some(player) = self.player.as_mut() else {
             return;
         };
@@ -137,6 +149,7 @@ impl Page {
             .timeline
             .locate(position_ms.min(player.duration_ms), player.playing);
         player.stop_preview(cx);
+        player.audition = part;
         player.presented = None;
         player.pin_task = None;
         player.position_ms = position;
@@ -144,18 +157,26 @@ impl Page {
         player.play_started = None;
         player.loading = true;
         player.error = None;
+        if part.is_some() && !player.playing {
+            // Keep only the requested range until the existing audio consent
+            // UI decides whether the original mix may be previewed.
+            player.loading = false;
+            cx.notify();
+            return;
+        }
         let picking = player.pick_zoom.is_some();
         player.preview.pending = Some(Request {
             path: player.target.path.clone(),
+            source: part.map(|a|a.source),
             seek: if player.playing {
                 position
             } else {
                 position.min(player.duration_ms.saturating_sub(80))
             },
-            end: player
-                .timeline
-                .continuous_run()
-                .map_or(player.duration_ms, |(_, end)| end),
+            end: part.map_or_else(
+                || player.timeline.continuous_run().map_or(player.duration_ms, |(_, end)| end),
+                |a| a.range.end,
+            ),
             audio,
             canvas: if picking {
                 Default::default()

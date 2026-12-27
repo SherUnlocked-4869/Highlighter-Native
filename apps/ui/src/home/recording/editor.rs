@@ -477,7 +477,11 @@ impl Page {
                             .when(
                                 p.audio.mix.mixed_audio && !p.timeline.clips.is_empty(),
                                 |r| {
-                                    r.child(
+                                    r.child(control("idle-both", platform_win::locale::pick(
+                                        "只找无声且静止", "Silent and still", "只找無聲且靜止"
+                                    ), false).tab_index(0).on_click(cx.listener(
+                                        |this, _, _, cx| this.analyze_pauses(cx)
+                                    ))).child(
                                         control("cut-silence", "一键移除无声停顿", false)
                                             .tab_index(0)
                                             .on_click(cx.listener(|this, _, _, cx| {
@@ -497,6 +501,9 @@ impl Page {
             .when_some(p.idle_note.as_ref(), |d, msg| {
                 d.child(note(platform_win::locale::tr_error(msg)))
             });
+        if let Some(review) = &p.pauses {
+            return panel.child(self.pause_panel(p, review, cx));
+        }
         for (i, span) in p
             .idle_suggestions
             .iter()

@@ -154,6 +154,25 @@ impl Timeline {
         }
     }
 
+    /// A reviewed batch may not silently consume a short remainder or an
+    /// already removed gap. Run the actual subtraction on a copy first.
+    pub(super) fn checked_savings(&self, chosen: &[host_recording::IdleSuggestion]) -> Option<u64> {
+        if chosen.is_empty() {
+            return None;
+        }
+        let mut next = self.clips.clone();
+        let mut expected = 0u64;
+        for span in chosen {
+            let clip = Clip { start: span.start_ms, end: span.end_ms };
+            expected = expected.checked_add(clip.duration())?;
+            Self::subtract(&mut next, clip);
+        }
+        let left = next.iter().map(|c| c.duration()).sum::<u64>();
+        let saved = self.total().checked_sub(left)?;
+        (!next.is_empty() && valid_clips(&next, self.duration) && saved > 0 && saved == expected)
+            .then_some(saved)
+    }
+
     fn apply(
         &mut self,
         cut: Cut,
@@ -253,6 +272,33 @@ impl Timeline {
             }
         }
     }
+}
+
+#[test]
+fn reviewed_savings_match_one_undo_and_do_not_drop_subminimum_remainders() {
+    let span = |start_ms, end_ms| host_recording::IdleSuggestion { start_ms, end_ms };
+    let mut timeline = Timeline::new(8_000, None);
+    let original = timeline.clips.clone();
+    let cuts = [span(180, 2820), span(3280, 7820)];
+    assert_eq!(timeline.checked_savings(&cuts), Some(7180));
+    assert_eq!(timeline.clips, original);
+    assert!(timeline.checked_savings(&[span(80, 3500)]).is_none());
+    assert!(timeline.checked_savings(&[span(0, 8000)]).is_none());
+    assert!(timeline.checked_savings(&[]).is_none());
+    timeline.apply(Cut::SkipAll, 0, &cuts).unwrap();
+    assert_eq!(timeline.total(), 820);
+    assert_eq!(timeline.clips[1], Clip { start: 2820, end: 3280 });
+    assert_eq!(timeline.undo.len(), 1);
+    timeline.apply(Cut::Undo, 0, &[]).unwrap();
+    assert_eq!(timeline.clips, original);
+    timeline.apply(Cut::Redo, 0, &[]).unwrap();
+    assert_eq!(timeline.total(), 820);
+    assert!(timeline.checked_savings(&cuts).is_none());
+
+    let full = Timeline::new(70_000, None);
+    let many = (0..20).map(|i| span(3000*i+180, 3000*i+2820)).collect::<Vec<_>>();
+    assert_eq!(full.checked_savings(&many[..19]), Some(19*2640));
+    assert!(full.checked_savings(&many).is_none());
 }
 
 impl Page {
