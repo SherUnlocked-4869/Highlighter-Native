@@ -42,7 +42,7 @@ pub(super) fn read_tail(path: &Path, offset: u64, limit: usize) -> Option<(Vec<u
     let mut file = fs::File::open(path).ok()?;
     file.seek(SeekFrom::Start(offset)).ok()?;
     let mut bytes = Vec::new();
-    file.read_to_end(&mut bytes).ok()?;
+    file.take(meta.len() - offset + 1).read_to_end(&mut bytes).ok()?;
     if bytes.last() != Some(&b'\n') || offset.checked_add(bytes.len() as u64)? != meta.len() {
         return None;
     }

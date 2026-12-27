@@ -1,7 +1,6 @@
 //! Codex rollout parser. Each file is recomputed from its full contents; the
 //! returned buckets are the file's absolute contribution so a refresh can
 //! replace, never add to, the previous contribution.
-#![allow(dead_code)]
 
 use super::details::{stable_id, ActivityRow, SessionBucket};
 use super::scan::{ParsedFile, ParsedSource};
@@ -11,7 +10,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
-use std::io::Read;
+use std::io::{self, BufRead, BufReader, Read};
 use std::path::Path;
 
 const MAX_USAGE_BASELINES: usize = 32;
@@ -1443,17 +1442,30 @@ fn is_compressed(path: &Path) -> bool {
     name.ends_with(".jsonl.zst") || name.ends_with(".jsonl.zstd")
 }
 
-fn read_log_bytes(path: &Path) -> Result<Vec<u8>, String> {
-    if is_compressed(path) {
-        let file = fs::File::open(path).map_err(|error| format!("无法读取 Codex 会话文件: {error}"))?;
-        let mut decoder = zstd::stream::read::Decoder::new(std::io::BufReader::new(file))
-            .map_err(|error| format!("无法解压 Codex 会话文件: {error}"))?;
-        let mut out = Vec::new();
-        decoder.read_to_end(&mut out).map_err(|error| format!("无法解压 Codex 会话文件: {error}"))?;
-        Ok(out)
-    } else {
-        fs::read(path).map_err(|error| format!("无法读取 Codex 会话文件: {error}"))
+// Keep only the current line in memory. Ask the decoder for at most
+// limit + 1 bytes, including concatenated frames. A partial last line
+// remains visible to the parser but is never used as an append cursor.
+fn feed_log(scan: &mut Checkpoint, reader: impl Read, limit: usize) -> io::Result<(usize, bool)> {
+    let mut input = BufReader::with_capacity(64 * 1024, reader.take(limit as u64 + 1));
+    let mut line = Vec::new();
+    let mut bytes = 0;
+    let mut terminated = false;
+    loop {
+        line.clear();
+        // Do not double a limit-sized Vec just to read the sentinel byte.
+        let room = limit - bytes;
+        if room == 0 {
+            bytes += input.read(&mut [0])?;
+            break;
+        }
+        let n = input.by_ref().take(room as u64).read_until(b'\n', &mut line)?;
+        if n == 0 { break; }
+        bytes += n;
+        terminated = line.last() == Some(&b'\n');
+        if bytes == limit && !input.fill_buf()?.is_empty() { return Ok((limit + 1, false)); }
+        scan.feed(&line);
     }
+    Ok((bytes, terminated))
 }
 
 fn scan_lines(
@@ -1511,23 +1523,20 @@ impl Checkpoint {
 }
 
 pub(crate) fn parse_for_scan(path: &Path) -> Result<ParsedSource, String> {
-    let meta = fs::metadata(path).map_err(|error| format!("无法读取 Codex 会话文件: {error}"))?;
+    parse_with_limit(path, MAX_LOG_BYTES)
+}
+
+fn parse_with_limit(path: &Path, limit: usize) -> Result<ParsedSource, String> {
+    let oversized = || ParsedSource {
+        parsed: ParsedFile { partial: true, ..Default::default() },
+        state: None,
+        offset: None,
+    };
+    let file = fs::File::open(path).map_err(|error| format!("无法读取 Codex 会话文件: {error}"))?;
+    let meta = file.metadata().map_err(|error| format!("无法读取 Codex 会话文件: {error}"))?;
     if !meta.is_file() { return Err("Codex 会话文件不是普通文件".to_owned()); }
-    if !is_compressed(path) && meta.len() > MAX_LOG_BYTES as u64 {
-        return Ok(ParsedSource {
-            parsed: ParsedFile { partial: true, ..Default::default() },
-            state: None,
-            offset: None,
-        });
-    }
-    let bytes = read_log_bytes(path)?;
-    if bytes.len() > MAX_LOG_BYTES {
-        return Ok(ParsedSource {
-            parsed: ParsedFile { partial: true, ..Default::default() },
-            state: None,
-            offset: None,
-        });
-    }
+    let compressed = is_compressed(path);
+    if !compressed && meta.len() > limit as u64 { return Ok(oversized()); }
     let path_text = path.to_string_lossy().into_owned();
     let session_key = codex_session_id_from_path(&path_text).unwrap_or_else(|| path_text.clone());
     let rollout_date = rollout_date_from_path(&path_text);
@@ -1542,12 +1551,20 @@ pub(crate) fn parse_for_scan(path: &Path) -> Result<ParsedSource, String> {
             ..Default::default()
         },
         line_number: 0,
-        partial: bytes.len() > DETAIL_FILE_LIMIT,
+        partial: false,
     };
-    scan.feed(&bytes);
-    let eligible = !is_compressed(path) && bytes.last() == Some(&b'\n');
+    let (bytes, terminated) = if compressed {
+        zstd::stream::read::Decoder::new(file)
+            .and_then(|input| feed_log(&mut scan, input, limit))
+            .map_err(|error| format!("无法解压 Codex 会话文件: {error}"))?
+    } else {
+        feed_log(&mut scan, file, limit).map_err(|error| format!("无法读取 Codex 会话文件: {error}"))?
+    };
+    if bytes > limit { return Ok(oversized()); }
+    scan.partial |= bytes > DETAIL_FILE_LIMIT;
+    let eligible = !compressed && terminated && bytes == meta.len() as usize;
     let state = eligible.then(|| serde_json::to_value(&scan).ok()).flatten();
-    let offset = eligible.then_some(bytes.len() as u64);
+    let offset = eligible.then_some(bytes as u64);
     Ok(ParsedSource { parsed: scan.finish(), state, offset })
 }
 
@@ -1572,6 +1589,7 @@ pub(crate) fn continue_file(
     }
     scan.detail.restore_indexes();
     scan.feed(&bytes);
+    scan.partial |= new_offset > DETAIL_FILE_LIMIT as u64;
     let state = serde_json::to_value(&scan).ok()?;
     Some((scan.finish(), state, new_offset))
 }
@@ -1581,19 +1599,23 @@ pub fn parse_file(path: &Path) -> Result<ParsedFile, String> {
 }
 
 pub fn read_titles(path: &Path) -> Result<BTreeMap<String, String>, String> {
-    let bytes = fs::read(path).map_err(|error| format!("无法读取 Codex 会话索引: {error}"))?;
+    fs::File::open(path)
+        .and_then(|file| title_lines(BufReader::new(file), DETAIL_RECORD_LIMIT))
+        .map_err(|error| format!("无法读取 Codex 会话索引: {error}"))
+}
+
+fn title_lines(mut input: impl BufRead, limit: usize) -> io::Result<BTreeMap<String, String>> {
     let mut titles = BTreeMap::new();
-    let mut start = 0usize;
-    while start < bytes.len() {
-        let end = match bytes[start..].iter().position(|byte| *byte == b'\n') {
-            Some(offset) => start + offset,
-            None => bytes.len(),
-        };
-        let mut content = &bytes[start..end];
-        if content.last() == Some(&b'\r') { content = &content[..content.len() - 1]; }
-        start = if end < bytes.len() { end + 1 } else { bytes.len() };
-        if content.is_empty() { continue; }
-        let Ok(value) = serde_json::from_slice::<Value>(content) else { continue };
+    let mut line = Vec::new();
+    loop {
+        line.clear();
+        let n = input.by_ref().take(limit as u64 + 1).read_until(b'\n', &mut line)?;
+        if n == 0 { break; }
+        if n > limit && !line.ends_with(b"\n") {
+            input.skip_until(b'\n')?;
+            continue;
+        }
+        let Ok(value) = serde_json::from_slice::<Value>(&line) else { continue };
         let Some(id) = value.get("id").and_then(Value::as_str) else { continue };
         let Some(thread_name) = value.get("thread_name").and_then(Value::as_str) else { continue };
         titles.insert(session_id(id), label(thread_name, LABEL_LIMIT));
@@ -1925,6 +1947,38 @@ mod tests {
         assert!(!debug.contains("raw-detail-id"));
         assert!(!debug.contains("C:\\Work"));
         cleanup(&path);
+    }
+
+    #[test]
+    fn multiframe_output_limit_is_checked_before_full_decompression() {
+        let first = json_line(meta("zip", "F:/fixture"));
+        let last = json_line(token_count("2026-03-14T01:15:10Z", 100, 50, 20, 0, 120, None));
+        let mut frames = zstd::encode_all(first.as_bytes(), 1).unwrap();
+        frames.extend(zstd::encode_all(last.as_bytes(), 1).unwrap());
+        let path = temp_log("", "rollout-fixture.jsonl.zst");
+        fs::write(&path, &frames).unwrap();
+        let limit = first.len() + last.len();
+        let exact = parse_with_limit(&path, limit).unwrap();
+        assert!(!exact.parsed.partial);
+        assert_eq!(exact.parsed.buckets[0].totals.total_tokens, 120);
+        assert!(exact.offset.is_none());
+        for limit in [0, first.len(), limit - 1] {
+            let too_large = parse_with_limit(&path, limit).unwrap();
+            assert!(too_large.parsed.partial && too_large.parsed.buckets.is_empty());
+            assert!(too_large.state.is_none());
+        }
+        frames.pop();
+        fs::write(&path, frames).unwrap();
+        assert!(parse_file(&path).is_err());
+        cleanup(&path);
+    }
+
+    #[test]
+    fn title_reader_skips_an_oversized_line_and_preserves_unterminated_last_entry() {
+        let data = format!("{{\"id\":\"a\",\"thread_name\":\"first\"}}\r\n{}\n{{\"id\":\"b\",\"thread_name\":\"last\"}}", "x".repeat(5000));
+        let titles = title_lines(BufReader::with_capacity(13, data.as_bytes()), 64).unwrap();
+        assert_eq!(titles[&session_id("a")], "first");
+        assert_eq!(titles[&session_id("b")], "last");
     }
 
     #[test]

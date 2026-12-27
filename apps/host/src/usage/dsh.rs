@@ -1,4 +1,3 @@
-#![allow(dead_code)]
 //! Passive DeepSeek Harness session-log reader. It never modifies the source
 //! log. Buckets and detail rows are absolute per-file contributions for the
 //! full-file cache in scan.rs.
