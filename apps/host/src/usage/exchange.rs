@@ -786,8 +786,8 @@ pub fn build_report(data: &UsageData, spec: &QuerySpec, app_version: &str, now: 
     }
     rows.sort_by(|left, right| left.day.cmp(&right.day));
 
-    let from = if is_day_key(&daily.from) { daily.from.clone() } else { rows.first().map_or_else(String::new, |row| row.day.clone()) };
-    let to = if is_day_key(&daily.to) { daily.to.clone() } else { rows.last().map_or_else(String::new, |row| row.day.clone()) };
+    let from = if is_day_key(&daily.from) { daily.from } else { rows.first().map_or_else(String::new, |row| row.day.clone()) };
+    let to = if is_day_key(&daily.to) { daily.to } else { rows.last().map_or_else(String::new, |row| row.day.clone()) };
 
     let sources: Vec<String> = if spec.sources.is_empty() {
         Source::ALL.iter().map(|source| source.as_str().to_owned()).collect()
@@ -814,7 +814,7 @@ pub fn build_report(data: &UsageData, spec: &QuerySpec, app_version: &str, now: 
         mode: if price_rows.is_empty() { "none".to_owned() } else { "manual".to_owned() },
         currency: PRICE_CURRENCY.to_owned(),
         unit: PRICE_UNIT.to_owned(),
-        version: if price_rows.is_empty() { None } else { price_table.version.clone() },
+        version: if price_rows.is_empty() { None } else { price_table.version },
         effective_dates: price_rows.iter().any(|row| row.effective_from.is_some()),
         cache_write_rate: if price_rows.iter().any(|row| row.cached_write.is_some()) { "explicit".to_owned() } else { "input".to_owned() },
         table: price_rows,
@@ -1353,19 +1353,17 @@ fn plan_import(report: &Report, existing: &[StoredSnapshot]) -> ImportPreview {
 /// Reads all stored snapshots from snapshots.json, ignores entries with an
 /// invalid id, and returns them newest-importedAt first (original readAll).
 fn read_snapshots(store: &Store) -> Result<Vec<StoredSnapshot>, ExchangeError> {
-    let Some(bytes) = store.snapshots_raw()? else {
+    decode_snapshots(store.snapshots_raw()?)
+}
+
+fn decode_snapshots(raw: Option<Vec<u8>>) -> Result<Vec<StoredSnapshot>, ExchangeError> {
+    let Some(bytes) = raw else {
         return Ok(Vec::new());
     };
     let mut list: Vec<StoredSnapshot> = serde_json::from_slice(&bytes).map_err(|_| ExchangeError::CorruptSnapshots)?;
     list.retain(|snapshot| is_report_id(&snapshot.id));
     list.sort_by(|left, right| right.imported_at.cmp(&left.imported_at));
     Ok(list)
-}
-
-fn write_snapshots(store: &Store, snapshots: &[StoredSnapshot]) -> Result<(), ExchangeError> {
-    let bytes = serde_json::to_vec(snapshots).map_err(|_| ExchangeError::Store(StoreError::Io))?;
-    store.save_snapshots_raw(&bytes)?;
-    Ok(())
 }
 
 /// Validates a report, then compares it against the current snapshots.json.
@@ -1376,16 +1374,26 @@ pub fn preview_import(store: &Store, text: &str) -> Result<ImportPreview, Exchan
     Ok(plan_import(&report, &existing))
 }
 
-/// Re-validates the report, re-reads the current snapshot store and commits
-/// one snapshot atomically through Store::save_snapshots_raw.
+/// Revalidate the report off-lock and serialize the duplicate check and
+/// final write with other imports and clears.
 ///
 /// Order mirrors the original: identical id short-circuits as an idempotent
 /// duplicate (even if the range also overlaps); then any date-range overlap
 /// with a different id is refused; then the 240 snapshot ceiling is enforced.
 pub fn commit_import(store: &Store, text: &str, now: i64) -> Result<ImportCommit, ExchangeError> {
     let report = parse_report(text).map_err(ExchangeError::Report)?;
-    let mut existing = read_snapshots(store)?;
-    let preview = plan_import(&report, &existing);
+    store.update_snapshots(|raw| {
+        let mut existing = decode_snapshots(raw)?;
+        let result = merge_snapshot(&mut existing, &report, now)?;
+        let bytes = if result.imported {
+            Some(serde_json::to_vec(&existing).map_err(|_| StoreError::Io)?)
+        } else { None };
+        Ok((result, bytes))
+    })
+}
+
+fn merge_snapshot(existing: &mut Vec<StoredSnapshot>, report: &Report, now: i64) -> Result<ImportCommit, ExchangeError> {
+    let preview = plan_import(report, existing);
     if preview.duplicate {
         let snapshot = existing.iter().find(|item| item.id == report.snapshot_id).map(StoredSnapshot::meta);
         return Ok(ImportCommit {
@@ -1404,11 +1412,10 @@ pub fn commit_import(store: &Store, text: &str, now: i64) -> Result<ImportCommit
         return Err(ExchangeError::TooManySnapshots);
     }
     let imported_at = format_now_iso(now);
-    let stored = StoredSnapshot::from_report(&report, &imported_at);
+    let stored = StoredSnapshot::from_report(report, &imported_at);
     let meta = stored.meta();
     existing.push(stored);
     existing.sort_by(|left, right| right.imported_at.cmp(&left.imported_at));
-    write_snapshots(store, &existing)?;
     Ok(ImportCommit {
         imported: true,
         duplicate: false,
@@ -1621,6 +1628,29 @@ mod tests {
     }
 
     #[test]
+    fn simultaneous_imports_preserve_distinct_reports_and_commit_duplicates_once() {
+        let temp = TempDir::new("concurrent");
+        let store = temp.store();
+        let now = day_midnight("2026-12-20");
+        let reports: Vec<_> = (1..=4).map(|n| {
+            let day = format!("2026-12-{n:02}");
+            report_text(&UsageData::default(), &day, &day, now)
+        }).collect();
+        let start = std::sync::Barrier::new(8);
+        let imported = std::thread::scope(|scope| {
+            let jobs: Vec<_> = reports.iter().chain(&reports).map(|text| {
+                scope.spawn(|| {
+                    start.wait();
+                    commit_import(&store, text, now).unwrap().imported
+                })
+            }).collect();
+            jobs.into_iter().map(|job| usize::from(job.join().unwrap())).sum::<usize>()
+        });
+        assert_eq!(imported, 4);
+        assert_eq!(list_snapshots(&store).unwrap().len(), 4);
+    }
+
+    #[test]
     fn tampered_snapshot_id_and_content_are_rejected() {
         let data = UsageData::default();
         let now = day_midnight("2026-12-20");
@@ -1673,7 +1703,7 @@ mod tests {
         assert!(!first.duplicate);
         assert_eq!(first.reason, None);
         assert_eq!(first.total_rows, 3);
-        let first_meta = first.snapshot.clone().expect("meta");
+        let first_meta = first.snapshot.expect("meta");
         assert_eq!(first_meta.id, id_a);
         assert_eq!(first_meta.from, "2026-12-09");
         assert_eq!(first_meta.to, "2026-12-11");

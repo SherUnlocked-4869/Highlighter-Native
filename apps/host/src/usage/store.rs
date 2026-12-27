@@ -416,11 +416,20 @@ impl Store {
         read_limited(&self.dir.join(SNAPSHOT_FILE), MAX_SNAPSHOT_BYTES)
     }
 
-    pub fn save_snapshots_raw(&self, bytes: &[u8]) -> Result<(), StoreError> {
+    /// Check the latest snapshot list and publish its replacement under one
+    /// lock. Returning None skips the write for an idempotent import.
+    pub(super) fn update_snapshots<R, E: From<StoreError>>(
+        &self, change: impl FnOnce(Option<Vec<u8>>) -> Result<(R, Option<Vec<u8>>), E>,
+    ) -> Result<R, E> {
         let _guard = LOCK.lock().map_err(|_| StoreError::Io)?;
-        if bytes.len() as u64 > MAX_SNAPSHOT_BYTES { return Err(StoreError::TooLarge); }
-        safe_dir(&self.dir)?;
-        write_atomic(&self.dir.join(SNAPSHOT_FILE), bytes)
+        let path = self.dir.join(SNAPSHOT_FILE);
+        let (result, replacement) = change(read_limited(&path, MAX_SNAPSHOT_BYTES)?)?;
+        if let Some(bytes) = replacement {
+            if bytes.len() as u64 > MAX_SNAPSHOT_BYTES { return Err(StoreError::TooLarge.into()); }
+            safe_dir(&self.dir)?;
+            write_atomic(&path, &bytes)?;
+        }
+        Ok(result)
     }
 }
 
@@ -537,7 +546,7 @@ mod tests {
         store.save(&data).unwrap();
         store.save(&data).unwrap();
         assert!(dir.join("usage.json.bak").exists());
-        store.save_snapshots_raw(b"[]").unwrap();
+        store.update_snapshots(|_| Ok::<_, StoreError>(((), Some(b"[]".to_vec())))).unwrap();
         assert!(dir.join("snapshots.json").exists());
         store.clear_usage().unwrap();
         assert!(!dir.join("usage.json.bak").exists());
