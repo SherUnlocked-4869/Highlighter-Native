@@ -42,24 +42,38 @@ impl CacheGeneration {
 
 fn capacity(result: &QueryResult) -> usize {
     let rows = result.items.capacity() * size_of::<SearchItem>();
-    rows + result.items.iter().map(|i| {
-        i.name.capacity() + i.path.capacity() + i.extension.capacity() + i.full_path.capacity()
-            + i.highlighted_name.capacity() + i.highlighted_path.capacity()
-    }).sum::<usize>()
+    rows + result
+        .items
+        .iter()
+        .map(|i| {
+            i.name.capacity()
+                + i.path.capacity()
+                + i.extension.capacity()
+                + i.full_path.capacity()
+                + i.highlighted_name.capacity()
+                + i.highlighted_path.capacity()
+        })
+        .sum::<usize>()
 }
 
 impl ResultCache {
     fn trim(
-        &mut self, hide: CacheGeneration, current: CacheGeneration,
-        keep: &[QuerySpec], now: Instant,
+        &mut self,
+        hide: CacheGeneration,
+        current: CacheGeneration,
+        keep: &[QuerySpec],
+        now: Instant,
     ) -> Self {
         let mut discarded = Self::default();
-        if hide != current { return discarded; }
+        if hide != current {
+            return discarded;
+        }
         let mut remaining = HIDDEN_LIMIT;
         let mut old = std::mem::take(&mut self.0);
         while let Some(entry) = old.pop_back() {
             // Only examine row capacities in matching batches (at most two).
-            let take = now < entry.2 && keep.contains(&entry.0)
+            let take = now < entry.2
+                && keep.contains(&entry.0)
                 && reserve_bytes(&mut remaining, capacity(&entry.1));
             if take {
                 self.0.push_front(entry);
@@ -71,20 +85,32 @@ impl ResultCache {
     }
 
     pub(super) fn insert_live(
-        &mut self, spec: QuerySpec, result: &QueryResult, now: Instant, current: impl Fn() -> bool,
+        &mut self,
+        spec: QuerySpec,
+        result: &QueryResult,
+        now: Instant,
+        current: impl Fn() -> bool,
     ) {
-        if !current() { return; }
+        if !current() {
+            return;
+        }
         let copy = result.clone();
-        if !current() { return; }
+        if !current() {
+            return;
+        }
         self.insert(spec, copy, now);
         // Hiding does not take the cache lock. If it raced this insertion,
         // withdraw precisely the new item while we still have the lock.
-        if !current() { self.0.pop_back(); }
+        if !current() {
+            self.0.pop_back();
+        }
     }
 }
 
 fn reserve_bytes(remaining: &mut usize, bytes: usize) -> bool {
-    let Some(left) = remaining.checked_sub(bytes) else { return false };
+    let Some(left) = remaining.checked_sub(bytes) else {
+        return false;
+    };
     *remaining = left;
     true
 }
@@ -102,11 +128,20 @@ mod tests {
     }
     fn rows(n: usize, width: usize) -> QueryResult {
         let row = SearchItem {
-            name: "示例.txt".into(), path: "p".repeat(width), extension: "txt".into(),
-            size: 12, modified_at: 1, full_path: format!("{}\\示例.txt", "p".repeat(width)),
-            is_folder: false, highlighted_name: "示例".into(), highlighted_path: "folder".into(),
+            name: "示例.txt".into(),
+            path: "p".repeat(width),
+            extension: "txt".into(),
+            size: 12,
+            modified_at: 1,
+            full_path: format!("{}\\示例.txt", "p".repeat(width)),
+            is_folder: false,
+            highlighted_name: "示例".into(),
+            highlighted_path: "folder".into(),
         };
-        QueryResult { total: n as u32, items: vec![row; n] }
+        QueryResult {
+            total: n as u32,
+            items: vec![row; n],
+        }
     }
     fn bytes(cache: &ResultCache) -> usize {
         cache.0.iter().map(|entry| capacity(&entry.1)).sum()
@@ -127,7 +162,10 @@ mod tests {
             let at = now + Duration::from_millis(age);
             cache.trim(HIDE, HIDE, &keys, at);
             assert_eq!(cache.0.len(), expected);
-            let hits = keys.iter().filter(|key| cache.lookup(key, CachePolicy::Recent, at).is_some()).count();
+            let hits = keys
+                .iter()
+                .filter(|key| cache.lookup(key, CachePolicy::Recent, at).is_some())
+                .count();
             assert_eq!(hits, expected);
             assert!(cache.lookup(&keys[1], CachePolicy::Refresh, at).is_none());
             assert!(cache.lookup(&keys[1], CachePolicy::Recent, at).is_none());
@@ -160,7 +198,12 @@ mod tests {
     #[test]
     fn hidden_cache_pressure_and_release() {
         let now = Instant::now();
-        for (n, batches, width, expected) in [(600, 2, 96, 2), (600, 8, 96, 2), (2000, 24, 96, 2), (2000, 24, 240, 1)] {
+        for (n, batches, width, expected) in [
+            (600, 2, 96, 2),
+            (600, 8, 96, 2),
+            (2000, 24, 96, 2),
+            (2000, 24, 240, 1),
+        ] {
             let mut cache = ResultCache::default();
             let mut keep = Vec::new();
             for i in 0..batches / 2 {
@@ -177,10 +220,14 @@ mod tests {
             drop(removed);
             let release = start.elapsed();
             let after = bytes(&cache);
-            eprintln!("rows={n} batches={batches} width={width} before={before} after={after} trim={trim:?} release={release:?}");
+            eprintln!(
+                "rows={n} batches={batches} width={width} before={before} after={after} trim={trim:?} release={release:?}"
+            );
             assert_eq!(cache.0.len(), expected);
             assert!(after <= HIDDEN_LIMIT);
-            if batches > 2 { assert!(after < before); }
+            if batches > 2 {
+                assert!(after < before);
+            }
             assert_eq!(cache.0.back().unwrap().0, keep[1]);
             cache.trim(HIDE, HIDE, &keep, now + Duration::from_secs(3));
             assert_eq!(bytes(&cache), 0);

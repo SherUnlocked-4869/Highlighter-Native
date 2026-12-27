@@ -254,7 +254,10 @@ mod tests {
 
         // A multi-selection trimmed down to one is still a frozen batch.
         let pending = sample.path.with_file_name("批量剩余.pdf");
-        assert_eq!(pdf_batch::write(&pending, std::slice::from_ref(&sample.item)).unwrap(), 1);
+        assert_eq!(
+            pdf_batch::write(&pending, std::slice::from_ref(&sample.item)).unwrap(),
+            1
+        );
         assert!(fs::read(pending).unwrap().ends_with(b"%%EOF\n"));
     }
 

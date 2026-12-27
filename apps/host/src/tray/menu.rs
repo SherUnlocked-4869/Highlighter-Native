@@ -2,12 +2,11 @@
 //! When pins are grouped, WM_MENUSELECT reports the *child* HMENU.
 use super::*;
 
-fn grouped(n: usize) -> bool { n > 3 }
+fn grouped(n: usize) -> bool {
+    n > 3
+}
 
-pub(in crate) fn append_pins(
-    root: HMENU,
-    pins: &[(u64, HWND, i32, i32)],
-) -> Option<HMENU> {
+pub(crate) fn append_pins(root: HMENU, pins: &[(u64, HWND, i32, i32)]) -> Option<HMENU> {
     let fill = |menu| {
         pins.iter().enumerate().all(|(index, (id, _, w, h))| {
             let label = wide(&platform_win::tr_format!(
@@ -15,7 +14,14 @@ pub(in crate) fn append_pins(
                 "Pin #{id}  ·  {w} × {h}    Exit click-through",
                 "貼圖 #{id}  ·  {w} × {h}    結束穿透"
             ));
-            unsafe { AppendMenuW(menu, MF_STRING, surface::locate::FIRST + index, label.as_ptr()) != 0 }
+            unsafe {
+                AppendMenuW(
+                    menu,
+                    MF_STRING,
+                    surface::locate::FIRST + index,
+                    label.as_ptr(),
+                ) != 0
+            }
         })
     };
     let n = pins.len();
@@ -27,20 +33,22 @@ pub(in crate) fn append_pins(
                 "Exit click-through for one pin ({n})",
                 "結束單張穿透（{n}）"
             ));
-            if fill(child) && unsafe {
-                AppendMenuW(root, MF_POPUP, child as usize, label.as_ptr()) != 0
-            } {
+            if fill(child)
+                && unsafe { AppendMenuW(root, MF_POPUP, child as usize, label.as_ptr()) != 0 }
+            {
                 // The parent now owns the child until DestroyMenu(root).
                 return Some(child);
             }
-            unsafe { DestroyMenu(child); }
+            unsafe {
+                DestroyMenu(child);
+            }
         }
     }
     // Also preserves the old direct commands if a child could not be attached.
     fill(root).then_some(root)
 }
 
-pub(in crate) fn keyboard_invocation(message: u32, version4: bool, packed: usize) -> bool {
+pub(crate) fn keyboard_invocation(message: u32, version4: bool, packed: usize) -> bool {
     message == KEY_SELECT
         || (version4 && message == WM_CONTEXTMENU && coordinates(packed).is_none())
 }
@@ -49,13 +57,15 @@ fn cancelled_here(keyboard: bool, action: i32, host: HWND, foreground: HWND) -> 
     keyboard && action == 0 && !host.is_null() && host == foreground
 }
 
-pub(in crate) fn return_focus(hwnd: HWND, keyboard: bool, action: i32) {
+pub(crate) fn return_focus(hwnd: HWND, keyboard: bool, action: i32) {
     if !cancelled_here(keyboard, action, hwnd, unsafe { GetForegroundWindow() }) {
         return;
     }
     let icon = STATE.with_borrow(|s| s.show_tray.then_some(s.icon));
     if let Some(icon) = icon {
-        unsafe { Shell_NotifyIconW(NIM_SETFOCUS, &icon); }
+        unsafe {
+            Shell_NotifyIconW(NIM_SETFOCUS, &icon);
+        }
     }
 }
 
@@ -76,7 +86,9 @@ fn only_keyboard_cancellation_with_the_host_still_in_front_returns_focus() {
 fn keep_frequent_pin_counts_flat_and_the_rest_in_one_row() {
     // Allocate menu objects only. No window, shell icon or visible popup.
     for (n, expected) in [(0usize, 0), (1, 1), (3, 3), (4, 1), (8, 1)] {
-        let pins: Vec<_> = (0..n).map(|i| (i as u64 + 1, null_mut(), 320, 240)).collect();
+        let pins: Vec<_> = (0..n)
+            .map(|i| (i as u64 + 1, null_mut(), 320, 240))
+            .collect();
         unsafe {
             let root = CreatePopupMenu();
             assert!(!root.is_null());
@@ -89,7 +101,10 @@ fn keep_frequent_pin_counts_flat_and_the_rest_in_one_row() {
                 assert_eq!(root, owner);
             }
             for i in 0..n {
-                assert_eq!(GetMenuItemID(owner, i as i32) as usize, surface::locate::FIRST + i);
+                assert_eq!(
+                    GetMenuItemID(owner, i as i32) as usize,
+                    surface::locate::FIRST + i
+                );
             }
             assert_ne!(DestroyMenu(root), 0);
         }

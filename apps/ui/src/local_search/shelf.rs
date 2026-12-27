@@ -1,12 +1,15 @@
 //! Session-only file basket. A selection outlives a query, never the panel.
 //! A queued copy keeps the clipboard generation from the actual user action.
 mod view;
-pub(super) use view::button;
 use super::*;
-use crate::{clipboard::encode_file_list, file_drag::{self, CopyTarget, DropOutcome}};
+use crate::{
+    clipboard::encode_file_list,
+    file_drag::{self, CopyTarget, DropOutcome},
+};
 use gpui::{AppContext, Focusable};
 use highlighter_host::local_search::FileVersion;
 use std::sync::atomic::{AtomicBool, Ordering};
+pub(super) use view::button;
 
 #[derive(Clone)]
 pub(super) struct Entry<T = FileVersion> {
@@ -34,13 +37,16 @@ fn add<T>(entries: &mut Vec<Entry<T>>, item: Entry<T>) -> Result<(), &'static st
 // If any file has changed, release every acquired handle without delivering
 // even a prefix of the selection. Continue to collect all offending rows.
 fn checked<T, G>(
-    entries: &[Entry<T>], stop: &AtomicBool,
+    entries: &[Entry<T>],
+    stop: &AtomicBool,
     mut verify: impl FnMut(&Entry<T>) -> Option<G>,
 ) -> Result<Vec<G>, Vec<usize>> {
     let mut guards = Vec::with_capacity(entries.len());
     let mut failed = Vec::new();
     for (i, item) in entries.iter().enumerate() {
-        if stop.load(Ordering::Acquire) { return Err(Vec::new()); }
+        if stop.load(Ordering::Acquire) {
+            return Err(Vec::new());
+        }
         if let Some(guard) = verify(item) {
             guards.push(guard);
         } else {
@@ -69,9 +75,13 @@ pub(super) struct Shelf {
 }
 
 impl Shelf {
-    pub(super) fn revision(&self) -> u64 { self.revision }
+    pub(super) fn revision(&self) -> u64 {
+        self.revision
+    }
 
-    pub(super) fn open(&self) -> bool { self.open }
+    pub(super) fn open(&self) -> bool {
+        self.open
+    }
 
     fn invalidate(&mut self) {
         self.revision = self.revision.wrapping_add(1);
@@ -122,7 +132,13 @@ impl Shelf {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Command { Stage(usize), Copy, Cancel, Close, Consume }
+enum Command {
+    Stage(usize),
+    Copy,
+    Cancel,
+    Close,
+    Consume,
+}
 
 #[derive(Default)]
 struct Shortcuts {
@@ -144,7 +160,9 @@ impl Shortcuts {
             // One Escape must not also close the list or hide the window.
             "escape" if held => Command::Consume,
             // Preview obscures the Cancel control and takes the Escape key.
-            "space" if plain && !self.open && self.active.is_some() && (self.busy || held) => Command::Consume,
+            "space" if plain && !self.open && self.active.is_some() && (self.busy || held) => {
+                Command::Consume
+            }
             _ => return None,
         };
         Some(if held { Command::Consume } else { command })
@@ -152,16 +170,25 @@ impl Shortcuts {
 }
 
 impl Drop for Shelf {
-    fn drop(&mut self) { self.cancel(); }
+    fn drop(&mut self) {
+        self.cancel();
+    }
 }
 
 impl Search {
     pub(super) fn basket_click(&self, revision: u64, clicks: usize) -> bool {
-        self.names.is_none() && self.preview.is_none() && self.reclaim_task.is_none()
+        self.names.is_none()
+            && self.preview.is_none()
+            && self.reclaim_task.is_none()
             && self.shelf.accepts(revision, clicks)
     }
 
-    pub(super) fn check_current_name(&mut self, index: usize, w: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn check_current_name(
+        &mut self,
+        index: usize,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if self.shelf.work.is_some() {
             return self.basket_message(Err("正在核对文件，请稍候"), cx);
         }
@@ -188,13 +215,19 @@ impl Search {
     fn remove_from_basket(&mut self, remove: impl Fn(&Entry) -> bool, cx: &mut Context<Self>) {
         self.shelf.cancel();
         Arc::make_mut(&mut self.shelf.entries).retain(|entry| !remove(entry));
-        if self.shelf.entries.is_empty() { self.shelf.close_list(); }
+        if self.shelf.entries.is_empty() {
+            self.shelf.close_list();
+        }
         self.basket_message(Ok(tr("已从暂存列表移除，原文件不变").to_owned()), cx);
     }
 
     pub(super) fn stage(&mut self, index: usize, cx: &mut Context<Self>) {
-        if self.searching || self.shelf.dragging { return; }
-        let Some(item) = self.results.get(index).filter(|i| !i.is_folder) else { return };
+        if self.searching || self.shelf.dragging {
+            return;
+        }
+        let Some(item) = self.results.get(index).filter(|i| !i.is_folder) else {
+            return;
+        };
         let path = item.full_path.clone();
         if self.shelf.entries.iter().any(|e| e.path == path) {
             return self.remove_from_basket(|e| e.path == path, cx);
@@ -206,21 +239,32 @@ impl Search {
         let stop = self.shelf.start(false);
         self.basket_message(Ok(tr("正在核对文件，请稍候").into()), cx);
         cx.spawn(async move |this, cx| {
-            let result = cx.background_spawn(async move {
-                FileVersion::capture(&path, size, modified)
-                    .map(|version| Entry { path, version, invalid: false })
-            }).await;
+            let result = cx
+                .background_spawn(async move {
+                    FileVersion::capture(&path, size, modified).map(|version| Entry {
+                        path,
+                        version,
+                        invalid: false,
+                    })
+                })
+                .await;
             let _ = this.update(cx, |s, cx| {
-                if !s.shelf.finish(&stop) { return; }
-                let result = result.and_then(|entry| add(Arc::make_mut(&mut s.shelf.entries), entry));
+                if !s.shelf.finish(&stop) {
+                    return;
+                }
+                let result =
+                    result.and_then(|entry| add(Arc::make_mut(&mut s.shelf.entries), entry));
                 s.basket_message(result.map(|_| tr("已暂存，隐藏 60 秒后清空").into()), cx);
             });
-        }).detach();
+        })
+        .detach();
     }
 
     fn send_basket(&mut self, drag: bool, w: &mut Window, cx: &mut Context<Self>) {
         let entries = self.shelf.entries.clone();
-        if entries.is_empty() || self.shelf.work.is_some() || self.shelf.dragging { return; }
+        if entries.is_empty() || self.shelf.work.is_some() || self.shelf.dragging {
+            return;
+        }
         let target = if drag {
             None
         } else {
@@ -234,23 +278,30 @@ impl Search {
         cx.spawn_in(w, async move |this, cx| {
             let list = entries.clone();
             let cancel = stop.clone();
-            let checked = cx.background_spawn(async move {
-                checked(&list, &cancel, |item| item.version.check(&item.path).ok())
-            }).await;
+            let checked = cx
+                .background_spawn(async move {
+                    checked(&list, &cancel, |item| item.version.check(&item.path).ok())
+                })
+                .await;
             let Ok(Some(guards)) = this.update_in(cx, |s, w, cx| {
-                if !s.shelf.finish(&stop) || !Arc::ptr_eq(&entries, &s.shelf.entries)
-                    || !w.is_window_active() || s.reclaim_task.is_some()
+                if !s.shelf.finish(&stop)
+                    || !Arc::ptr_eq(&entries, &s.shelf.entries)
+                    || !w.is_window_active()
+                    || s.reclaim_task.is_some()
                 {
                     return None;
                 }
                 match checked {
                     Ok(guards) => {
-                        for item in Arc::make_mut(&mut s.shelf.entries) { item.invalid = false; }
+                        for item in Arc::make_mut(&mut s.shelf.entries) {
+                            item.invalid = false;
+                        }
                         s.shelf.dragging = drag;
                         Some(guards)
                     }
                     Err(failed) => {
-                        for (i, item) in Arc::make_mut(&mut s.shelf.entries).iter_mut().enumerate() {
+                        for (i, item) in Arc::make_mut(&mut s.shelf.entries).iter_mut().enumerate()
+                        {
                             item.invalid = failed.contains(&i);
                         }
                         s.press = None;
@@ -259,19 +310,27 @@ impl Search {
                         None
                     }
                 }
-            }) else { return };
+            }) else {
+                return;
+            };
             let files = paths(&entries);
             let n = files.len();
             // Native OLE pumps messages. Do not hold a GPUI entity borrow
             // while another program is handling the drag.
             let result = if let Some(target) = target {
-                target.files(&files).map(|_| platform_win::tr_format!(
-                    "已复制 {n} 个文件", "Copied {n} files", "已複製 {n} 個檔案"
-                ))
+                target.files(&files).map(|_| {
+                    platform_win::tr_format!(
+                        "已复制 {n} 个文件",
+                        "Copied {n} files",
+                        "已複製 {n} 個檔案"
+                    )
+                })
             } else if drag_button_held() {
                 file_drag::drag_files(&files).map(|outcome| match outcome {
                     DropOutcome::Copied => platform_win::tr_format!(
-                        "目标已接受 {n} 个文件", "Target accepted {n} files", "目標已接受 {n} 個檔案"
+                        "目标已接受 {n} 个文件",
+                        "Target accepted {n} files",
+                        "目標已接受 {n} 個檔案"
                     ),
                     DropOutcome::Cancelled => tr("已取消拖放，暂存保留").into(),
                     DropOutcome::Rejected => tr("目标未接受，暂存保留").into(),
@@ -282,14 +341,24 @@ impl Search {
             drop(guards);
             let _ = this.update(cx, |s, cx| {
                 s.shelf.dragging = false;
-                if drag && s.reclaim_task.is_some() { s.schedule_reclaim(cx); }
+                if drag && s.reclaim_task.is_some() {
+                    s.schedule_reclaim(cx);
+                }
                 s.basket_message(result, cx);
             });
-        }).detach();
+        })
+        .detach();
     }
 
-    pub(super) fn shelf_key(&mut self, e: &KeyDownEvent, w: &mut Window, cx: &mut Context<Self>) -> bool {
-        if self.preview.is_some() { return false; }
+    pub(super) fn shelf_key(
+        &mut self,
+        e: &KeyDownEvent,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if self.preview.is_some() {
+            return false;
+        }
         let keys = Shortcuts {
             open: self.shelf.open,
             busy: self.shelf.work.is_some(),
@@ -327,13 +396,24 @@ mod tests {
     use super::*;
 
     fn item(path: &str) -> Entry<u32> {
-        Entry { path: path.to_owned(), version: 1, invalid: false }
+        Entry {
+            path: path.to_owned(),
+            version: 1,
+            invalid: false,
+        }
     }
 
     #[test]
     fn one_keypress_can_only_stage_or_copy_once_even_after_the_check_finishes() {
-        let mut keys = Shortcuts { active: Some(2), ..Default::default() };
-        let mods = gpui::Modifiers { control: true, shift: true, ..Default::default() };
+        let mut keys = Shortcuts {
+            active: Some(2),
+            ..Default::default()
+        };
+        let mods = gpui::Modifiers {
+            control: true,
+            shift: true,
+            ..Default::default()
+        };
         assert_eq!(keys.action("a", mods, false), Some(Command::Stage(2)));
         keys.populated = true;
         assert_eq!(keys.action("c", mods, false), Some(Command::Copy));
@@ -350,7 +430,11 @@ mod tests {
 
     #[test]
     fn space_cannot_hide_cancel_while_waiting_for_a_file_check() {
-        let mut keys = Shortcuts { active: Some(1), busy: true, ..Default::default() };
+        let mut keys = Shortcuts {
+            active: Some(1),
+            busy: true,
+            ..Default::default()
+        };
         let m = gpui::Modifiers::default();
         assert_eq!(keys.action("space", m, false), Some(Command::Consume));
         assert_eq!(keys.action("escape", m, false), Some(Command::Cancel));
@@ -392,9 +476,17 @@ mod tests {
     #[test]
     fn ordered_selections_are_independent_of_the_query_and_all_or_nothing() {
         let mut list = Vec::new();
-        let names = [r"C:\A\合同.pdf", r"C:\B\合同.pdf", r"C:\图\1.jpg", r"C:\图\2.jpg",
-            r"C:\报价.xlsx", r"C:\附录.txt"];
-        for path in names { add(&mut list, item(path)).unwrap(); }
+        let names = [
+            r"C:\A\合同.pdf",
+            r"C:\B\合同.pdf",
+            r"C:\图\1.jpg",
+            r"C:\图\2.jpg",
+            r"C:\报价.xlsx",
+            r"C:\附录.txt",
+        ];
+        for path in names {
+            add(&mut list, item(path)).unwrap();
+        }
         assert!(add(&mut list, item(names[2])).is_err());
         assert_eq!(paths(&list), names);
         let stop = AtomicBool::new(false);
@@ -410,10 +502,14 @@ mod tests {
     #[test]
     fn never_truncate_the_drop_block_or_publish_a_cancelled_selection() {
         let mut list = Vec::new();
-        for i in 0..128 { add(&mut list, item(&format!("C:\\{i}"))).unwrap(); }
+        for i in 0..128 {
+            add(&mut list, item(&format!("C:\\{i}"))).unwrap();
+        }
         assert!(add(&mut list, item("C:\\129")).is_err());
         list.clear();
-        for i in 0..3 { add(&mut list, item(&format!("C:\\{i}{}", "a".repeat(32_761)))).unwrap(); }
+        for i in 0..3 {
+            add(&mut list, item(&format!("C:\\{i}{}", "a".repeat(32_761)))).unwrap();
+        }
         assert!(add(&mut list, item(&format!("C:\\4{}", "a".repeat(32_761)))).is_err());
         assert_eq!(list.len(), 3);
         let mut shelf = Shelf::default();

@@ -32,7 +32,9 @@ pub(super) struct Diagnosis {
 
 impl Diagnosis {
     pub(super) fn warning(self) -> bool {
-        self.unsaved || self.group_size > 1 || matches!(self.state, State::Invalid | State::Unregistered)
+        self.unsaved
+            || self.group_size > 1
+            || matches!(self.state, State::Invalid | State::Unregistered)
     }
 
     fn summary(self) -> String {
@@ -65,8 +67,11 @@ impl Diagnosis {
     }
 
     pub(super) fn describe(self) -> String {
-        if self.group_size > 1 { format!("{} · {}", self.summary(), self.details()) }
-        else { self.details() }
+        if self.group_size > 1 {
+            format!("{} · {}", self.summary(), self.details())
+        } else {
+            self.details()
+        }
     }
 }
 
@@ -81,7 +86,10 @@ impl<'a> Snapshot<'a> {
         if disconnected || states & 64 == 0 || keys.iter().any(|v| v & ANSWERED == 0) {
             return None;
         }
-        Some(Self { keys, paused: states & 128 != 0 })
+        Some(Self {
+            keys,
+            paused: states & 128 != 0,
+        })
     }
 
     fn at(self, i: usize) -> Diagnosis {
@@ -98,14 +106,21 @@ impl<'a> Snapshot<'a> {
         } else {
             State::Active
         };
-        let group_size = if code == 0 { 0 } else {
+        let group_size = if code == 0 {
+            0
+        } else {
             self.keys.iter().filter(|&&v| v as u32 == code).count()
         };
-        Diagnosis { state, group_size, unsaved: raw & UNSAVED != 0 }
+        Diagnosis {
+            state,
+            group_size,
+            unsaved: raw & UNSAVED != 0,
+        }
     }
 
     fn problems(self) -> Vec<QuickCommand> {
-        quick_commands().map(|(_, row)| row)
+        quick_commands()
+            .map(|(_, row)| row)
             .filter(|row| index(row.0).is_some_and(|i| self.at(i).warning()))
             .collect()
     }
@@ -120,8 +135,12 @@ impl<'a> Snapshot<'a> {
     }
 
     fn target(self, i: usize, clicked: usize) -> Option<&'static str> {
-        if !self.at(i).warning() { return None; }
-        self.related(i).find(|(_, row)| row.0 == clicked).map(|(_, row)| row.1)
+        if !self.at(i).warning() {
+            return None;
+        }
+        self.related(i)
+            .find(|(_, row)| row.0 == clicked)
+            .map(|(_, row)| row.1)
     }
 }
 
@@ -138,66 +157,115 @@ impl Home {
         self.key_snapshot().map(|s| s.at(i))
     }
 
-    pub(in crate::home) fn shortcut_filters(&self, cx: &mut Context<Self>) -> (Div, Option<Vec<QuickCommand>>) {
-        let bar = div().flex().items_center().gap(px(10.)).flex_wrap().flex_none().text_size(px(13.));
+    pub(in crate::home) fn shortcut_filters(
+        &self,
+        cx: &mut Context<Self>,
+    ) -> (Div, Option<Vec<QuickCommand>>) {
+        let bar = div()
+            .flex()
+            .items_center()
+            .gap(px(10.))
+            .flex_wrap()
+            .flex_none()
+            .text_size(px(13.));
         let Some(snapshot) = self.key_snapshot() else {
             self.picker.close();
-            let status = if self.settings_sync.reading() { tr("读取中…") } else { tr("无法读取快捷键") };
+            let status = if self.settings_sync.reading() {
+                tr("读取中…")
+            } else {
+                tr("无法读取快捷键")
+            };
             return (bar.child(status), Some(Vec::new()));
         };
         let rows = snapshot.problems();
         let n = rows.len();
-        if n == 0 { self.picker.close(); }
+        if n == 0 {
+            self.picker.close();
+        }
         let only = self.shortcut_issues;
         let count = platform_win::tr_format!("需处理 {n}", "{n} need attention", "需處理 {n}");
         let show_all = pick("显示全部", "Show all", "顯示全部");
-        let clear = pick("没有需要处理的快捷键", "No shortcut issues", "沒有需要處理的快速鍵");
-        let action = if only { show_all.into() } else { count.clone().into() };
+        let clear = pick(
+            "没有需要处理的快捷键",
+            "No shortcut issues",
+            "沒有需要處理的快速鍵",
+        );
+        let action = if only {
+            show_all.into()
+        } else {
+            count.clone().into()
+        };
         let bar = bar
-            .child(action_button("shortcut-issues", action, only, self.recording.is_none())
-                .aria_selected(only)
-                .on_click(cx.listener(|s, _, _, cx| {
-                    if s.recording.is_some() || !s.shortcuts_readable() { return; }
-                    s.picker.close();
-                    s.shortcut_issues = !s.shortcut_issues;
-                    s.quick_scroll[SHORTCUTS_TAB].set_offset(gpui::point(px(0.), px(0.)));
-                    s.highlight = None;
-                    cx.notify();
-                })))
+            .child(
+                action_button("shortcut-issues", action, only, self.recording.is_none())
+                    .aria_selected(only)
+                    .on_click(cx.listener(|s, _, _, cx| {
+                        if s.recording.is_some() || !s.shortcuts_readable() {
+                            return;
+                        }
+                        s.picker.close();
+                        s.shortcut_issues = !s.shortcut_issues;
+                        s.quick_scroll[SHORTCUTS_TAB].set_offset(gpui::point(px(0.), px(0.)));
+                        s.highlight = None;
+                        cx.notify();
+                    })),
+            )
             .when(only && n > 0, |bar| bar.child(count))
             .when(n == 0, |bar| bar.child(clear))
-            .when(n > 0, |bar| bar.child(pick(
-                "展开问题可查看状态或定位同键命令",
-                "Expand an issue to check status or locate a shared shortcut",
-                "展開問題可檢視狀態或定位同鍵命令",
-            )));
+            .when(n > 0, |bar| {
+                bar.child(pick(
+                    "展开问题可查看状态或定位同键命令",
+                    "Expand an issue to check status or locate a shared shortcut",
+                    "展開問題可檢視狀態或定位同鍵命令",
+                ))
+            });
         (bar, only.then_some(rows))
     }
 
-    pub(in crate::home) fn shortcut_problem(&self, cmd: usize, cx: &mut Context<Self>) -> Option<Stateful<Div>> {
+    pub(in crate::home) fn shortcut_problem(
+        &self,
+        cmd: usize,
+        cx: &mut Context<Self>,
+    ) -> Option<Stateful<Div>> {
         let snapshot = self.key_snapshot()?;
         let i = index(cmd)?;
         let problem = snapshot.at(i);
-        if !problem.warning() { return None; }
+        if !problem.warning() {
+            return None;
+        }
         let code = self.keys[i] as u32;
         let text = problem.describe();
         Some(self.picker.button(
-            format!("shortcut-issue-{cmd}"), text, problem.summary(), pick(104., 124., 104.),
-            self.recording.is_none(), None,
-            || snapshot.related(i).map(|(j, row)| {
-                let description = format!("{} · {}", tr(row.1), snapshot.at(j).details());
-                (Some(row.0.to_string()), description)
-            }).collect(),
+            format!("shortcut-issue-{cmd}"),
+            text,
+            problem.summary(),
+            pick(104., 124., 104.),
+            self.recording.is_none(),
+            None,
+            || {
+                snapshot
+                    .related(i)
+                    .map(|(j, row)| {
+                        let description = format!("{} · {}", tr(row.1), snapshot.at(j).details());
+                        (Some(row.0.to_string()), description)
+                    })
+                    .collect()
+            },
             move |s: &mut Home, choice, w, cx| {
-                if s.recording.is_some() || s.keys[i] as u32 != code { return; }
-                let Some(clicked) = choice.and_then(|v| v.parse().ok()) else { return };
+                if s.recording.is_some() || s.keys[i] as u32 != code {
+                    return;
+                }
+                let Some(clicked) = choice.and_then(|v| v.parse().ok()) else {
+                    return;
+                };
                 if let Some(name) = s.key_snapshot().and_then(|keys| keys.target(i, clicked)) {
                     // Stay on this page. Do not navigate through save/recording
                     // logic, and do not activate the command or its key field.
                     s.shortcut_issues = false;
                     s.highlight_hit(0, SHORTCUTS_TAB, name, w, cx);
                 }
-            }, cx,
+            },
+            cx,
         ))
     }
 }
@@ -244,7 +312,12 @@ mod tests {
     #[test]
     fn pause_masks_only_registration_and_an_absent_host_is_not_a_page_of_errors() {
         let mut keys = [ANSWERED; KEY_COMMANDS.len()];
-        assert!(Snapshot::read(64, false, &keys).unwrap().problems().is_empty());
+        assert!(
+            Snapshot::read(64, false, &keys)
+                .unwrap()
+                .problems()
+                .is_empty()
+        );
         keys[0] |= F2 | UNREGISTERED;
         keys[1] |= F3 | UNSAVED;
         let live = Snapshot::read(64, false, &keys).unwrap();
@@ -253,7 +326,10 @@ mod tests {
         assert_eq!(paused.at(0).state, State::Paused);
         assert_eq!(paused.problems().len(), 1);
         keys[2] |= F2;
-        assert_eq!(Snapshot::read(192, false, &keys).unwrap().problems().len(), 3);
+        assert_eq!(
+            Snapshot::read(192, false, &keys).unwrap().problems().len(),
+            3
+        );
         assert!(Snapshot::read(64, true, &keys).is_none());
         assert!(Snapshot::read(0, false, &keys).is_none());
         keys[0] = F2;

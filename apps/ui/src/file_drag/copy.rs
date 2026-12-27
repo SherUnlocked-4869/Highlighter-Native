@@ -54,7 +54,10 @@ impl CopyTarget {
             if panel.is_null() || GetForegroundWindow() != panel {
                 return Err(CHANGED);
             }
-            Ok(Self { panel, before: (GetClipboardSequenceNumber(), GetClipboardOwner()) })
+            Ok(Self {
+                panel,
+                before: (GetClipboardSequenceNumber(), GetClipboardOwner()),
+            })
         }
     }
 
@@ -73,7 +76,11 @@ impl CopyTarget {
         if path.is_empty() || path.contains('\0') {
             return Err("无效的文件路径");
         }
-        let bytes: Vec<_> = path.encode_utf16().chain([0]).flat_map(u16::to_le_bytes).collect();
+        let bytes: Vec<_> = path
+            .encode_utf16()
+            .chain([0])
+            .flat_map(u16::to_le_bytes)
+            .collect();
         self.publish(13, &bytes) // CF_UNICODETEXT
     }
 
@@ -84,9 +91,14 @@ impl CopyTarget {
         unsafe {
             write(
                 || OpenClipboard(owner) != 0,
-                || ready(owner, GetForegroundWindow(), GetOpenClipboardWindow(), || {
-                    platform_win::clipboard_unchanged(self.before)
-                }),
+                || {
+                    ready(
+                        owner,
+                        GetForegroundWindow(),
+                        GetOpenClipboardWindow(),
+                        || platform_win::clipboard_unchanged(self.before),
+                    )
+                },
                 || EmptyClipboard() != 0,
                 || {
                     policy.publish(owner, || {
@@ -106,7 +118,10 @@ impl CopyTarget {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::{cell::RefCell, ptr::{null_mut, without_provenance_mut}};
+    use std::{
+        cell::RefCell,
+        ptr::{null_mut, without_provenance_mut},
+    };
 
     #[test]
     fn lost_focus_or_opened_by_a_different_window_never_continues() {
@@ -140,7 +155,9 @@ mod tests {
                 fail != code
             };
             let result = write(
-                || step('o'), || step('v'), || step('e'),
+                || step('o'),
+                || step('v'),
+                || step('e'),
                 || step('p').then_some(()).ok_or("publish failed"),
                 || step('c'),
             );

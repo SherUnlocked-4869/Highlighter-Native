@@ -17,7 +17,9 @@ pub(super) enum Problem {
 }
 
 fn device_name(stem: &str, include_app_rules: bool) -> bool {
-    let port = stem.strip_prefix("COM").or_else(|| stem.strip_prefix("LPT"));
+    let port = stem
+        .strip_prefix("COM")
+        .or_else(|| stem.strip_prefix("LPT"));
     matches!(stem, "CON" | "AUX" | "PRN" | "NUL")
         || port.is_some_and(|v| v.chars().count() == 1 && "123456789¹²³".contains(v))
         || (include_app_rules && (matches!(stem, "CONIN$" | "CONOUT$") || port == Some("0")))
@@ -25,20 +27,40 @@ fn device_name(stem: &str, include_app_rules: bool) -> bool {
 
 fn problems(name: &str) -> Vec<Problem> {
     use Problem::*;
-    if name.is_empty() { return vec![Empty]; }
+    if name.is_empty() {
+        return vec![Empty];
+    }
     let mut issues = Vec::new();
-    if name.contains(['\\', '/']) { issues.push(Separator); }
-    if name.chars().any(|c| c <= '\u{1f}' || "<>:\"|?*".contains(c)) { issues.push(Forbidden); }
-    if name.ends_with([' ', '.']) { issues.push(Trailing); }
-    let stem = name.split('.').next().unwrap_or_default().trim_end_matches(' ').to_ascii_uppercase();
+    if name.contains(['\\', '/']) {
+        issues.push(Separator);
+    }
+    if name
+        .chars()
+        .any(|c| c <= '\u{1f}' || "<>:\"|?*".contains(c))
+    {
+        issues.push(Forbidden);
+    }
+    if name.ends_with([' ', '.']) {
+        issues.push(Trailing);
+    }
+    let stem = name
+        .split('.')
+        .next()
+        .unwrap_or_default()
+        .trim_end_matches(' ')
+        .to_ascii_uppercase();
     if device_name(&stem, false) {
         issues.push(Reserved);
     } else if device_name(stem.trim_end(), true) {
         // The app's attachment filter also trims Unicode whitespace.
         issues.push(AppDevice);
     }
-    if name.chars().any(|c| c > '\u{1f}' && c.is_control()) { issues.push(AppControl); }
-    if name.contains(char::REPLACEMENT_CHARACTER) { issues.push(Uncertain); }
+    if name.chars().any(|c| c > '\u{1f}' && c.is_control()) {
+        issues.push(AppControl);
+    }
+    if name.contains(char::REPLACEMENT_CHARACTER) {
+        issues.push(Uncertain);
+    }
     issues
 }
 
@@ -51,16 +73,24 @@ pub(super) enum Destination {
 
 impl Destination {
     pub(super) fn parse(value: &str) -> Self {
-        if value.is_empty() { return Self::None; }
+        if value.is_empty() {
+            return Self::None;
+        }
         let bytes = value.as_bytes();
-        if bytes.len() < 3 || !bytes[0].is_ascii_alphabetic() || &bytes[1..3] != b":\\"
+        if bytes.len() < 3
+            || !bytes[0].is_ascii_alphabetic()
+            || &bytes[1..3] != b":\\"
             || value.encode_utf16().take(TRIAL_LIMIT + 1).count() > TRIAL_LIMIT
         {
             return Self::Unsupported;
         }
         let tail = &value[3..];
-        if !tail.is_empty() && tail.strip_suffix('\\').unwrap_or(tail)
-            .split('\\').any(|part| !problems(part).is_empty())
+        if !tail.is_empty()
+            && tail
+                .strip_suffix('\\')
+                .unwrap_or(tail)
+                .split('\\')
+                .any(|part| !problems(part).is_empty())
         {
             return Self::Unsupported;
         }
@@ -69,8 +99,11 @@ impl Destination {
 
     /// Includes the separator and the terminal NUL used by legacy Win32 APIs.
     pub(super) fn units(self, row: &Row) -> Option<usize> {
-        if let Self::Prefix(prefix) = self { Some(prefix + row.wide.len() + 1) }
-        else { None }
+        if let Self::Prefix(prefix) = self {
+            Some(prefix + row.wide.len() + 1)
+        } else {
+            None
+        }
     }
 }
 
@@ -83,13 +116,16 @@ pub(super) enum Collision {
 }
 
 fn compare(a: &[u16], b: &[u16]) -> Collision {
-    if a.is_empty() || b.is_empty() { return Collision::Different; }
-    if a == b { return Collision::Same; }
+    if a.is_empty() || b.is_empty() {
+        return Collision::Different;
+    }
+    if a == b {
+        return Collision::Same;
+    }
     // Use ordinal Windows casing. Linguistic collation and Unicode lowercase
     // mappings need not match the system's file name comparison.
-    let result = unsafe {
-        CompareStringOrdinal(a.as_ptr(), a.len() as i32, b.as_ptr(), b.len() as i32, 1)
-    };
+    let result =
+        unsafe { CompareStringOrdinal(a.as_ptr(), a.len() as i32, b.as_ptr(), b.len() as i32, 1) };
     match result {
         CSTR_EQUAL => Collision::Possible,
         0 => Collision::Unknown,
@@ -109,11 +145,14 @@ pub(super) struct Row {
 impl Row {
     pub(super) fn next(&self, index: usize, kind: Collision) -> Option<usize> {
         let n = self.links.len();
-        (1..n).map(|offset| (index + offset) % n).find(|&i| self.links[i] == kind)
+        (1..n)
+            .map(|offset| (index + offset) % n)
+            .find(|&i| self.links[i] == kind)
     }
 
     pub(super) fn warning(&self, destination: Destination) -> bool {
-        !self.problems.is_empty() || self.links.iter().any(|&v| v != Collision::Different)
+        !self.problems.is_empty()
+            || self.links.iter().any(|&v| v != Collision::Different)
             || destination.units(self).is_some_and(|units| units > 260)
     }
 }
@@ -122,15 +161,21 @@ pub(super) struct Draft(pub(super) Vec<Row>);
 
 impl Draft {
     pub(super) fn new(paths: &[String]) -> Option<Self> {
-        if paths.is_empty() || paths.len() > 128 { return None; }
+        if paths.is_empty() || paths.len() > 128 {
+            return None;
+        }
         let mut draft = Self(Vec::with_capacity(paths.len()));
         for path in paths {
             let start = path.rfind(['\\', '/']).map_or(0, |i| i + 1);
             let (folder, name) = path.split_at(start);
             let wide = encode(name)?;
             let mut row = Row {
-                original: name.to_owned(), trial: name.to_owned(), folder: folder.to_owned(),
-                problems: problems(name), wide, links: vec![Collision::Different; paths.len()],
+                original: name.to_owned(),
+                trial: name.to_owned(),
+                folder: folder.to_owned(),
+                problems: problems(name),
+                wide,
+                links: vec![Collision::Different; paths.len()],
             };
             let i = draft.0.len();
             for (j, previous) in draft.0.iter_mut().enumerate() {
@@ -146,14 +191,22 @@ impl Draft {
     // Re-evaluate only the pairs involving the edited row. File order and
     // original names never change, including on a failed or cancelled edit.
     pub(super) fn edit(&mut self, index: usize, value: &str) -> bool {
-        let Some(row) = self.0.get_mut(index) else { return false };
-        if value == row.trial { return true; }
-        let Some(wide) = encode(value) else { return false };
+        let Some(row) = self.0.get_mut(index) else {
+            return false;
+        };
+        if value == row.trial {
+            return true;
+        }
+        let Some(wide) = encode(value) else {
+            return false;
+        };
         row.wide = wide;
         row.trial = value.to_owned();
         row.problems = problems(value);
         for j in 0..self.0.len() {
-            if index == j { continue; }
+            if index == j {
+                continue;
+            }
             let outcome = compare(&self.0[index].wide, &self.0[j].wide);
             self.0[index].links[j] = outcome;
             self.0[j].links[index] = outcome;
@@ -174,7 +227,11 @@ mod tests {
     #[test]
     fn conflicts_are_bidirectional_and_trial_edits_never_change_the_source_paths() {
         use Collision::*;
-        let paths = [r"C:\A\Report.pdf".into(), r"D:\B\report.pdf".into(), r"E:\C\Report.pdf".into()];
+        let paths = [
+            r"C:\A\Report.pdf".into(),
+            r"D:\B\report.pdf".into(),
+            r"E:\C\Report.pdf".into(),
+        ];
         let mut group = Draft::new(&paths).unwrap();
         assert_eq!(group.0[0].next(0, Possible), Some(1));
         assert_eq!(group.0[0].next(0, Same), Some(2));
@@ -199,8 +256,11 @@ mod tests {
     fn ordinal_matches_do_not_silently_normalize_unicode_spelling() {
         use Collision::*;
         let mut rows = Draft::new(&[
-            r"A:\a\Résumé".into(), r"B:\b\RÉSUMÉ".into(), "C:\\c\\Re\u{301}sume\u{301}".into(),
-        ]).unwrap();
+            r"A:\a\Résumé".into(),
+            r"B:\b\RÉSUMÉ".into(),
+            "C:\\c\\Re\u{301}sume\u{301}".into(),
+        ])
+        .unwrap();
         assert_eq!(rows.0[0].next(0, Possible), Some(1));
         assert_eq!(rows.0[0].next(0, Same), None);
         assert!(!rows.0[2].warning(Destination::None));
@@ -212,10 +272,25 @@ mod tests {
     #[test]
     fn names_and_the_apps_todo_import_policy_have_separate_warnings() {
         use Problem::*;
-        for name in ["NUL.tar.gz", "cOm¹.txt", "LPT²", "COM³.bak", "con .txt", "PRN", "AuX"] {
+        for name in [
+            "NUL.tar.gz",
+            "cOm¹.txt",
+            "LPT²",
+            "COM³.bak",
+            "con .txt",
+            "PRN",
+            "AuX",
+        ] {
             assert_eq!(problems(name), [Reserved], "{name}");
         }
-        for name in ["COM0", "LPT0.log", "CONOUT$", "conin$.txt", "CON\u{a0}.txt", "COM1\u{3000}.txt"] {
+        for name in [
+            "COM0",
+            "LPT0.log",
+            "CONOUT$",
+            "conin$.txt",
+            "CON\u{a0}.txt",
+            "COM1\u{3000}.txt",
+        ] {
             assert_eq!(problems(name), [AppDevice], "{name}");
         }
         for name in [".env", ".config.json", "COM10", "LPT00", "合同📎.pdf"] {
@@ -236,8 +311,20 @@ mod tests {
     fn only_ordinary_absolute_directories_get_a_legacy_length_estimate() {
         use Destination::*;
         assert_eq!(Destination::parse(""), None);
-        for value in [r"D:", r"C:\\", r"D:\temp\\", r"C:\..\x", r"\\server\share", r"\\?\C:\",
-            r"C:\nul.x", r"D:/x", r"C:\doc.", r"C:\A\\B", "C:\\a\0b", "D:\\a "] {
+        for value in [
+            r"D:",
+            r"C:\\",
+            r"D:\temp\\",
+            r"C:\..\x",
+            r"\\server\share",
+            r"\\?\C:\",
+            r"C:\nul.x",
+            r"D:/x",
+            r"C:\doc.",
+            r"C:\A\\B",
+            "C:\\a\0b",
+            "D:\\a ",
+        ] {
             assert_eq!(Destination::parse(value), Unsupported, "{value}");
         }
         for dir in [r"D:\目标", r"D:\目标\"] {

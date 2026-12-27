@@ -16,19 +16,28 @@ pub enum JsonLayout {
 fn decode(bytes: &[u8], truncated: bool) -> Option<(String, bool)> {
     if matches!(bytes, [0xff, 0xfe, ..] | [0xfe, 0xff, ..]) {
         let (pairs, tail) = bytes[2..].as_chunks::<2>();
-        let mut words: Vec<_> = pairs.iter().map(|&pair| {
-            if bytes[0] == 0xff { u16::from_le_bytes(pair) } else { u16::from_be_bytes(pair) }
-        }).collect();
+        let mut words: Vec<_> = pairs
+            .iter()
+            .map(|&pair| {
+                if bytes[0] == 0xff {
+                    u16::from_le_bytes(pair)
+                } else {
+                    u16::from_be_bytes(pair)
+                }
+            })
+            .collect();
         if truncated && matches!(words.last().copied(), Some(0xd800..=0xdbff)) {
             words.pop();
         }
         let mut lossy = false;
-        let mut text: String = char::decode_utf16(words).map(|c| {
-            c.unwrap_or_else(|_| {
-                lossy = true;
-                char::REPLACEMENT_CHARACTER
+        let mut text: String = char::decode_utf16(words)
+            .map(|c| {
+                c.unwrap_or_else(|_| {
+                    lossy = true;
+                    char::REPLACEMENT_CHARACTER
+                })
             })
-        }).collect();
+            .collect();
         if !tail.is_empty() && !truncated {
             lossy = true;
             text.push(char::REPLACEMENT_CHARACTER);
@@ -75,7 +84,8 @@ fn pretty(input: &str, limit: usize) -> JsonLayout {
                 depth = depth.saturating_sub(1);
             }
             let opening = matches!(previous, Some('[' | '{'));
-            let padding = if (closing || opening || previous == Some(',')) && !(opening && closing) {
+            let padding = if (closing || opening || previous == Some(',')) && !(opening && closing)
+            {
                 1 + 2 * depth
             } else if previous == Some(':') {
                 1
@@ -120,7 +130,11 @@ fn pretty(input: &str, limit: usize) -> JsonLayout {
 
 pub(super) fn read(reader: impl Read, kind: &'static str, preview: Preview) -> Preview {
     let mut bytes = Vec::with_capacity((preview.size as usize).min(PREVIEW_TEXT_MAX) + 1);
-    if reader.take(PREVIEW_TEXT_MAX as u64 + 1).read_to_end(&mut bytes).is_err() {
+    if reader
+        .take(PREVIEW_TEXT_MAX as u64 + 1)
+        .read_to_end(&mut bytes)
+        .is_err()
+    {
         return preview.unreadable();
     }
     let truncated = bytes.len() > PREVIEW_TEXT_MAX;
@@ -140,7 +154,15 @@ pub(super) fn read(reader: impl Read, kind: &'static str, preview: Preview) -> P
     } else {
         JsonLayout::Unavailable
     };
-    Preview { kind, text, truncated, normalized, lossy, json, ..preview }
+    Preview {
+        kind,
+        text,
+        truncated,
+        normalized,
+        lossy,
+        json,
+        ..preview
+    }
 }
 
 #[cfg(test)]
@@ -148,7 +170,14 @@ mod tests {
     use super::*;
 
     fn json(input: &[u8]) -> Preview {
-        read(input, "json", Preview { ok: true, ..Default::default() })
+        read(
+            input,
+            "json",
+            Preview {
+                ok: true,
+                ..Default::default()
+            },
+        )
     }
 
     #[test]
@@ -156,7 +185,10 @@ mod tests {
         let raw = r#"{"id":"A","id":"B","n":18446744073709551617,"v":1.2300e+45,"s":"a b ,:[{ \" \u0041 \\","empty":[{},[]]}"#;
         let result = json(raw.as_bytes());
         assert_eq!(result.text, raw);
-        assert_eq!(result.json, JsonLayout::Ready(r#"{
+        assert_eq!(
+            result.json,
+            JsonLayout::Ready(
+                r#"{
   "id": "A",
   "id": "B",
   "n": 18446744073709551617,
@@ -166,11 +198,20 @@ mod tests {
     {},
     []
   ]
-}"#.into()));
-        assert_eq!(pretty(" [ 1e9999 ] ", 64), JsonLayout::Ready("[\n  1e9999\n]".into()));
+}"#
+                .into()
+            )
+        );
+        assert_eq!(
+            pretty(" [ 1e9999 ] ", 64),
+            JsonLayout::Ready("[\n  1e9999\n]".into())
+        );
         assert_eq!(pretty("[1,]", 64), JsonLayout::Invalid);
         assert_eq!(pretty("true false", 64), JsonLayout::Invalid);
-        assert_eq!(pretty(r#""中文""#, 4), JsonLayout::Ready(r#""中文""#.into()));
+        assert_eq!(
+            pretty(r#""中文""#, 4),
+            JsonLayout::Ready(r#""中文""#.into())
+        );
         assert_eq!(pretty(r#""中文""#, 3), JsonLayout::TooLong);
         let nested = format!("{}{}", "[".repeat(129), "]".repeat(129));
         assert_eq!(pretty(&nested, PREVIEW_TEXT_MAX), JsonLayout::TooDeep);
@@ -202,10 +243,20 @@ mod tests {
     #[test]
     fn encoding_loss_and_clipped_characters_are_distinct() {
         assert_eq!(decode(b"\xef\xbb\xbfhi", false), Some(("hi".into(), false)));
-        assert_eq!(decode(&[0xff,0xfe,b'A',0,b'B',0], false), Some(("AB".into(), false)));
-        assert_eq!(decode(&[0xfe,0xff,0,b'A',0,b'B'], false), Some(("AB".into(), false)));
+        assert_eq!(
+            decode(&[0xff, 0xfe, b'A', 0, b'B', 0], false),
+            Some(("AB".into(), false))
+        );
+        assert_eq!(
+            decode(&[0xfe, 0xff, 0, b'A', 0, b'B'], false),
+            Some(("AB".into(), false))
+        );
         assert!(decode(b"a\0b", false).is_none());
-        for bytes in [&b"X\xe4\xb8"[..], &[0xff,0xfe,b'X',0,0,0xd8], &[0xfe,0xff,0,b'X',0xd8]] {
+        for bytes in [
+            &b"X\xe4\xb8"[..],
+            &[0xff, 0xfe, b'X', 0, 0, 0xd8],
+            &[0xfe, 0xff, 0, b'X', 0xd8],
+        ] {
             assert_eq!(decode(bytes, true), Some(("X".into(), false)));
             assert!(decode(bytes, false).unwrap().1);
         }
