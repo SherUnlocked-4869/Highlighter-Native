@@ -266,18 +266,21 @@ pub fn discover(source: Source, env: &ScanEnv) -> Discovery {
     }
 }
 
-pub fn file_stamp(source: Source, path: &Path) -> Option<String> {
-    let stamp = |p: &Path| -> Option<String> {
-        let meta = fs::metadata(p).ok()?;
-        let modified = meta.modified().ok()?.duration_since(UNIX_EPOCH).ok()?;
-        Some(format!("{}:{}:{}", meta.len(), modified.as_secs(), modified.subsec_nanos()))
-    };
-    let mut value = stamp(path)?;
+fn metadata_stamp(meta: &fs::Metadata) -> Option<String> {
+    let modified = meta.modified().ok()?.duration_since(UNIX_EPOCH).ok()?;
+    Some(format!("{}:{}:{}", meta.len(), modified.as_secs(), modified.subsec_nanos()))
+}
+
+fn file_stamp(source: Source, path: &Path, meta: &fs::Metadata) -> Option<String> {
+    let mut value = metadata_stamp(meta)?;
     if source == Source::Opencode {
-        let wal = PathBuf::from(format!("{}-wal", path.to_string_lossy()));
-        let shm = PathBuf::from(format!("{}-shm", path.to_string_lossy()));
-        value.push('|'); value.push_str(stamp(&wal).as_deref().unwrap_or("0"));
-        value.push('|'); value.push_str(stamp(&shm).as_deref().unwrap_or("0"));
+        for suffix in ["-wal", "-shm"] {
+            let mut sidecar = path.as_os_str().to_owned();
+            sidecar.push(suffix);
+            let stamp = fs::metadata(sidecar).ok().and_then(|m| metadata_stamp(&m));
+            value.push('|');
+            value.push_str(stamp.as_deref().unwrap_or("0"));
+        }
     }
     Some(value)
 }
@@ -401,17 +404,12 @@ pub fn scan_source(
     now: i64,
     progress: &mut dyn FnMut(ScanProgress),
 ) -> Result<ScanReport, StoreError> {
-    let snapshot = store.load()?;
+    let mut cache = store.load()?.cache.remove(&source).unwrap_or_default();
     let discovery = discover(source, env);
     let total = discovery.files.len();
-    let source_bytes: u64 = discovery.files.iter()
-        .filter_map(|path| fs::metadata(path).ok())
-        .map(|meta| meta.len())
-        .sum();
-    let status_size = (discovery.state == SourceState::Ok).then_some(source_bytes);
     let discovery_status = |last_error: Option<String>| SourceStatus {
         state: discovery.state, detected: discovery.detected, readable: discovery.readable,
-        files: total as u64, size_bytes: status_size, last_scan_at: Some(now),
+        files: total as u64, size_bytes: None, last_scan_at: Some(now),
         last_error: last_error.or_else(|| discovery.error.clone()),
         detail: discovery.detail.clone(),
         coverage_start_at: discovery.coverage_start_at,
@@ -442,44 +440,42 @@ pub fn scan_source(
             incremental: 0, bytes_read: 0, partial: true, error: discovery.error,
         });
     }
-    let cache = snapshot.cache.get(&source).cloned().unwrap_or_default();
+    let mut source_bytes = 0u64;
     let mut files = BTreeMap::new();
     let mut parsed_count = 0usize;
     let mut reused_count = 0usize;
     let mut incremental_count = 0usize;
     let mut bytes_read_total = 0u64;
     let mut partial = false;
-    let mut errors: Vec<String> = Vec::new();
-    let mut saw_meta = false;
+    let mut error_summary = None;
     for (index, path) in discovery.files.iter().enumerate() {
         progress(ScanProgress { source: Some(source), done: index, total });
         let key = file_key(path);
-        let stamp = file_stamp(source, path).unwrap_or_default();
-        let previous = cache.files.get(&key).cloned();
-        if let Some(previous) = &previous && !previous.stamp.is_empty() && previous.stamp == stamp {
-            if previous.partial { partial = true; }
-            files.insert(key, previous.clone());
-            reused_count += 1;
-            continue;
-        }
+        let meta = fs::metadata(path).ok();
+        let size = meta.as_ref().map_or(0, fs::Metadata::len);
+        source_bytes = source_bytes.saturating_add(size);
+        let stamp = meta.as_ref().and_then(|m| file_stamp(source, path, m)).unwrap_or_default();
+        let previous = match cache.files.remove(&key) {
+            Some(file) if !stamp.is_empty() && file.stamp == stamp => {
+                partial |= file.partial;
+                files.insert(key, file);
+                reused_count += 1;
+                continue;
+            }
+            previous => previous,
+        };
         let mut file_read = 0u64;
         let mut outcome: Option<(ParsedFile, Option<FileCursor>, usize)> = None;
         if matches!(source, Source::Codex | Source::Dsh)
             && let Some(prev) = &previous
             && let Some(cursor) = &prev.cursor
             && let Some(state) = &cursor.state
-            && let Ok(meta) = fs::metadata(path)
+            && let Some(meta) = &meta
             && meta.is_file()
             && let Some(window_read) = verify_cursor(path, cursor, meta.len())
         {
-            let previous_parsed = ParsedFile {
-                buckets: prev.buckets.clone(),
-                sessions: prev.sessions.clone(),
-                activities: prev.activities.clone(),
-                partial: prev.partial,
-            };
             let continued = match source {
-                Source::Codex => codex::continue_file(path, cursor.offset, state, &previous_parsed),
+                Source::Codex => codex::continue_file(path, cursor.offset, state, &prev.buckets),
                 Source::Dsh => dsh::continue_file(path, cursor.offset, state),
                 _ => None,
             };
@@ -503,17 +499,19 @@ pub fn scan_source(
                             cursor
                         });
                     }
-                    file_read += fs::metadata(path).map_or(0, |meta| meta.len());
+                    file_read += size;
                     outcome = Some((parsed, cursor, 0));
                 }
                 Err(error) => {
                     partial = true;
-                    errors.push(error);
+                    error_summary.get_or_insert(error);
                     if let Some(mut previous) = previous {
                         previous.partial = true;
                         previous.cursor = None;
-                        files.insert(key.clone(), previous);
+                        previous.stamp.clear();
+                        files.insert(key, previous);
                     }
+                    continue;
                 }
             }
         }
@@ -522,7 +520,6 @@ pub fn scan_source(
             incremental_count += incremental;
             bytes_read_total += file_read;
             if parsed.partial { partial = true; }
-            if !parsed.sessions.is_empty() || !parsed.activities.is_empty() { saw_meta = true; }
             files.insert(key, CachedFile {
                 stamp, buckets: parsed.buckets, sessions: parsed.sessions,
                 activities: parsed.activities, partial: parsed.partial, cursor,
@@ -530,23 +527,36 @@ pub fn scan_source(
         }
     }
     progress(ScanProgress { source: Some(source), done: total, total });
-    let mut next_cache = SourceCache { files, titles: cache.titles.clone(), titles_stamp: cache.titles_stamp.clone() };
+    cache.files = files;
     if source == Source::Codex {
-        let index_path = layout(env).codex_root.join("session_index.jsonl");
-        let index_stamp = file_stamp(Source::Codex, &index_path);
-        if index_stamp.is_some() && index_stamp != next_cache.titles_stamp {
-            match codex::read_titles(&index_path) {
-                Ok(titles) => {
-                    next_cache.titles = titles;
-                    next_cache.titles_stamp = index_stamp;
+        let index = layout(env).codex_root.join("session_index.jsonl");
+        match fs::metadata(&index) {
+            Ok(meta) => {
+                let stamp = metadata_stamp(&meta);
+                if stamp.is_none() || cache.titles_stamp != stamp {
+                    match codex::read_titles(&index) {
+                        Ok(titles) => {
+                            cache.titles = titles;
+                            cache.titles_stamp = stamp;
+                        }
+                        Err(error) => {
+                            partial = true;
+                            error_summary.get_or_insert(error);
+                        }
+                    }
                 }
-                Err(error) => { partial = true; errors.push(error); }
+            }
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                cache.titles.clear();
+                cache.titles_stamp = None;
+            }
+            Err(_) => {
+                partial = true;
+                error_summary.get_or_insert_with(|| "无法读取 Codex 会话索引".to_owned());
             }
         }
     }
-    let _ = saw_meta;
     let cutoff = retention_cutoff(now);
-    let error_summary = if errors.is_empty() { None } else { Some(errors[0].clone()) };
     let state = discovery.state;
     let report = ScanReport {
         source, state, files: total, parsed: parsed_count, reused: reused_count,
@@ -555,9 +565,9 @@ pub fn scan_source(
     };
     let coverage = discovery.coverage_start_at;
     store.update(|data| {
-        data.cache.insert(source, next_cache);
+        data.cache.insert(source, cache);
         data.sources.insert(source, SourceStatus {
-            state, detected: true, readable: true, files: total as u64, size_bytes: status_size,
+            state, detected: true, readable: true, files: total as u64, size_bytes: Some(source_bytes),
             last_scan_at: Some(now),
             last_error: error_summary, detail: if partial { Some("partial".to_owned()) } else { None },
             coverage_start_at: coverage,
@@ -644,6 +654,42 @@ mod tests {
         let data = store.load().unwrap();
         assert_eq!(data.details.status[&Source::Dsh], DetailStatus::Partial);
         assert_eq!(details().status, DetailStatus::Ready);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn cached_rollout_survives_failed_reparse_and_retries_after_repair() {
+        let root = temp_root();
+        let dir = root.join(".codex/sessions");
+        fs::create_dir_all(&dir).unwrap();
+        let index = root.join(".codex/session_index.jsonl");
+        fs::write(&index, r#"{"id":"cached","thread_name":"Fixture title"}"#).unwrap();
+        let path = dir.join("rollout-2026-03-14-cached.jsonl.zst");
+        let lines = [
+            json!({"timestamp":"2026-03-14T01:15:00Z","type":"session_meta","payload":{"id":"cached"}}),
+            token_count("2026-03-14T01:15:10Z", 100, 50, 20, 0, 120, (100, 50, 20, 0, 120)),
+        ].map(|v| v.to_string()).join("\n") + "\n";
+        let bytes = zstd::encode_all(lines.as_bytes(), 1).unwrap();
+        fs::write(&path, &bytes).unwrap();
+        let env = ScanEnv::sample(&root);
+        let store = Store::at(root.join("usage"));
+        let now = time::days_from_civil(2026, 3, 16).unwrap() * time::DAY_SECS;
+        let scan = || scan_source(&store, Source::Codex, &env, now, &mut |_| {}).unwrap();
+        assert_eq!(scan().parsed, 1);
+        assert_eq!(store.load().unwrap().details.sessions[0].title, "Fixture title");
+        fs::remove_file(index).unwrap();
+        assert_eq!(scan().reused, 1);
+        assert_ne!(store.load().unwrap().details.sessions[0].title, "Fixture title");
+        fs::write(&path, b"broken").unwrap();
+        assert!(scan().partial);
+        let data = store.load().unwrap();
+        assert_eq!(data.totals().total_tokens, 120);
+        assert!(data.cache[&Source::Codex].files.values().next().unwrap().stamp.is_empty());
+        fs::write(path, bytes).unwrap();
+        assert_eq!(scan().parsed, 1);
+        let data = store.load().unwrap();
+        assert_eq!(data.details.status[&Source::Codex], DetailStatus::Ready);
+        assert_eq!(data.totals().total_tokens, 120);
         fs::remove_dir_all(root).unwrap();
     }
 

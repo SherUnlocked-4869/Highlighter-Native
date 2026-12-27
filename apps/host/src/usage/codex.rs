@@ -1558,11 +1558,11 @@ pub(crate) fn continue_file(
     path: &Path,
     offset: u64,
     state: &Value,
-    previous: &ParsedFile,
+    previous_buckets: &[Bucket],
 ) -> Option<(ParsedFile, Value, u64)> {
     let (bytes, new_offset) = super::scan::read_tail(path, offset, MAX_LOG_BYTES)?;
     let mut scan = Checkpoint::deserialize(state).ok()?;
-    for bucket in &previous.buckets {
+    for bucket in previous_buckets {
         if bucket.source == Source::Codex {
             scan.bucket.buckets
                 .entry((bucket.hour_start, bucket.model.clone()))
