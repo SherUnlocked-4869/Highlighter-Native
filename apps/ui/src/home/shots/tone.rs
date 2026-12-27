@@ -103,6 +103,9 @@ impl Gallery {
     pub(super) fn exit_tone(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         self.release_tone(Some(w), cx);
         self.message.clear();
+        // The focused color control disappears with this footer. Keep Esc
+        // and version navigation attached to the original preview.
+        w.focus(&self.focus, cx);
         cx.notify();
     }
 
@@ -116,7 +119,7 @@ impl Gallery {
         }
     }
 
-    fn enable_tone(&mut self, cx: &mut Context<Self>) {
+    fn enable_tone(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         if self.busy {
             return;
         }
@@ -128,6 +131,7 @@ impl Gallery {
             nearby: true,
             ..Default::default()
         });
+        w.focus(&self.focus, cx);
         self.redraw_tone(cx);
     }
 

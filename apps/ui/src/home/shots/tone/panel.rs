@@ -56,7 +56,7 @@ impl Gallery {
                         .h(px(26.))
                         .px_2()
                         .text_size(px(12.))
-                        .on_click(cx.listener(|this, _, _, cx| this.enable_tone(cx))),
+                        .on_click(cx.listener(|this, _, w, cx| this.enable_tone(w, cx))),
                     )
                 });
         };
