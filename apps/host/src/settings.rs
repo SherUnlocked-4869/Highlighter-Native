@@ -127,6 +127,20 @@ fn startup_command() -> Option<Vec<u16>> {
         .collect();
     (line.len() <= 260).then_some(line)
 }
+
+#[test]
+fn startup_opens_the_native_tray_without_display_flags() {
+    let exe = std::env::current_exe().unwrap();
+    let mut command = std::ffi::OsString::from("\"");
+    command.push(exe.with_file_name("highlighter-host.exe"));
+    command.push("\" --start-to-tray");
+    let expected: Vec<_> = command.encode_wide().chain([0]).collect();
+    assert_eq!(
+        startup_command(),
+        (expected.len() <= 260).then_some(expected)
+    );
+}
+
 pub fn auto_start() -> bool {
     let Some(command) = startup_command() else {
         return false;

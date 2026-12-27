@@ -64,6 +64,24 @@ fn normalize(value: &str) -> io::Result<PathBuf> {
     Ok(path.components().collect())
 }
 
+#[test]
+fn managed_folders_exclude_original_app_roots_and_descendants() {
+    for value in [
+        r"C:\Highlighter",
+        r"D:\Apps\HIGHlighter\images",
+        r"\\?\D:\AppData\Highlighter-Snowshot\images",
+        r"C:/Apps/highlighter/cache",
+    ] {
+        assert_eq!(
+            normalize(value).unwrap_err().kind(),
+            io::ErrorKind::InvalidInput,
+            "{value}"
+        );
+    }
+    assert!(normalize(r"D:\Apps\Highlighter-Native\images").is_ok());
+    assert!(normalize(r"\\?\D:\Apps\Highlighter Native").is_ok());
+}
+
 fn check_folder(path: &Path, create: bool) -> io::Result<()> {
     if create
         && let Err(e) = fs::create_dir(path)

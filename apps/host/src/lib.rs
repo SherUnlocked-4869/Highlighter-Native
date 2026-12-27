@@ -239,6 +239,24 @@ struct Host {
     bench: bool,
 }
 impl Host {
+    fn can_open_home(&self, has_secondary: impl FnOnce() -> bool) -> bool {
+        !self.bench && (!self.layout || has_secondary())
+    }
+
+    fn home_args(&self) -> Vec<&'static str> {
+        if !self.layout {
+            return vec!["--home-ui"];
+        }
+        let mut args = vec!["--secondary"];
+        if self.warm {
+            args.push("--warm-ui");
+            args.extend(self.trim_gpu.then_some("--trim-gpu"));
+            args.extend(self.no_transitions.then_some("--no-transitions"));
+            args.push("--verify-release");
+        }
+        args
+    }
+
     fn schedule(&mut self, hwnd: HWND, now: Instant) {
         unsafe {
             KillTimer(hwnd, REAP_TIMER);
@@ -262,9 +280,30 @@ impl Host {
 }
 thread_local! {static STATE:RefCell<Host>=RefCell::new(Host::default());}
 
+#[test]
+fn only_layout_probes_require_a_secondary_monitor() {
+    for warm in [false, true] {
+        let mut host = Host {
+            warm,
+            trim_gpu: true,
+            no_transitions: true,
+            ..Host::default()
+        };
+        assert!(host.can_open_home(|| panic!("normal startup queried secondary display")));
+        assert_eq!(host.home_args(), ["--home-ui"]);
+        host.layout = true;
+        assert!(!host.can_open_home(|| false));
+        assert!(host.can_open_home(|| true));
+        assert_eq!(host.home_args()[0], "--secondary");
+        assert_eq!(host.home_args().contains(&"--warm-ui"), warm);
+        host.bench = true;
+        assert!(!host.can_open_home(|| true));
+    }
+}
+
 fn open_ui(hwnd: HWND) {
     STATE.with_borrow_mut(|s| {
-        if s.bench || (s.layout && secondary().is_none()) {
+        if !s.can_open_home(|| secondary().is_some()) {
             return;
         }
         if s.child.as_ref().is_some_and(|p| !p.exited()) {
@@ -284,18 +323,8 @@ fn open_ui(hwnd: HWND) {
             return;
         }
         if let Ok(path) = std::env::current_exe() {
-            let mut args = if s.layout {
-                vec!["--secondary"]
-            } else {
-                vec!["--home-ui"]
-            };
+            let args = s.home_args();
             s.warm_signal = None;
-            if s.warm && s.layout {
-                args.push("--warm-ui");
-                args.extend(s.trim_gpu.then_some("--trim-gpu"));
-                args.extend(s.no_transitions.then_some("--no-transitions"));
-                args.extend(s.layout.then_some("--verify-release"));
-            }
             let program = path.with_file_name("highlighter-native.exe");
             s.child = UiChild::spawn(&program, &args, s.warm)
                 .inspect_err(|error| eprintln!("Could not start owned UI: {error}"))
