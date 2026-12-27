@@ -5,7 +5,7 @@ use super::codex;
 use super::details::{ActivityRow, SessionBucket, stable_id};
 use super::dsh;
 use super::opencode;
-use super::store::{CachedFile, FileCursor, SourceCache, Store, StoreError};
+use super::store::{CachedFile, FileCursor, SourceCache, Store, StoreError, UsageData};
 use super::time;
 use super::types::{Bucket, Source, SourceState, SourceStatus};
 use std::collections::BTreeMap;
@@ -395,51 +395,31 @@ fn parse_source_file(source: Source, path: &Path) -> Result<ParsedSource, String
     }
 }
 
-/// Scan one source. File I/O happens outside the store lock; the final merge is
-/// a single load/update/save so concurrent price edits are not overwritten.
-pub fn scan_source(
-    store: &Store,
+fn collect_source(
+    data: &mut UsageData,
     source: Source,
     env: &ScanEnv,
     now: i64,
     progress: &mut dyn FnMut(ScanProgress),
-) -> Result<ScanReport, StoreError> {
-    let mut cache = store.load()?.cache.remove(&source).unwrap_or_default();
+) -> ScanReport {
     let discovery = discover(source, env);
     let total = discovery.files.len();
-    let discovery_status = |last_error: Option<String>| SourceStatus {
-        state: discovery.state, detected: discovery.detected, readable: discovery.readable,
-        files: total as u64, size_bytes: None, last_scan_at: Some(now),
-        last_error: last_error.or_else(|| discovery.error.clone()),
-        detail: discovery.detail.clone(),
-        coverage_start_at: discovery.coverage_start_at,
-    };
-    if matches!(discovery.state, SourceState::Absent | SourceState::Empty) {
-        store.update(|data| {
+    if discovery.state != SourceState::Ok {
+        let partial = matches!(discovery.state, SourceState::Unreadable | SourceState::Error);
+        if !partial {
             data.cache.insert(source, SourceCache::default());
-            data.sources.insert(source, discovery_status(None));
-            data.rebuild_source_buckets(source);
-            data.rebuild_details();
-            data.last_scan_at = Some(now);
-            Ok(())
-        })?;
-        return Ok(ScanReport {
-            source, state: discovery.state, files: 0, parsed: 0, reused: 0,
-            incremental: 0, bytes_read: 0, partial: false, error: discovery.error,
+            data.buckets.retain(|b| b.source != source);
+        }
+        data.sources.insert(source, SourceStatus {
+            state: discovery.state, detected: discovery.detected, readable: discovery.readable,
+            files: total as u64, size_bytes: None, last_scan_at: Some(now),
+            last_error: discovery.error.clone(), detail: discovery.detail,
+            coverage_start_at: discovery.coverage_start_at,
         });
+        return ScanReport { source, state: discovery.state, partial, error: discovery.error, ..Default::default() };
     }
-    if matches!(discovery.state, SourceState::Unreadable | SourceState::Error) {
-        store.update(|data| {
-            data.sources.insert(source, discovery_status(None));
-            data.restore_detail_failures();
-            data.last_scan_at = Some(now);
-            Ok(())
-        })?;
-        return Ok(ScanReport {
-            source, state: discovery.state, files: 0, parsed: 0, reused: 0,
-            incremental: 0, bytes_read: 0, partial: true, error: discovery.error,
-        });
-    }
+
+    let mut cache = data.cache.remove(&source).unwrap_or_default();
     let mut source_bytes = 0u64;
     let mut files = BTreeMap::new();
     let mut parsed_count = 0usize;
@@ -556,41 +536,61 @@ pub fn scan_source(
             }
         }
     }
-    let cutoff = retention_cutoff(now);
     let state = discovery.state;
-    let report = ScanReport {
+    data.cache.insert(source, cache);
+    data.sources.insert(source, SourceStatus {
+        state, detected: true, readable: true, files: total as u64, size_bytes: Some(source_bytes),
+        last_scan_at: Some(now), last_error: error_summary.clone(),
+        detail: partial.then(|| "partial".to_owned()), coverage_start_at: discovery.coverage_start_at,
+    });
+    ScanReport {
         source, state, files: total, parsed: parsed_count, reused: reused_count,
-        incremental: incremental_count, bytes_read: bytes_read_total,
-        partial, error: error_summary.clone(),
-    };
-    let coverage = discovery.coverage_start_at;
-    store.update(|data| {
-        data.cache.insert(source, cache);
-        data.sources.insert(source, SourceStatus {
-            state, detected: true, readable: true, files: total as u64, size_bytes: Some(source_bytes),
-            last_scan_at: Some(now),
-            last_error: error_summary, detail: if partial { Some("partial".to_owned()) } else { None },
-            coverage_start_at: coverage,
-        });
-        data.prune_before(cutoff);
-        data.last_scan_at = Some(now);
-        Ok(())
-    })?;
-    Ok(report)
+        incremental: incremental_count, bytes_read: bytes_read_total, partial, error: error_summary,
+    }
 }
 
-/// Scan all sources serially (the caller runs this off the UI thread).
+fn scan_sources(
+    store: &Store,
+    sources: &[Source],
+    env: &ScanEnv,
+    now: i64,
+    progress: &mut dyn FnMut(ScanProgress),
+) -> Result<Vec<ScanReport>, StoreError> {
+    store.scan(|data| {
+        let reports: Vec<_> = sources.iter()
+            .map(|&source| collect_source(data, source, env, now, progress))
+            .collect();
+        if reports.iter().any(|r| r.state == SourceState::Ok) {
+            data.prune_before(retention_cutoff(now));
+        } else if reports.iter().any(|r| !r.partial) {
+            data.rebuild_details();
+        } else {
+            data.restore_detail_failures();
+        }
+        data.last_scan_at = Some(now);
+        reports
+    })
+}
+
+pub fn scan_source(
+    store: &Store,
+    source: Source,
+    env: &ScanEnv,
+    now: i64,
+    progress: &mut dyn FnMut(ScanProgress),
+) -> Result<ScanReport, StoreError> {
+    scan_sources(store, &[source], env, now, progress).map(|mut reports| reports.remove(0))
+}
+
+/// Collect all sources serially, then publish one consistent dashboard.
+/// A failed source keeps its last readable contribution and reports partial.
 pub fn scan_all(
     store: &Store,
     env: &ScanEnv,
     now: i64,
     progress: &mut dyn FnMut(ScanProgress),
 ) -> Result<Vec<ScanReport>, StoreError> {
-    let mut out = Vec::new();
-    for source in Source::ALL {
-        out.push(scan_source(store, source, env, now, progress)?);
-    }
-    Ok(out)
+    scan_sources(store, &Source::ALL, env, now, progress)
 }
 
 #[cfg(test)]
@@ -619,6 +619,62 @@ mod tests {
                 "last_token_usage": { "input_tokens": last.0, "cached_input_tokens": last.1, "cache_creation_input_tokens": 0, "output_tokens": last.2, "reasoning_output_tokens": last.3, "total_tokens": last.4 }
             } }
         })
+    }
+
+    #[test]
+    fn scan_publishes_once_and_keeps_concurrent_prices() {
+        let root = temp_root();
+        let store = Store::at(root.join("usage"));
+        let env = ScanEnv::sample(&root);
+        let now = time::days_from_civil(2026, 3, 16).unwrap() * time::DAY_SECS;
+        let dir = root.join(".codex/sessions");
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("rollout-fixture.jsonl"), b"{}").unwrap();
+        scan_all(&store, &env, now, &mut |_| {}).unwrap();
+        assert!(!store.dir().join("usage.json.bak").exists());
+        let first = fs::read(store.dir().join("usage.json")).unwrap();
+        scan_all(&store, &env, now + 1, &mut |_| {}).unwrap();
+        assert_eq!(fs::read(store.dir().join("usage.json.bak")).unwrap(), first);
+        let mut changed = false;
+        scan_all(&store, &env, now + 2, &mut |_| {
+            if changed { return; }
+            changed = true;
+            store.update(|data| {
+                data.prices.push(crate::usage::PriceVersion { model: "fixture".into(), ..Default::default() });
+                Ok(())
+            }).unwrap();
+        }).unwrap();
+        let data = store.load().unwrap();
+        assert_eq!(data.prices[0].model, "fixture");
+        assert_eq!(data.last_scan_at, Some(now + 2));
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn stale_scans_cannot_undo_a_clear_or_replace_a_newer_scan() {
+        let root = temp_root();
+        let env = ScanEnv::sample(&root);
+        let store = Store::at(root.join("usage"));
+        let other = Store::at(store.dir().to_owned());
+        let dir = root.join(".codex/sessions");
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("rollout-fixture.jsonl"), b"{}").unwrap();
+        for had_ledger in [false, true] {
+            if had_ledger { scan_all(&store, &env, 100, &mut |_| {}).unwrap(); }
+            let result = scan_all(&store, &env, 200, &mut |progress| {
+                if progress.done == 0 { other.clear_usage().unwrap(); }
+            });
+            assert!(matches!(result, Err(StoreError::Changed)));
+            let data = store.load().unwrap();
+            assert!(data.sources.is_empty() && data.cache.is_empty());
+            assert!(!store.dir().join("usage.json.bak").exists());
+        }
+        let result = scan_all(&store, &env, 300, &mut |progress| {
+            if progress.done == 0 { scan_all(&other, &env, 400, &mut |_| {}).unwrap(); }
+        });
+        assert!(matches!(result, Err(StoreError::Changed)));
+        assert_eq!(store.load().unwrap().last_scan_at, Some(400));
+        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

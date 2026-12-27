@@ -9,7 +9,7 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
 pub(super) const DATA_FILE: &str = "usage.json";
 pub(super) const BACKUP_FILE: &str = "usage.json.bak";
@@ -18,13 +18,17 @@ const DATA_VERSION: u32 = 1;
 const MAX_DATA_BYTES: u64 = 64 * 1024 * 1024;
 const MAX_SNAPSHOT_BYTES: u64 = 64 * 1024 * 1024;
 
-static LOCK: Mutex<()> = Mutex::new(());
+// The ledger lock also tracks the currently authorized scan per directory.
+// A clear or a newer scan revokes an in-flight result, even on the very
+// first scan when no on-disk revision exists yet.
+static LOCK: Mutex<BTreeMap<PathBuf, Arc<()>>> = Mutex::new(BTreeMap::new());
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum StoreError {
     Io,
     Corrupt,
     TooLarge,
+    Changed,
 }
 
 impl StoreError {
@@ -33,6 +37,7 @@ impl StoreError {
             StoreError::Io => "无法写入用量数据，请检查软件数据目录权限。",
             StoreError::Corrupt => "本地用量数据库损坏，无法读取。",
             StoreError::TooLarge => "本地用量数据超过大小上限。",
+            StoreError::Changed => "用量数据已更改，本次扫描结果已丢弃。",
         }
     }
 }
@@ -116,31 +121,32 @@ impl UsageData {
 
     /// Rebuild the canonical ledger for one source from its cached files.
     pub fn rebuild_source_buckets(&mut self, source: Source) {
-        let Some(cache) = self.cache.get(&source) else {
-            self.buckets.retain(|b| b.source != source);
-            return;
-        };
-        let mut merged: BTreeMap<(String, i64), Bucket> = BTreeMap::new();
-        for file in cache.files.values() {
-            for bucket in &file.buckets {
+        self.rebuild_buckets(Some(source));
+    }
+
+    fn rebuild_buckets(&mut self, only: Option<Source>) {
+        let mut merged: BTreeMap<(i64, Source, &str), Bucket> = BTreeMap::new();
+        for (&source, cache) in &self.cache {
+            if only.is_some_and(|s| s != source) { continue; }
+            for bucket in cache.files.values().flat_map(|file| &file.buckets) {
                 if bucket.source != source { continue; }
-                let key = (bucket.model.clone(), bucket.hour_start);
-                match merged.get_mut(&key) {
-                    Some(existing) => {
+                merged.entry((bucket.hour_start, source, &bucket.model))
+                    .and_modify(|existing| {
                         existing.totals.add(&bucket.totals);
                         if existing.usage_precision.as_deref() != Some("exact") {
-                            existing.usage_precision = bucket.usage_precision.clone();
+                            existing.usage_precision.clone_from(&bucket.usage_precision);
                         }
-                    }
-                    None => { merged.insert(key, bucket.clone()); }
-                }
+                    })
+                    .or_insert_with(|| bucket.clone());
             }
         }
-        self.buckets.retain(|b| b.source != source);
-        self.buckets.extend(merged.into_values());
-        self.buckets.sort_by(|a, b| {
-            a.hour_start.cmp(&b.hour_start).then_with(|| a.source.cmp(&b.source)).then_with(|| a.model.cmp(&b.model))
-        });
+        if let Some(source) = only {
+            self.buckets.retain(|b| b.source != source);
+            self.buckets.extend(merged.into_values());
+            self.buckets.sort_by(|a, b| (a.hour_start, a.source, &a.model).cmp(&(b.hour_start, b.source, &b.model)));
+        } else {
+            self.buckets = merged.into_values().collect();
+        }
     }
 
     /// Enforce the 24-month retention boundary on cached contributions and the
@@ -154,10 +160,7 @@ impl UsageData {
                 file.activities.retain(|r| r.hour_start >= cutoff);
             }
         }
-        self.buckets.retain(|b| b.hour_start >= cutoff);
-        self.details.sessions.retain(|r| r.hour_start >= cutoff);
-        self.details.activities.retain(|r| r.hour_start >= cutoff);
-        for source in Source::ALL { self.rebuild_source_buckets(source); }
+        self.rebuild_buckets(None);
         self.rebuild_details();
     }
 
@@ -182,12 +185,11 @@ impl UsageData {
                 }
                 activities.extend(file.activities.iter().cloned());
             }
-            // Rows are already aggregated per file; merge duplicate session/hour buckets
-            // when a session spans files (forks or compressed + plain copies).
-            merge_session_rows(&mut sessions);
-            merge_activity_rows(&mut activities);
             status.insert(*source, source_status);
         }
+        // File contributions can overlap (forks or compressed and plain copies).
+        merge_session_rows(&mut sessions);
+        merge_activity_rows(&mut activities);
         self.details = DetailsIndex { sessions, activities, status };
         self.restore_detail_failures();
         self.detail_scan_at = Some(time::now_epoch());
@@ -334,9 +336,11 @@ impl Store {
     }
 
     pub fn save(&self, data: &UsageData) -> Result<(), StoreError> {
-        let _guard = LOCK.lock().map_err(|_| StoreError::Io)?;
+        let mut scans = LOCK.lock().map_err(|_| StoreError::Io)?;
         let (_, primary) = self.load_unlocked()?;
-        self.save_unlocked(data, primary)
+        self.save_unlocked(data, primary)?;
+        scans.remove(&self.dir);
+        Ok(())
     }
 
     fn save_unlocked(&self, data: &UsageData, primary: Option<Vec<u8>>) -> Result<(), StoreError> {
@@ -358,12 +362,45 @@ impl Store {
         Ok(result)
     }
 
+    // Discovery, parsing, pruning and aggregation all run outside LOCK.
+    // Reuse the validated bytes for backup when the identity is unchanged.
+    pub(super) fn scan<R>(&self, collect: impl FnOnce(&mut UsageData) -> R) -> Result<R, StoreError> {
+        let ticket = Arc::new(());
+        let (mut data, mut primary, revision) = {
+            let mut scans = LOCK.lock().map_err(|_| StoreError::Io)?;
+            let revision = self.revision();
+            let (data, primary) = self.load_unlocked()?;
+            scans.insert(self.dir.clone(), ticket.clone());
+            (data, primary, revision)
+        };
+        let original = (data.sources.clone(), data.last_scan_at, data.detail_scan_at);
+        let report = collect(&mut data);
+        let mut scans = LOCK.lock().map_err(|_| StoreError::Io)?;
+        if !scans.get(&self.dir).is_some_and(|active| Arc::ptr_eq(active, &ticket)) {
+            return Err(StoreError::Changed);
+        }
+        scans.remove(&self.dir);
+        if revision.is_none() || self.revision() != revision {
+            // A price edit can commit during discovery. A different scan
+            // or externally cleared ledger cannot be merged safely.
+            let (latest, bytes) = self.load_unlocked()?;
+            if (latest.sources, latest.last_scan_at, latest.detail_scan_at) != original {
+                return Err(StoreError::Changed);
+            }
+            data.prices = latest.prices;
+            primary = bytes;
+        }
+        self.save_unlocked(&data, primary)?;
+        Ok(report)
+    }
+
     pub fn clear_usage(&self) -> Result<(), StoreError> {
-        let _guard = LOCK.lock().map_err(|_| StoreError::Io)?;
+        let mut scans = LOCK.lock().map_err(|_| StoreError::Io)?;
         let (data, _) = self.load_unlocked()?;
         // Do not rotate the very data we are clearing. Keep the lock until
         // the old backup and imported snapshots have also been removed.
         self.save_unlocked(&UsageData { prices: data.prices, ..Default::default() }, None)?;
+        scans.remove(&self.dir);
         for name in [BACKUP_FILE, SNAPSHOT_FILE] {
             match fs::remove_file(self.dir.join(name)) {
                 Ok(()) => {}
@@ -400,6 +437,46 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
         dir
+    }
+
+    #[test]
+    fn one_rebuild_prunes_cached_rows_and_merges_only_matching_source_and_hour() {
+        let mut data = UsageData::default();
+        for source in [Source::Dsh, Source::Codex] {
+            for id in ["a", "b"] {
+                let mut file = CachedFile::default();
+                for hour_start in [0, 1800, 3600] {
+                    let totals = Totals { total_tokens: 3, ..Default::default() };
+                    file.buckets.push(Bucket {
+                        source, model: "fixture".into(), hour_start, totals,
+                        usage_precision: (id == "a").then(|| "exact".to_owned()),
+                    });
+                    file.sessions.push(SessionBucket {
+                        source, session: "same".into(), hour_start, totals, ..Default::default()
+                    });
+                    file.activities.push(ActivityRow {
+                        source, session: "same".into(), hour_start, calls: 1, ..Default::default()
+                    });
+                }
+                data.cache.entry(source).or_default().files.insert(id.into(), file);
+            }
+        }
+        for _ in 0..2 {
+            data.prune_before(1800);
+            assert_eq!(data.buckets.len(), 4);
+            assert_eq!(data.buckets[0].source, Source::Codex);
+            assert_eq!(data.buckets[1].source, Source::Dsh);
+            assert_eq!(data.buckets[2].hour_start, 3600);
+            assert!(data.buckets.iter().all(|b| b.hour_start >= 1800 && b.totals.total_tokens == 6
+                && b.usage_precision.as_deref() == Some("exact")));
+            assert_eq!(data.details.sessions.len(), 4);
+            assert!(data.details.sessions.iter().all(|r| r.totals.total_tokens == 6));
+            assert_eq!(data.details.activities.len(), 4);
+            assert!(data.details.activities.iter().all(|r| r.calls == 2));
+            for file in data.cache.values().flat_map(|s| s.files.values()) {
+                assert_eq!((file.buckets.len(), file.sessions.len(), file.activities.len()), (2, 2, 2));
+            }
+        }
     }
 
     #[test]

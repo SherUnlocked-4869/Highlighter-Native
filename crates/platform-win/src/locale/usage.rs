@@ -521,6 +521,7 @@ pub(super) fn lookup3(key: &str) -> Option<(&'static str, &'static str, &'static
         "无法保存用量统计授权" => ("无法保存用量统计授权", "Could not save usage collection consent", "無法儲存用量統計授權"),
         "无法写入用量数据，请检查软件数据目录权限。" => ("无法写入用量数据，请检查软件数据目录权限。", "Could not write usage data. Check the app data folder permissions.", "無法寫入用量資料，請檢查軟體資料目錄權限。"),
         "本地用量数据库损坏，无法读取。" => ("本地用量数据库损坏，无法读取。", "The local usage database is damaged and cannot be read.", "本機用量資料庫損毀，無法讀取。"),
+        "用量数据已更改，本次扫描结果已丢弃。" => ("用量数据已更改，本次扫描结果已丢弃。", "Usage data changed. These scan results were discarded.", "用量資料已變更，本次掃描結果已捨棄。"),
         "本地用量数据超过大小上限。" => ("本地用量数据超过大小上限。", "The local usage data exceeds the size limit.", "本機用量資料超過大小上限。"),
         "导入的报告超过 8 MiB 上限。" => ("导入的报告超过 8 MiB 上限。", "The report exceeds the 8 MiB limit.", "匯入的報表超過 8 MiB 上限。"),
         "报告不是有效的 JSON。" => ("报告不是有效的 JSON。", "The report is not valid JSON.", "報表不是有效的 JSON。"),
