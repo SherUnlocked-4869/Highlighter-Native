@@ -13,10 +13,4 @@ jobs:
       - run: cargo fetch --locked --target x86_64-pc-windows-msvc
       - run: cargo fetch --locked --target x86_64-pc-windows-msvc --manifest-path apps/ocr/Cargo.toml
       - run: python -B tools/test_architecture.py
-      - run: >-
-          cargo test --offline --locked -p highlighter-host --lib --
-          only_layout_probes startup_opens_the_native managed_folders_exclude
-          tray::tests:: pin_pass_ todo::import_file::
-      - run: >-
-          cargo test --offline --locked -p highlighter-native --bin highlighter-native --
-          directory_matches_route_ownership battery::readings::tests::
+      - run: python -B tools/test_contracts.py

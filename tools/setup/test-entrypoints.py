@@ -37,8 +37,12 @@ class SetupEntrypoints(unittest.TestCase):
         published = r"${dir}\highlighter-host.exe"
         shortcuts = []
         for r in rows:
-            if r[0] == "createshortcut" and not r[2].endswith(".txt"):
-                self.assertEqual(r[3:4], ("",), r)
+            if r[0] != "createshortcut":
+                continue
+            if r[2].rsplit("\\", 1)[-1] in {"highlighter-host.exe", "highlighter-native.exe"}:
+                self.assertNotIn("--secondary", "".join(r[3:4]), r)
+            if r[1] in {desktop, menu}:
+                self.assertIn(r[3:4], [(), ("",)], r)
                 shortcuts.append(r[1:3])
         self.assertCountEqual(shortcuts, [(menu, published), (desktop, published), (desktop, host)])
 
@@ -51,6 +55,17 @@ class SetupEntrypoints(unittest.TestCase):
 
     def test_published_entrypoints(self):
         self.check_setup(self.source)
+
+    def test_unrelated_shortcuts(self):
+        self.check_setup(self.source + r'''
+CreateShortcut "$DESKTOP\Help.lnk" "$INSTDIR\help.pdf"
+CreateShortcut "$DESKTOP\Tray.lnk" "$INSTDIR\highlighter-host.exe" "--start-to-tray"
+''')
+
+    def test_additional_host_shortcut_cannot_force_a_monitor(self):
+        shortcut = r'CreateShortcut "$DESKTOP\Other.lnk" "$INSTDIR\highlighter-host.exe" "--secondary"'
+        with self.assertRaises(AssertionError):
+            self.check_setup(self.source + "\n" + shortcut)
 
     def test_rejects_regressions(self):
         for old, new in [
