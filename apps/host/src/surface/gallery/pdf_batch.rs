@@ -57,16 +57,19 @@ impl Item {
         let target = export::file::SelectedOutput::capture(path)?;
         let _lock = self.checked_head().map_err(|_| PdfFailure::image(0, 0))?;
         let mut bad = None;
-        let result = target.publish(|out| {
-            let count = export::pdf::history(std::slice::from_ref(self), &mut bad, out)?;
-            if count != 1 || !self.head_unchanged() {
-                bad = Some(0);
-                return Err(io::ErrorKind::InvalidData.into());
-            }
-            Ok(())
-        });
+        let result = target.publish(
+            |out| {
+                let count = export::pdf::history(std::slice::from_ref(self), &mut bad, out)?;
+                if count != 1 {
+                    bad = Some(0);
+                    return Err(io::ErrorKind::InvalidData.into());
+                }
+                Ok(())
+            },
+            || self.head_unchanged().then_some(()).ok_or_else(|| PdfFailure::image(0, 0)),
+        );
         if bad.is_some() { return Err(PdfFailure::image(0, 0)); }
-        result.map(|_| 1).map_err(Into::into)
+        result.map(|_| 1)
     }
 }
 

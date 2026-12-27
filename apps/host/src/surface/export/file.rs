@@ -160,7 +160,10 @@ pub(in crate::surface) struct SelectedOutput<'a> {
 
 impl<'a> SelectedOutput<'a> {
     pub(in crate::surface) fn capture(path: &'a Path) -> Result<Self, &'static str> {
-        Ok(Self { path, existing: Self::version(path)? })
+        Ok(Self {
+            path,
+            existing: Self::version(path)?,
+        })
     }
 
     fn version(path: &Path) -> Result<Option<(u64, Identity)>, &'static str> {
@@ -178,27 +181,40 @@ impl<'a> SelectedOutput<'a> {
             Err(_) => return Err(RESELECT),
         };
         let (length, id) = Identity::read(&file, false).map_err(|_| RESELECT)?;
-        if id.index == 0 || id.changed == 0 { return Err(RESELECT); }
+        if id.index == 0 || id.changed == 0 {
+            return Err(RESELECT);
+        }
         Ok(Some((length, id)))
     }
 
-    pub(in crate::surface) fn publish(
+    pub(in crate::surface) fn publish<E: From<&'static str>>(
         self,
         encode: impl FnOnce(BufWriter<&fs::File>) -> io::Result<()>,
-    ) -> Result<(), &'static str> {
+        verify_sources: impl FnOnce() -> Result<(), E>,
+    ) -> Result<(), E> {
         stage(self.path, encode, |temp| {
-            let Some(expected) = self.existing else {
-                return install(temp, self.path, false).map_err(|error| {
-                    if error.kind() == io::ErrorKind::AlreadyExists { RESELECT } else { SAVE_FAILED }
-                });
-            };
             // Two in-process exporters cannot both recheck the same old
             // file and then replace each other's result. Other processes
             // can still race the final OS rename after the identity check.
             static REPLACE: std::sync::Mutex<()> = std::sync::Mutex::new(());
-            let _guard = REPLACE.lock().unwrap_or_else(|e| e.into_inner());
-            if Self::version(self.path)? != Some(expected) { return Err(RESELECT); }
-            install(temp, self.path, true).map_err(|_| SAVE_FAILED)
+            let _guard = self
+                .existing
+                .map(|_| REPLACE.lock().unwrap_or_else(|e| e.into_inner()));
+            // The old PNG may still be readable while another editor saves
+            // a newer revision during the flush. Recheck after sync_all.
+            verify_sources()?;
+            if let Some(expected) = self.existing
+                && Self::version(self.path)? != Some(expected)
+            {
+                return Err(E::from(RESELECT));
+            }
+            install(temp, self.path, self.existing.is_some()).map_err(|error| {
+                E::from(if error.kind() == io::ErrorKind::AlreadyExists {
+                    RESELECT
+                } else {
+                    SAVE_FAILED
+                })
+            })
         })
     }
 }
@@ -216,11 +232,11 @@ fn install(temp: &Path, path: &Path, replace: bool) -> io::Result<()> {
     Ok(())
 }
 
-fn stage(
+fn stage<E: From<&'static str>>(
     path: &Path,
     encode: impl FnOnce(BufWriter<&fs::File>) -> io::Result<()>,
-    commit: impl FnOnce(&Path) -> Result<(), &'static str>,
-) -> Result<(), &'static str> {
+    commit: impl FnOnce(&Path) -> Result<(), E>,
+) -> Result<(), E> {
     let parent = path.parent().ok_or("未选择保存位置")?;
     let temp = parent.join(format!(
         ".highlighter-{}-{}.tmp",
@@ -238,7 +254,10 @@ fn stage(
     let output = BufWriter::with_capacity(65536, &file);
     let result = encode(output).and_then(|_| file.sync_all());
     drop(file);
-    if let Err(error) = result.map_err(|_| SAVE_FAILED).and_then(|_| commit(&temp)) {
+    if let Err(error) = result
+        .map_err(|_| E::from(SAVE_FAILED))
+        .and_then(|_| commit(&temp))
+    {
         let _ = fs::remove_file(temp);
         return Err(error);
     }

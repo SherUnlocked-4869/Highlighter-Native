@@ -153,19 +153,17 @@ impl WidthPages {
         };
         let target = export::file::SelectedOutput::capture(&path)?;
         let _lock = self.item.checked_head().map_err(|_| STALE)?;
-        let mut stale = false;
-        let result = target.publish(|out| {
-            let n = export::pdf::paginated(&self.item, &self.ends, out)?;
-            stale = !self.item.head_unchanged();
-            if stale || n != self.ends.len() {
-                return Err(io::ErrorKind::InvalidData.into());
-            }
-            Ok(())
-        });
-        if stale {
-            return Err(STALE);
-        }
-        result.map(|_| Some(self.ends.len()))
+        target.publish(
+            |out| {
+                let n = export::pdf::paginated(&self.item, &self.ends, out)?;
+                if n != self.ends.len() {
+                    return Err(io::ErrorKind::InvalidData.into());
+                }
+                Ok(())
+            },
+            || self.item.head_unchanged().then_some(()).ok_or(STALE),
+        )?;
+        Ok(Some(self.ends.len()))
     }
 }
 

@@ -222,18 +222,9 @@ impl Sheet {
         }
         let _held = self.hold()?;
         let (w, h) = self.size();
-        let mut stale = None;
-        let result = target.publish(|out| {
-            save::encode_frame((w, h, pixels), false, true, out)?;
-            if let Err(error) = self.check() {
-                stale = Some(error);
-                return Err(io::ErrorKind::InvalidData.into());
-            }
-            Ok(())
-        });
-        if let Some(error) = stale {
-            return Err(error);
-        }
-        result.map_err(Into::into)
+        target.publish(
+            |out| save::encode_frame((w, h, pixels), false, true, out),
+            || self.check(),
+        )
     }
 }
