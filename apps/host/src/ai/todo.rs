@@ -11,21 +11,27 @@ pub use super::vision::Destination;
 pub const FEATURE: &str = "todo:analyze";
 const PROMPT: &str = include_str!("todo_prompt.txt");
 const UNAVAILABLE: &str = "请在「模型 → 功能模型」为待办分析选择可用的文本模型。";
+const DISABLED: &str = "待办分析的供应商已停用，请在「模型」中启用或改选其他供应商。";
+const ADDRESS: &str = "待办分析的 API 地址无效，请在「模型」中检查供应商地址。";
+const MISSING_KEY: &str = "请在「模型」中为待办分析的供应商填写 API 密钥。";
 const CHANGED: &str = "待办分析模型已变更，请核对新模型后再分析。";
 const INVALID: &str = "AI 返回的待办格式不完整，请重新分析或手动整理。";
-const EMPTY: &str = "没有识别出可执行的待办，可修改文字或手动整理。";
+const EMPTY: &str = "AI 未提取到待办。可补充要做的事和时间，或手动整理。";
 
 fn route<'a>(
     settings: &'a ModelSettings,
     expected: Option<&Destination>,
 ) -> Result<(&'a Provider, &'a Model), &'static str> {
-    let (p, m) = settings
-        .selected(FEATURE)
-        .filter(|(p, m)| p.enabled && m.supports(FEATURE))
-        .ok_or(UNAVAILABLE)?;
-    let url = endpoint(&p.base_url).map_err(|_| UNAVAILABLE)?;
-    if p.api_key.is_empty() && !local(&url) {
+    let (p, m) = settings.selected(FEATURE).ok_or(UNAVAILABLE)?;
+    if !p.enabled {
+        return Err(DISABLED);
+    }
+    if !m.supports(FEATURE) {
         return Err(UNAVAILABLE);
+    }
+    let url = endpoint(&p.base_url).map_err(|_| ADDRESS)?;
+    if p.api_key.is_empty() && !local(&url) {
+        return Err(MISSING_KEY);
     }
     if expected.is_some_and(|e| *e != Destination::new(p, m)) {
         return Err(CHANGED);

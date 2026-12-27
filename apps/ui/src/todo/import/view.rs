@@ -469,6 +469,8 @@ impl Render for Import {
                 d.child(
                     div()
                         .id("conversion-error")
+                        .role(Role::Status)
+                        .debug_selector(|| "conversion-error".into())
                         .text_size(px(12.))
                         .line_height(px(16.))
                         .max_h(px(if fit.short { 32. } else { 80. }))

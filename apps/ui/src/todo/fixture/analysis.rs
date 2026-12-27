@@ -158,6 +158,7 @@ fn a_blank_result_never_replaces_prior_edits_or_converts_unrelated_text() {
     let before = load().unwrap();
     click(cx, "AI 分析");
     assert!(cx.debug_bounds("手动整理").is_some());
+    assert!(cx.debug_bounds("conversion-error").is_some());
     assert!(cx.debug_bounds("新增待办").is_none());
     click(cx, "手动整理");
     input_text(cx, "ai-title", "已有编辑");
@@ -170,6 +171,7 @@ fn a_blank_result_never_replaces_prior_edits_or_converts_unrelated_text() {
     click(cx, "重新分析");
     click(cx, "分析并替换");
     assert!(cx.debug_bounds("local-notice-drafts").is_none());
+    assert!(cx.debug_bounds("conversion-error").is_some());
     click(cx, "返回清单");
     click(cx, "创建 1 项");
     let saved = load().unwrap();
@@ -355,8 +357,14 @@ fn missing_model_is_not_a_blocker_for_manual_work_or_a_silent_send_after_setup()
     let mut app = TestAppContext::single();
     NO_MODEL.store(true, Ordering::Relaxed);
     let (_, cx) = open(&mut app, "先核对");
+    cx.simulate_resize(size(px(436.), px(360.)));
+    click(cx, "重新读取模型");
+    assert!(cx.debug_bounds("analysis-unavailable").is_some());
+    assert!(cx.debug_bounds("AI 分析").is_none());
+    assert!(SENT.lock().unwrap().is_empty());
     NO_MODEL.store(false, Ordering::Relaxed);
-    click(cx, "AI 分析");
+    click(cx, "重新读取模型");
+    assert!(cx.debug_bounds("analysis-unavailable").is_none());
     assert!(SENT.lock().unwrap().is_empty());
     assert!(cx.debug_bounds("手动整理").is_some());
     click(cx, "AI 分析");

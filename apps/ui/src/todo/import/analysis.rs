@@ -97,31 +97,35 @@ impl Import {
         self.focus(w, cx);
     }
 
+    /// Refreshing a missing assignment only updates the displayed destination.
+    /// Reading settings must never implicitly send text, even after a retry.
+    pub(super) fn reload_model(&mut self, cx: &mut Context<Self>) {
+        if !self.busy && !self.suspended && matches!(self.analysis.target, Some(Err(_))) {
+            self.error = None;
+            self.analysis.read_target(cx);
+            cx.notify();
+        }
+    }
+
     pub(super) fn start_analysis(&mut self, replace: bool, w: &mut Window, cx: &mut Context<Self>) {
         if self.busy
             || self.suspended
             || self.analysis.running()
-            || self.editing(cx)
             || self.analysis.active().is_some()
         {
             return;
         }
+        if self.editing(cx) {
+            return self.failed("请先完成文字输入，再分析勾选的内容。".into(), cx);
+        }
         if self.draft.sync(self.editor.read(cx).query()) {
             self.changed(cx);
-            return;
+            return self.failed("文字已更新，请核对勾选行后再分析。".into(), cx);
         }
-        let Some(target) = self.analysis.target.as_ref() else {
+        let Some(Ok(target)) = self.analysis.target.as_ref() else {
             return;
         };
-        let target = match target {
-            Ok(destination) => destination.clone(),
-            Err(_) => {
-                self.error = None;
-                self.analysis.read_target(cx);
-                cx.notify();
-                return;
-            }
-        };
+        let target = target.clone();
         // Always honor row exclusions, even in the single-task mode. Never
         // submit the clipboard, an image, the source path, or the user's board.
         let text = match self.draft.confirmed(ImportMode::One) {

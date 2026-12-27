@@ -105,16 +105,20 @@ fn legacy_explanation_is_only_used_until_the_first_explicit_assignment() {
     config.providers[0].connection.request_path = "/new".into();
     assert!(matches!(route(&config, Some(&dst)), Err(CHANGED)));
     config.providers[0].enabled = false;
-    assert!(route(&config, None).is_err());
+    assert!(matches!(route(&config, None), Err(DISABLED)));
     config.providers[0].enabled = true;
+    config.providers[0].base_url = "not-an-address".into();
+    assert!(matches!(route(&config, None), Err(ADDRESS)));
+    config.providers[0].base_url = "https://example.invalid/v1".into();
+    assert!(matches!(route(&config, None), Err(MISSING_KEY)));
     config.providers[0].models[0].capabilities.tasks = vec!["translation".into()];
-    assert!(route(&config, None).is_err());
+    assert!(matches!(route(&config, None), Err(UNAVAILABLE)));
     config.providers[0].models[0].capabilities.tasks.clear();
     config.assignments.push(crate::ai::Assignment {
         feature: FEATURE.into(),
         ..Default::default()
     });
-    assert!(route(&config, None).is_err());
+    assert!(matches!(route(&config, None), Err(UNAVAILABLE)));
 }
 
 #[test]

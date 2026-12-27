@@ -18,6 +18,37 @@ impl Import {
     pub(super) fn analysis_bar(&self, fit: Fit, cx: &Context<Self>) -> Div {
         let c = colors();
         let a = &self.analysis;
+        let target = match &a.target {
+            None => {
+                return self.analysis_actions(
+                    fit,
+                    muted(tr("正在读取模型…"))
+                        .id("analysis-loading")
+                        .role(Role::Status),
+                    None::<Div>,
+                    cx,
+                );
+            }
+            Some(Err(e)) => {
+                return self.analysis_actions(
+                    fit,
+                    button("convert-reload-model", "重新读取模型", "\u{e72c}")
+                        .on_click(cx.listener(|this, _, _, cx| this.reload_model(cx))),
+                    Some(
+                        div()
+                            .id("analysis-unavailable")
+                            .role(Role::Status)
+                            .debug_selector(|| "analysis-unavailable".into())
+                            .text_size(px(12.))
+                            .line_height(px(16.))
+                            .text_color(rgb(c.warning))
+                            .child(platform_win::locale::tr_error(e)),
+                    ),
+                    cx,
+                );
+            }
+            Some(Ok(target)) => target,
+        };
         let running = a.running();
         let caption = if running {
             "停止分析"
@@ -33,7 +64,6 @@ impl Import {
         )
         .bg(rgb(c.selected))
         .text_color(rgb(c.selected_ink))
-        .when(a.target.is_none(), |d| d.opacity(0.6))
         .on_click(cx.listener(move |this, _, w, cx| {
             if running {
                 this.stop_analysis(cx);
@@ -41,48 +71,43 @@ impl Import {
                 this.start_analysis(false, w, cx);
             }
         }));
-        let info = match &a.target {
-            None => muted(tr("正在读取模型…")),
-            Some(Err(e)) => muted(platform_win::locale::tr_error(e)).text_color(rgb(c.warning)),
-            Some(Ok(target)) => {
-                let name = &target.name;
-                let model = &target.model;
-                let address = target.document_address();
-                let hint = platform_win::tr_format!(
-                    "发送勾选文字和本地日期、时间、星期\n{name} · {model}\n{address}",
-                    "Send checked text and the local date, time and weekday\n{name} · {model}\n{address}",
-                    "傳送勾選文字和本機日期、時間、星期\n{name} · {model}\n{address}"
-                );
-                return self.analysis_actions(
-                    fit,
-                    button,
-                    muted(if running {
-                        platform_win::tr_format!(
-                            "正在分析 · {model}",
-                            "Analyzing · {model}",
-                            "正在分析 · {model}"
-                        )
-                    } else {
-                        platform_win::tr_format!(
-                            "勾选文字 → {name} · {model}",
-                            "Checked text → {name} · {model}",
-                            "勾選文字 → {name} · {model}"
-                        )
-                    })
-                    .id("analysis-destination")
-                    .tooltip(move |_, cx| cx.new(|_| DestinationHint(hint.clone())).into()),
-                    cx,
-                );
-            }
-        };
-        self.analysis_actions(fit, button, info, cx)
+        let name = &target.name;
+        let model = &target.model;
+        let address = target.document_address();
+        let hint = platform_win::tr_format!(
+            "发送勾选文字和本地日期、时间、星期\n{name} · {model}\n{address}",
+            "Send checked text and the local date, time and weekday\n{name} · {model}\n{address}",
+            "傳送勾選文字和本機日期、時間、星期\n{name} · {model}\n{address}"
+        );
+        self.analysis_actions(
+            fit,
+            button,
+            Some(
+                muted(if running {
+                    platform_win::tr_format!(
+                        "正在分析 · {model}",
+                        "Analyzing · {model}",
+                        "正在分析 · {model}"
+                    )
+                } else {
+                    platform_win::tr_format!(
+                        "勾选文字 → {name} · {model}",
+                        "Checked text → {name} · {model}",
+                        "勾選文字 → {name} · {model}"
+                    )
+                })
+                .id("analysis-destination")
+                .tooltip(move |_, cx| cx.new(|_| DestinationHint(hint.clone())).into()),
+            ),
+            cx,
+        )
     }
 
     fn analysis_actions(
         &self,
         fit: Fit,
-        action: Button,
-        info: impl IntoElement,
+        action: impl IntoElement,
+        info: Option<impl IntoElement>,
         cx: &Context<Self>,
     ) -> Div {
         let a = &self.analysis;
@@ -95,12 +120,14 @@ impl Import {
                         .on_click(cx.listener(|this, _, w, cx| this.manual_review(w, cx))),
                 )
             });
-        let mut block = column().gap(px(4.));
-        if fit.narrow || a.target.as_ref().is_some_and(Result::is_err) {
-            block = block.child(bar).child(info);
-        } else {
-            block = block.child(bar.child(div().min_w_0().flex_1().child(info)));
-        }
+        let block = column().gap(px(4.));
+        let mut block = match info {
+            None => block.child(bar),
+            Some(info) if fit.narrow || a.target.as_ref().is_some_and(Result::is_err) => {
+                block.child(bar).child(info)
+            }
+            Some(info) => block.child(bar.child(div().min_w_0().flex_1().child(info))),
+        };
         if a.replacing {
             block = block.child(
                 column()
