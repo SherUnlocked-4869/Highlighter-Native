@@ -15,6 +15,8 @@ use std::{
     time::Duration,
 };
 mod choices;
+#[cfg(all(test, todo_view_tests))]
+mod fixture;
 
 pub(super) fn launch() {
     let Ok((width, height, bytes, mut ack)) = platform_win::session::split_source() else {
@@ -27,40 +29,7 @@ pub(super) fn launch() {
         |_| {},
         move |w, cx| {
             window_frame::install(w, cx, Some("Highlighter 二维码识别"));
-            let focus = cx.focus_handle();
-            w.focus(&focus, cx);
-            let stop = Arc::new(AtomicBool::new(false));
-            let cancel = stop.clone();
-            let job = cx.background_executor().spawn(async move {
-                std::panic::catch_unwind(move || QrScan::read(width, height, &bytes, &cancel))
-                    .ok()
-                    .flatten()
-            });
-            cx.spawn(async move |view, cx| {
-                let result = job.await;
-                let _ = view.update(cx, |this: &mut ResultView, cx| {
-                    this.loading = false;
-                    if let Some(result) = result {
-                        this.install(result, cx);
-                    }
-                    cx.notify();
-                });
-            })
-            .detach();
-            ResultView {
-                focus,
-                stop,
-                choices: Default::default(),
-                loading: true,
-                waiting: Default::default(),
-                text: SharedString::default(),
-                link: None,
-                anchor: 0,
-                caret: 0,
-                drag: false,
-                copied: None,
-                reset: None,
-            }
+            ResultView::scan(width, height, bytes, w, cx)
         },
         move || {
             let _ = ack.write_all(&[1]);
@@ -89,6 +58,48 @@ impl Drop for ResultView {
     }
 }
 impl ResultView {
+    fn scan(
+        width: u32,
+        height: u32,
+        bytes: Vec<u8>,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let focus = cx.focus_handle();
+        w.focus(&focus, cx);
+        let stop = Arc::new(AtomicBool::new(false));
+        let cancel = stop.clone();
+        let job = cx.background_executor().spawn(async move {
+            std::panic::catch_unwind(move || QrScan::read(width, height, &bytes, &cancel))
+                .ok()
+                .flatten()
+        });
+        cx.spawn(async move |view, cx| {
+            let result = job.await;
+            let _ = view.update(cx, |this: &mut ResultView, cx| {
+                this.loading = false;
+                if let Some(result) = result {
+                    this.install(result, cx);
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+        ResultView {
+            focus,
+            stop,
+            choices: Default::default(),
+            loading: true,
+            waiting: Default::default(),
+            text: SharedString::default(),
+            link: None,
+            anchor: 0,
+            caret: 0,
+            drag: false,
+            copied: None,
+            reset: None,
+        }
+    }
     fn copy(&mut self, all: bool, cx: &mut Context<Self>) {
         use windows_sys::Win32::System::DataExchange::GetClipboardSequenceNumber;
         let text = if all {

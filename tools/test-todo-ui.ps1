@@ -6,7 +6,7 @@
 [CmdletBinding()]
 param(
     [switch]$AllowFetch,
-    [ValidateSet('Todo', 'Recording', 'All')]
+    [ValidateSet('Todo', 'Recording', 'QR', 'All')]
     [string]$Suite = 'Todo'
 )
 
@@ -57,8 +57,9 @@ try {
     $flags = @()
     if (!$AllowFetch) { $flags += '--offline' }
     $filters = @()
-    if ($Suite -ne 'Recording') { $filters += 'todo::fixture::' }
-    if ($Suite -ne 'Todo') {
+    if ($Suite -in 'Todo', 'All') { $filters += 'todo::fixture::' }
+    if ($Suite -in 'QR', 'All') { $filters += 'qr::fixture::' }
+    if ($Suite -in 'Recording', 'All') {
         $filters += 'home::recording::fixture::'
         $ffmpeg = (Get-Command ffmpeg.exe -CommandType Application -ErrorAction Stop | Select-Object -First 1).Source
         $env:HN_RECORDING_TEST_CLIP = Join-Path $scratch 'silent-cuts.mp4'
