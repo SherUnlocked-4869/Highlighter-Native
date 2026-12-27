@@ -33,6 +33,28 @@ pub struct Cleanup {
 }
 
 impl Cleanup {
+    /// In-memory view model only. Keep an intentionally mismatched namespace
+    /// so these items can never pass the folder check for actual removal.
+    #[cfg(feature = "ui-test-fixtures")]
+    pub fn synthetic(items: Vec<Item>) -> Self {
+        assert!(
+            items
+                .iter()
+                .all(|i| i.folder.path == Path::new("synthetic\0gallery"))
+        );
+        Self {
+            directory: DirectoryId {
+                volume: 0,
+                index: 0,
+                namespace: "not-a-gallery".into(),
+            },
+            bytes: items.iter().map(Item::document_bytes).sum(),
+            versions: items.iter().map(Item::version_count).sum(),
+            blocked: 0,
+            items,
+        }
+    }
+
     /// Input is newest first. A capacity preview chooses the oldest
     /// available whole documents until the specified amount can be freed.
     pub fn preview(
