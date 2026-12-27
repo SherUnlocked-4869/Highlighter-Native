@@ -4,7 +4,7 @@
 
 ## 新会话从这里接手
 
-**[待办清单后续开发交接](todo/handoff.md)**　接手待办时先处理新增实机反馈。无新反馈时建议先做[第 7 项 Markdown / CSV 导入](todo/handoff.md#import-files)，再做[第 9 项趋势统计](todo/handoff.md#trends)。第 8 项 AI 提取已随 0.9.4.6 交付。
+**[待办清单后续开发交接](todo/handoff.md)**　接手时先核对构建号和新增实机反馈。[第 7 项 Markdown / CSV 导入](todo/handoff.md#import-files)和[第 9 项趋势统计](todo/handoff.md#trends)已在源码实现，完成合成数据验证，尚未制包。第 8 项 AI 提取已随 0.9.4.6 交付。现有包不含文件导入、趋势统计和下述「所属清单」修复。用户另行要求时再制包，安装和实机复验由用户完成。
 
 **2026-12-27 · 待办「所属清单」已在源码修复。** 新建时改用与「项目」相同的悬浮选择器，展开和收起保持表单位置不变。快记、编辑、智能清单和回顾沿用同一控件。下方 Setup 0.9.4.6 尚未包含此修复。[开发记录](progress.md#todo-list-popup-20261227) · [待实机复验](todo/validation.md#todo-list-popup-20261227)
 

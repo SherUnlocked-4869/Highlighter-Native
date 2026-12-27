@@ -89,8 +89,9 @@
 | 6 | 任务依赖关系图 | 查看当前任务链或全部关联，查找节点、平移、缩放、修改前置和跳回详情 |
 | 7 | [Markdown / CSV 导入](todo/validation.md#todo-files-20261227) | 离线读取本地文件，查看源行提示、勾选和修改草稿，补前置、统一选清单后整批创建或撤销 |
 | 8 | [AI 提取待办](todo/validation.md#todo-analysis-20261227) | 只发送勾选文字和本地日期时间、星期，核对原文和可编辑的关联任务后再创建 |
+| 9 | [趋势统计](todo/validation.md#todo-trends-20261227) | 按当前清单查看新增、完成、其中逾期完成和跳过，点日期或数字看明细，长区间按月或年汇总 |
 
-第 8 项已纳入 [Setup 0.9.4.6](progress.md#todo-analysis-setup-20261227)，见[内置提示词](../apps/host/src/ai/todo_prompt.txt)。第 7 项仅在源码中实现，尚未制包。第 9 项趋势统计待开发。
+第 8 项已纳入 [Setup 0.9.4.6](progress.md#todo-analysis-setup-20261227)，见[内置提示词](../apps/host/src/ai/todo_prompt.txt)。第 7、9 项仅在源码中实现，尚未制包。
 
 **暂缓**　插件市场、番茄钟和习惯打卡。先完善随手记录、梳理先后和按时完成的体验。
 
