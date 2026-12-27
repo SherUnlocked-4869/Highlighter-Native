@@ -177,10 +177,56 @@ fn todo_reference_tracks_the_chosen_version_and_rejects_a_replaced_file() {
     fs::write(&original, &sample.1).unwrap();
     let changed = catalog.list(directory(false).unwrap(), true).unwrap().remove(0);
     assert!(changed.reference_preview(&reference.target).is_none());
+    assert!(ingress::capture_links_in(&[changed], true, &board).unwrap().is_empty());
     assert!(ingress::capture(&row).is_err());
     let task = board.get(ids[0]).unwrap();
     assert_eq!(task.title, "自定义标题");
     assert_eq!(task.reference.as_ref(), Some(&reference));
+}
+
+#[test]
+fn capture_links_match_every_saved_version_without_inspecting_image_data() {
+    use crate::todo::{Board, Task, ingress};
+    let sample = Sample::new();
+    let path = sample.add(1);
+    let mut catalog = catalog::Catalog::default();
+    let mut list = || catalog.list(directory(false).unwrap(), true).unwrap();
+    let first = ingress::capture(&list()[0]).unwrap().reference.unwrap();
+    fs::write(version(&path, 2), &sample.1).unwrap();
+    sample.add(2);
+    let mut items = list();
+    let other = ingress::capture(&items[0]).unwrap().reference.unwrap();
+    let newer = ingress::capture(&items[1]).unwrap().reference.unwrap();
+    let mut wrong = first.clone();
+    wrong.kind = "文件".into();
+    let mut marker = first.clone();
+    marker.offset_ms = Some(0);
+    let mut board = Board::default();
+    for (id, reference) in [(7, first.clone()), (5, other), (4, newer), (3, first), (1, wrong), (2, marker)] {
+        board.tasks.push(Task {
+            id,
+            reference: Some(reference),
+            title: format!("标题{id}"),
+            done: (id == 7).then_some(1),
+            trash: (id == 3).then_some(2),
+            ..Default::default()
+        });
+    }
+    PROBES.set(0);
+    let found = ingress::capture_links_in(&items, false, &board).unwrap();
+    assert_eq!(PROBES.get(), 0);
+    assert_eq!(found.iter().map(|x| (x.version, x.task, x.done, x.trash)).collect::<Vec<_>>(), [
+        (1, 3, false, true), (1, 7, true, false), (2, 4, false, false), (1, 5, false, false),
+    ]);
+    assert_eq!(found[0].document, items[1].document_id());
+    assert_eq!(found[3].document, items[0].document_id());
+    assert!(found.iter().all(|x| x.title.is_none()));
+    items.reverse();
+    let visible = ingress::capture_links_in(&items, true, &board).unwrap();
+    assert_eq!(visible[1].title.as_deref(), Some("标题7"));
+    board.hide_title = true;
+    items.push(items[0].clone());
+    assert_eq!(ingress::capture_links_in(&items, true, &board).unwrap(), found);
 }
 
 #[test]

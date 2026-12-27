@@ -51,7 +51,7 @@ impl Item {
         self.entry_at(index).map(|item| item.version)
     }
 
-    fn entry_at(&self, index: usize) -> Option<&Self> {
+    pub(crate) fn entry_at(&self, index: usize) -> Option<&Self> {
         if index == self.previous.len() {
             Some(self)
         } else {
