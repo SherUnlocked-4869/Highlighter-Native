@@ -276,16 +276,19 @@ pub(super) fn list_label(board: &Board, id: u64) -> (&str, u8) {
         .map_or((tr("未分类"), 0), |l| (&l.name, l.color))
 }
 
-pub(super) fn folder(board: &Board, id: u64) -> Div {
+pub(super) fn folder_label(board: &Board, id: u64) -> (&str, Div) {
     let (name, color) = list_label(board, id);
-    row()
-        .gap(px(5.))
-        .child(glyph(
-            if id == 0 { "\u{e896}" } else { "\u{e8b7}" },
-            13.,
-            tool_ink(color as usize),
-        ))
-        .child(text(name.to_owned()))
+    let icon = glyph(
+        if id == 0 { "\u{e896}" } else { "\u{e8b7}" },
+        13.,
+        tool_ink(color as usize),
+    );
+    (name, icon)
+}
+
+pub(super) fn folder(board: &Board, id: u64) -> Div {
+    let (name, icon) = folder_label(board, id);
+    row().gap(px(5.)).child(icon).child(text(name.to_owned()))
 }
 
 pub(super) fn view_label(view: View) -> (&'static str, &'static str) {

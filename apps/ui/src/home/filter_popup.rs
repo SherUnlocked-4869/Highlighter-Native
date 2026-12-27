@@ -1,4 +1,4 @@
-//! Anchored, single-choice menus shared by the settings and filter bars.
+//! Anchored, single-choice menus shared by settings, filter bars and forms.
 //! Only the trigger takes part in layout. Its first child's prepainted bounds
 //! include the page's scroll offset and are already in logical window pixels.
 use super::{general::rgb, input};
@@ -22,6 +22,7 @@ type Choose = Rc<dyn Fn(&Key, &mut Window, &mut App)>;
 
 const ROW: f32 = 30.;
 const SEARCH_AT: usize = 10;
+const MIN_WIDTH: f32 = 150.;
 
 #[derive(Clone, Copy, PartialEq)]
 struct Placement {
@@ -103,6 +104,15 @@ impl Picker {
         self.trail.clear();
     }
 
+    /// A parent dialog can restore focus to the visible trigger after a
+    /// confirmation closes. The menu and its search field are gone by then.
+    pub(crate) fn close_for_modal(&self) -> Option<FocusHandle> {
+        let trigger = self.menu.borrow().as_ref()
+            .and_then(|menu| self.triggers.borrow().get(&menu.id).cloned());
+        self.close();
+        trigger
+    }
+
     pub(crate) fn trigger_focused(&self, w: &Window) -> bool {
         self.triggers.borrow().values().any(|h| h.is_focused(w))
     }
@@ -157,8 +167,28 @@ impl Picker {
     ) -> Stateful<Div> {
         self.button_with_indicator(
             id, label, caption, width, enabled, selected, choices, on_select,
-            Indicator::Chevron, cx,
+            Indicator::Chevron, None, cx,
         )
+    }
+
+    /// Form fields fill their column. The measured trigger anchors the menu
+    /// even when the column is resized or the form is scrolled.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn field<P: 'static>(
+        &self,
+        id: impl Into<SharedString>,
+        label: &'static str,
+        caption: String,
+        leading: Option<Div>,
+        selected: Key,
+        choices: impl FnOnce() -> Vec<Choice>,
+        on_select: impl Fn(&mut P, Key, &mut Window, &mut Context<P>) + 'static,
+        cx: &Context<P>,
+    ) -> Stateful<Div> {
+        self.button_with_indicator(
+            id, label.to_owned(), caption, MIN_WIDTH, true, selected, choices, on_select,
+            Indicator::Chevron, leading, cx,
+        ).w_full().min_w_0()
     }
 
     /// The search window's sort control uses the shared dropdown shell and
@@ -178,7 +208,7 @@ impl Picker {
     ) -> Stateful<Div> {
         self.button_with_indicator(
             id, label, caption, width, true, selected, choices, on_select,
-            Indicator::Sort(ascending), cx,
+            Indicator::Sort(ascending), None, cx,
         )
     }
 
@@ -194,7 +224,8 @@ impl Picker {
         choices: impl FnOnce() -> Vec<Choice>,
         on_select: impl Fn(&mut P, Key, &mut Window, &mut Context<P>) + 'static,
         indicator: Indicator,
-        cx: &mut Context<P>,
+        leading: Option<Div>,
+        cx: &Context<P>,
     ) -> Stateful<Div> {
         let id: SharedString = id.into();
         let trigger = self.triggers.borrow_mut().entry(id.clone())
@@ -260,6 +291,7 @@ impl Picker {
             .text_size(px(13.))
             .child(
                 div().size_full().px(px(9.)).flex().items_center().gap(px(7.))
+                    .children(leading)
                     .child(div().flex_1().min_w_0().text_ellipsis().child(caption.clone()))
                     .child(match indicator {
                         Indicator::Chevron => crate::motion::chevron(expanded, rgb(0x637486)),
@@ -358,7 +390,7 @@ impl Picker {
         let m = session.as_mut().expect("expanded filter");
         let searchable = items.len() >= SEARCH_AT || !m.query.is_empty();
         let focus_search = searchable && m.index.is_none() && m.query.is_empty();
-        let width = items.iter().fold(150_f32, |width, (_, text)| {
+        let width = items.iter().fold(MIN_WIDTH, |width, (_, text)| {
             width.max(estimate(text) + 54.)
         });
         // Size from the entire set so typing a search never moves the field.
@@ -403,6 +435,7 @@ impl Picker {
                 })
             })
             .id("filter-panel")
+            .debug_selector(|| "filter-panel".into())
             .occlude()
             .track_focus(&self.focus)
             .role(Role::List)
@@ -515,6 +548,7 @@ impl Picker {
                     let value = key.clone();
                     let apply = choose.clone();
                     div().id(("filter-choice", hash.finish()))
+                        .debug_selector(|| format!("filter-option-{i}"))
                         .role(Role::ListItem)
                         .aria_label(title.clone())
                         .aria_selected(current)

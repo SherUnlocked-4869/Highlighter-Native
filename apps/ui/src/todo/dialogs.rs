@@ -37,72 +37,50 @@ pub(super) fn caption(dialog: Dialog) -> (&'static str, &'static str) {
 }
 
 impl Page {
-    pub(super) fn form_lists(&self, all: bool, cx: &Context<Self>) -> Div {
-        let c = colors();
+    pub(super) fn form_lists(&self, all: bool, cx: &Context<Self>) -> Button {
         let f = &self.form;
-        let label = if all && f.all_lists {
-            text(tr("全部清单"))
-        } else {
-            folder(&self.board, f.list)
+        // None means all lists in filters. The inbox is always list 0.
+        let selected = (!all || !f.all_lists).then_some(f.list);
+        let (caption, icon) = match selected {
+            Some(id) => {
+                let (name, icon) = folder_label(&self.board, id);
+                (name, Some(icon))
+            }
+            None => (tr("全部清单"), None),
         };
-        let button = tap("todo-composer-list", tr("所属清单"))
-            .w_full()
-            .bg(rgb(c.canvas))
-            .border_color(rgb(c.divider))
-            .child(label)
-            .child(fill())
-            .child(glyph("\u{e70d}", 10., rgb(c.secondary)))
-            .on_click(cx.listener(|this, _, _, cx| {
-                this.form.list_open = !this.form.list_open;
-                cx.notify();
-            }));
-        let mut picker = column().gap(px(4.)).flex_1().child(button);
-        if f.list_open {
-            let mut options = column();
-            if all {
-                options =
-                    options.child(choice("review-all", tr("全部清单"), f.all_lists).on_click(
-                        cx.listener(|this, _, _, cx| {
-                            this.form.all_lists = true;
-                            this.form.list_open = false;
-                            this.mark(cx);
-                            cx.notify();
-                        }),
-                    ));
-            }
-            for (i, id) in std::iter::once(0)
-                .chain(self.board.lists.iter().map(|l| l.id))
-                .enumerate()
-            {
-                let name = list_label(&self.board, id).0.to_owned();
-                options = options.child(
-                    choice(
-                        ("composer-list", i),
-                        name,
-                        (!all || !f.all_lists) && f.list == id,
-                    )
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.form.list = id;
-                        this.form.list_open = false;
-                        this.form.all_lists = false;
-                        this.mark(cx);
-                        cx.notify();
-                    })),
+        let button = f.list_picker.field(
+            "todo-composer-list",
+            tr("所属清单"),
+            caption.to_owned(),
+            icon,
+            selected.map(|id| id.to_string()),
+            || {
+                let mut choices = Vec::with_capacity(self.board.lists.len() + 2);
+                if all {
+                    choices.push((None, tr("全部清单").to_owned()));
+                }
+                choices.push((Some("0".to_owned()), tr("未分类").to_owned()));
+                choices.extend(
+                    self.board
+                        .lists
+                        .iter()
+                        .map(|list| (Some(list.id.to_string()), list.name.clone())),
                 );
-            }
-            picker = picker.child(
-                div()
-                    .id("todo-composer-pick")
-                    .max_h(px(132.))
-                    .overflow_y_scroll()
-                    .border_1()
-                    .border_color(rgb(c.divider))
-                    .rounded(edge(7.))
-                    .p(px(3.))
-                    .child(options),
-            );
-        }
-        picker
+                choices
+            },
+            move |this, key, _, cx| {
+                if let Some(key) = key {
+                    let Ok(id) = key.parse() else { return };
+                    this.form.list = id;
+                    this.form.all_lists = false;
+                } else if all {
+                    this.form.all_lists = true;
+                }
+                this.mark(cx);
+            },
+            cx,
+        );
+        button.debug_selector(|| "所属清单".into())
     }
 
     fn composer(&self, editing: bool, cx: &Context<Self>) -> Div {
@@ -237,7 +215,7 @@ impl Page {
                     .child(glyph("\u{e76c}", 10., rgb(c.secondary)))
                     .on_click(cx.listener(|this, _, w, cx| {
                         let f = &mut this.form;
-                        f.list_open = false;
+                        f.list_picker.close();
                         f.relation_draft = Some(
                             f.related
                                 .iter()
@@ -842,6 +820,7 @@ impl Page {
             self.dialog_body(dialog, cx)
         };
         let panel = column()
+            .debug_selector(|| "todo-dialog-panel".into())
             .occlude()
             .bg(rgb(c.surface))
             .overflow_hidden()

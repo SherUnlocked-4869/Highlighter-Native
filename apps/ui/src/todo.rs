@@ -354,13 +354,14 @@ impl Page {
         if self.saving || self.discard.is_some() {
             return false;
         }
+        let list_trigger = self.form.list_picker.close_for_modal();
         if self.dirty(cx) {
             self.menu = None;
             self.discard = Some(to);
             if let Some(editor) = &self.editor {
                 editor.update(cx, |editor, cx| editor.suspend(cx));
             }
-            self.return_focus = w.focused(cx);
+            self.return_focus = list_trigger.or_else(|| w.focused(cx));
             w.focus(&self.keep_focus, cx);
             cx.notify();
             return false;
@@ -549,7 +550,9 @@ impl Page {
     pub(crate) fn child_keys(&self) -> bool {
         !self.saving
             && self.discard.is_none()
-            && (self.editor.is_some() || self.source_preview.is_some())
+            && (self.editor.is_some()
+                || self.source_preview.is_some()
+                || self.form.list_picker.is_open())
     }
 
     fn menu(&mut self, m: Menu, cx: &mut Context<Self>) {

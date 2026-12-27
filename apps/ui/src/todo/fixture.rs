@@ -11,6 +11,7 @@ mod alarms;
 pub(super) mod analysis;
 mod desktop;
 mod graph;
+mod lists;
 mod picker;
 mod queries;
 mod smart;

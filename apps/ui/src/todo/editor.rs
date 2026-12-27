@@ -55,7 +55,7 @@ pub(super) struct Form {
     pub related: Vec<u64>,
     pub relation_draft: Option<Vec<u64>>,
     pub preview: TitlePreview,
-    pub list_open: bool,
+    pub list_picker: home::Picker,
     pub review: Option<report::Preview>,
     pub all_lists: bool,
     pub original: Option<Task>,
@@ -66,7 +66,7 @@ pub(super) struct Form {
 }
 
 impl Form {
-    pub fn new(w: &mut Window, cx: &mut App) -> Self {
+    pub fn new(w: &mut Window, cx: &mut Context<Page>) -> Self {
         Self {
             title: field("名称或任务标题", "", 1, w, cx),
             notes: field("备注", "添加补充说明（可选）", 3, w, cx),
@@ -84,7 +84,7 @@ impl Form {
             related: Vec::new(),
             relation_draft: None,
             preview: Default::default(),
-            list_open: false,
+            list_picker: home::Picker::new(w, cx),
             review: None,
             all_lists: true,
             original: None,
@@ -272,7 +272,7 @@ impl Page {
         f.list = self.filter.list.unwrap_or_default();
         f.color = (self.board.lists.len() % 6) as u8;
         f.preview = Default::default();
-        f.list_open = false;
+        f.list_picker.close();
         f.related.clear();
         f.relation_draft = None;
         f.repeat = None;
@@ -472,8 +472,8 @@ impl Page {
         if self.finish_relations(false, w, cx) {
             return;
         }
-        if self.form.list_open {
-            self.form.list_open = false;
+        if self.form.list_picker.is_open() {
+            self.form.list_picker.close();
             cx.notify();
             return;
         }

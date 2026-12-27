@@ -136,7 +136,7 @@ impl Owner for Page {
     }
 
     fn open_due(&mut self, picker: Picker, cx: &mut Context<Self>) {
-        self.form.list_open = false;
+        self.form.list_picker.close();
         self.form.picker = Some(picker);
         cx.notify();
     }
