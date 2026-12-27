@@ -50,6 +50,22 @@ fn text(n: usize) -> Content {
 }
 
 #[test]
+fn pending_rows_cannot_be_evicted_just_to_free_ram() {
+    let sample = Sample::new("pending-insert");
+    let Loaded(mut h, mut writer, _) = sample.open(500);
+    for i in 0..32 {
+        add(&mut h, Content::Text(format!("{i:02}{}", "p".repeat(32766))));
+    }
+    assert_eq!(h.payload_bytes(), 1024 * 1024);
+    assert!(h.add("new".into()).is_err());
+    assert_eq!(h.len(), 32);
+    save(&mut writer, &h);
+    assert!(h.add("new".into()).is_ok());
+    assert_eq!(h.len(), 33);
+    assert!(h.get(1).is_some());
+}
+
+#[test]
 fn old_and_missing_pair_fields_upgrade_only_after_an_authenticated_original_read() {
     let sample = Sample::new("summary-legacy");
     let Loaded(mut h, mut writer, _) = sample.open(500);

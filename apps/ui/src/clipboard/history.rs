@@ -1,6 +1,7 @@
 //! Only entries collected by the opted-in listener are eligible for storage.
 pub(super) mod archive;
 pub(super) mod cleanup;
+mod eviction;
 use super::formats::{Bitmap, Content};
 use platform_win::{locale::tr, tr_format};
 use gpui::{AppContext, RenderImage};
@@ -943,54 +944,8 @@ impl History {
         if disk != usize::MAX && disk.saturating_add(incoming.cost) > self.storage.disk_mib << 20 {
             return Err("磁盘软上限已达到，请清理不需要的记录");
         }
-        let image = incoming.thumbnail.is_some();
-        let limit = if image { MAX_PIXELS } else { MAX_BYTES };
-        let total_limit = self.storage.payload_mib << 20;
-        let protected: usize = self.items.iter().filter(|v| kept(v)).map(|v| v.cost).sum();
-        // Pending writes count against RAM until the original has reached the
-        // archive. They must not be evicted merely to free transient RAM.
-        let reserved: usize = self
-            .items
-            .iter()
-            .filter(|v| {
-                v.thumbnail.is_some() == image
-                    && (kept(v) || matches!(v.content, Content::Archived(_) | Content::Saved(_)))
-                    && v.resident()
-            })
-            .map(|v| v.cost)
-            .sum();
-        let max_items = (MAX_INDEX - self.isolated.len())
-            .min(self.limits.ordinary + self.items.partition_point(|item| item.pinned));
-        if self.next >= usize::MAX / 2
-            || self.items.len() >= max_items && self.items.iter().all(&kept)
-            || incoming.cost > limit.saturating_sub(reserved)
-            || incoming.cost > total_limit.saturating_sub(protected)
-        {
+        if self.next >= usize::MAX / 2 || !self.make_room(&incoming, kept) {
             return Err(full);
-        }
-        let mut resident: usize = self
-            .items
-            .iter()
-            .filter(|v| v.thumbnail.is_some() == image && v.resident())
-            .map(|v| v.cost)
-            .sum();
-        while resident + incoming.cost > limit {
-            let Some(old) = self.items.iter().rev().find(|v| {
-                !kept(v)
-                    && v.thumbnail.is_some() == image
-                    && !matches!(v.content, Content::Archived(_) | Content::Saved(_))
-            }) else {
-                break;
-            };
-            resident -= old.cost;
-            self.remove(old.id);
-        }
-        while self.payload_bytes() + incoming.cost > total_limit {
-            let old = self.items.iter().rev().find(|v| !kept(v)).unwrap().id;
-            self.remove(old);
-        }
-        if self.items.len() >= max_items {
-            self.remove(self.items.iter().rev().find(|v| !kept(v)).unwrap().id);
         }
         self.next += 1;
         let id = self.next;
