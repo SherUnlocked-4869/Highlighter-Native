@@ -308,7 +308,11 @@ impl Gallery {
         let source = (p.item.width, p.item.height);
         let large = (p.width, p.height) != source;
         let detail = large && p.zoom;
-        let layout = viewer::layout(source, (p.width, p.height), v, dpi, p.zoom);
+        let mut available = v;
+        if p.tone.is_some() {
+            available.height = (available.height - px(34.)).max(px(1.));
+        }
+        let layout = viewer::layout(source, (p.width, p.height), available, dpi, p.zoom);
         let versions: Vec<(Option<String>, String)> = (0..count)
             .rev()
             .map(|i| {
@@ -347,11 +351,16 @@ impl Gallery {
             .cursor_pointer()
             .w(layout.size.width)
             .h(layout.size.height)
-            .child(gpui::img(p.image.clone()).size_full().object_fit(gpui::ObjectFit::Fill))
+            .child(gpui::img(p.displayed_image()).size_full().object_fit(gpui::ObjectFit::Fill))
+            .when_some(p.tone.as_ref(), |v, tone| v.child(tone.measure()))
             .when(detail, |v| v.child(self.viewer.overlay(p, cx)))
             .on_click(cx.listener(move |this, e: &gpui::ClickEvent, w, cx| {
                 cx.stop_propagation();
-                this.toggle_zoom(e.position(), layout.size, w, cx);
+                if this.preview.as_ref().is_some_and(|p| p.tone.is_some()) {
+                    this.pick_tone(e.position(), cx);
+                } else {
+                    this.toggle_zoom(e.position(), layout.size, w, cx);
+                }
             }));
         let viewport = div()
             .id("history-viewport")
@@ -465,7 +474,9 @@ impl Gallery {
                                         }
                                     }),
                                 ))
-                                .child(button("copy-viewer", "复制").on_click(
+                                .child(button("copy-viewer", if p.tone.is_some() {
+                                    platform_win::locale::pick("复制成品（不含高亮）", "Copy without highlights", "複製成品（不含醒目標記）")
+                                } else { "复制" }).on_click(
                                     cx.listener(|this, _, w, cx| this.copy_preview(w, cx)),
                                 ))
                                 .child(
@@ -475,7 +486,7 @@ impl Gallery {
                                 ),
                         )
                         .child(stage)
-                        .child(note(if self.message.is_empty() {
+                        .child(self.tone_footer(p, layout.percent(), if self.message.is_empty() {
                             platform_win::tr_format!(
                                 "单击图片切换缩放，{}Esc 关闭    {}%{}",
                                 "Click image to zoom, {}Esc to close    {}%{}",
@@ -496,7 +507,7 @@ impl Gallery {
                             )
                         } else {
                             platform_win::locale::tr_error(&self.message)
-                        })),
+                        }, cx)),
                 );
         gpui::deferred(
             gpui::anchored()

@@ -248,6 +248,7 @@ impl Gallery {
     pub(super) fn clear_preview(&mut self, mut w: Option<&mut Window>, cx: &mut App) {
         self.viewer.cancel_open();
         self.viewer.reset(w.as_deref_mut(), cx);
+        self.release_tone(w.as_deref_mut(), cx);
         if let Some(p) = self.preview.take() {
             cx.drop_image(p.image, w);
         }

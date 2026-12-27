@@ -21,6 +21,7 @@ mod peek;
 mod pdf;
 mod sheet;
 mod thumbnails;
+mod tone;
 mod view;
 mod viewer;
 pub(super) use bookmark::Bookmark;
@@ -53,6 +54,7 @@ struct Preview {
     index: usize,
     item: Item,
     image: Tile,
+    tone: Option<tone::View>,
     zoom: bool,
     width: u32,
     height: u32,
@@ -197,6 +199,7 @@ impl Gallery {
                 }
             } else {
                 this.compare_blur(cx);
+                this.hold_tone(false, cx);
             }
         })
         .detach();
@@ -207,6 +210,7 @@ impl Gallery {
                 this.thumbs.pause();
                 this.viewer.cancel_open();
                 this.compare_blur(cx);
+                this.hold_tone(false, cx);
             }
         })
         .detach();
@@ -516,6 +520,7 @@ impl Gallery {
         if let Some(p) = self.preview.as_ref() {
             let index = p.index;
             match key {
+                "escape" if p.tone.is_some() => self.exit_tone(w, cx),
                 "escape" => self.close(w, cx),
                 "left" if index > 0 => self.change_version(index - 1, w, cx),
                 "right" if index + 1 < p.document.version_count() => {
@@ -635,7 +640,9 @@ impl Gallery {
             return;
         };
         if !self.busy && index != p.index && index < p.document.version_count() {
-            self.read_image(p.document.clone(), index, Action::Preview, w, cx);
+            let document = p.document.clone();
+            self.release_tone(Some(w), cx);
+            self.read_image(document, index, Action::Preview, w, cx);
         }
     }
 
@@ -721,7 +728,10 @@ impl Gallery {
                     return;
                 }
                 this.message = match result {
-                    Err(e) => e.into(),
+                    Err(e) => {
+                        this.release_tone(Some(w), cx);
+                        e.into()
+                    }
                     Ok(_) if !w.is_window_active() => "窗口已切换，已取消".into(),
                     Ok((_, _, Loaded::Edit(job, degraded))) => {
                         let Some(hwnd) = handle(w) else { return };
@@ -757,6 +767,7 @@ impl Gallery {
                                 width,
                                 height,
                                 image: tile(image),
+                                tone: None,
                                 zoom: false,
                                 scroll: Default::default(),
                                 scroll_dpi: std::cell::Cell::new(w.scale_factor()),
