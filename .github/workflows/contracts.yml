@@ -1,0 +1,19 @@
+name: Native contracts
+on: [push, pull_request]
+permissions:
+  contents: read
+jobs:
+  contracts:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: python -B tools/test_repository.py
+      - run: python -B tools/setup/test-entrypoints.py
+      - run: ./tools/setup/test-build-info.ps1
+      - run: cargo fetch --locked --target x86_64-pc-windows-msvc
+      - run: cargo fetch --locked --target x86_64-pc-windows-msvc --manifest-path apps/ocr/Cargo.toml
+      - run: python -B tools/test_architecture.py
+      - run: >-
+          cargo test --offline --locked -p highlighter-host --lib --
+          only_layout_probes startup_opens_the_native managed_folders_exclude
+          tray::tests:: pin_pass_ todo::import_file::

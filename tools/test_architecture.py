@@ -1,0 +1,78 @@
+"""Check the locked Windows graphs without building or launching the apps."""
+
+from pathlib import Path
+import subprocess
+import unittest
+
+
+ROOT = Path(__file__).resolve().parents[1]
+OCR = ROOT / "apps/ocr"
+INFERENCE = {"highlighter-ocr", "ort", "ort-sys", "paddle-ocr-rs"}
+GUI = {"gpui", "gpui_platform", "gpui_platform_windows"}
+DIAGNOSTICS = {
+    "highlighter-host": {"session-probe", "ui-test-fixtures", "selection-timing"},
+    "highlighter-native": {"input-probe", "frame-probe"},
+    "paste-lab": {"overlap-probe", "selection-timing"},
+    "platform-win": {"selection-timing"},
+}
+
+
+def cargo(directory, *args):
+    return subprocess.check_output(["cargo", *args], cwd=directory, encoding="utf-8")
+
+
+def violations(tree, forbidden):
+    errors = set()
+    for line in tree.splitlines():
+        if not line:
+            continue
+        package, features = line.removesuffix(" (*)").split("|")
+        name = package.split()[0]
+        if name in forbidden:
+            errors.add(name)
+        for feature in DIAGNOSTICS.get(name, set()).intersection(features.split(",")):
+            errors.add(f"{name}/{feature}")
+    return errors
+
+
+class ProcessBoundaries(unittest.TestCase):
+    def check_graph(self, directory, packages, forbidden):
+        tree = cargo(
+            directory, "tree", "--locked", "--offline", "--target", "x86_64-pc-windows-msvc",
+            "--edges", "normal", "--prefix", "none", "--format", "{p}|{f}",
+            *(f"--package={name}" for name in packages),
+        )
+        self.assertTrue(tree.strip())
+        self.assertEqual(violations(tree, forbidden), set())
+
+    def test_native_processes(self):
+        self.check_graph(
+            ROOT, ["highlighter-host", "platform-win", "paste-lab", "highlighter-battery", "hl-recorder"],
+            GUI | INFERENCE,
+        )
+
+    def test_ui(self):
+        self.check_graph(ROOT, ["highlighter-native"], INFERENCE)
+
+    def test_ocr(self):
+        manifest = cargo(OCR, "locate-project", "--workspace", "--message-format", "plain")
+        self.assertEqual(Path(manifest.strip()).resolve(), OCR / "Cargo.toml")
+        self.check_graph(OCR, ["highlighter-ocr"], GUI)
+
+    def test_transitive_and_repeated_cargo_entries(self):
+        tree = (
+            "highlighter-host v1.0.0 (path with spaces)|default,ui-test-fixtures\n"
+            "wrapper v1.0.0|default\n"
+            "gpui v0.3.0|windows-manifest\n"
+            "ort-sys v1.0.0|load-dynamic\n"
+            "platform-win v1.0.0|selection-timing (*)\n"
+            "unrelated v1.0.0|selection-timing\n"
+        )
+        self.assertEqual(
+            violations(tree, GUI | INFERENCE),
+            {"highlighter-host/ui-test-fixtures", "platform-win/selection-timing", "gpui", "ort-sys"},
+        )
+
+
+if __name__ == "__main__":
+    unittest.main()
