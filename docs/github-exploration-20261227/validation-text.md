@@ -43,6 +43,26 @@ cargo test --locked --offline -p paste-lab --bin selection-toolbar -- model:: ba
 - 界面用合成文本和受保护的临时原件验证 T03 的 70 KiB 后单字差异、CRLF/LF、NBSP、零宽空格、组合音标、家庭表情、增删方向、重复行、尾部截断、超限同文和原件损坏。U03 注入 UTC+08:00 和夏令时回拨规则，核对 2027 年 1 月 1 日凌晨 02:30、Unix 毫秒 `1798741800123` 保留 .123、负时间戳、系统失败、来源、策略、选区及原件身份变化。R05 使用实际浮条布局和离屏位图，核对不同缩放、OCR 区域、按下后移动及 Shift 变化。
 - 独立 GPUI TestPlatform 全套待办 **90/90** 通过。含真实控件模拟的时间依据撤销与重复间隔试填、刷新和取消。第一次新测试误点仅在已有规则时可见的「重复」，改走首次设置路径后复跑通过。未打开可见产品窗口。该次完整复验早于时区缩写收紧和剪贴板键盘补强，相关定向回归随后执行。
 
+### 剪贴板生产视图复验
+
+T03、U03 · `c96055ee`。[剪贴板测试](../../apps/ui/src/clipboard/fixture.rs)在 GPUI TestPlatform 内挂载完整的 `Panel::new`，复用正式键位、焦点、鼠标和异步复制流程。仅注入合成文字、外观、来源策略、固定 UTC+08:00 和内存剪贴板。未启动监听、历史存档或外部粘贴。测试先补齐 GPUI 按钮需要的按键松开事件，再检查以下操作。**10 项通过，无失败或忽略**。
+
+- 比较两条文本时，分别从第一条和第二条开始勾选，核对方向、交换、空白符、按 → 切到下一处差异、窄窗上下排列和宽窗左右排列。退出后保留勾选顺序，再退出恢复原记录和焦点。比较失焦或来源被排除时不能写出。
+- 双击选中数字、Ctrl+A 全选会期、缺少时区时重新选择、切换秒与毫秒、跨年、只复制结果与 Ctrl+C 复制原选区均走实际控件。检查 Shift 私密标志、Ctrl+Enter、整条复制和粘贴保护，以及复制按下后改变焦点、修饰键、来源策略或收到其他新记录。以上中断都不改写预置的内存剪贴板。
+- 首次在 380 × 420 窗口换算 `1798741800123` 时，原文首行下缘超出滚动区约 7 像素。[预览](../../apps/ui/src/clipboard/sheet.rs)现允许换算期间使用剩余列表高度。普通预览仍以列表高度的 62% 为上限。修复后，以滚动区和父列表的交集核对整行可见性，带「有新记录」提示条也通过。复制得到 `2027-01-01 周五 02:30:00.123 +08:00`。
+
+生产目标的 `cargo check` 通过。普通配置的剪贴板定向测试 **25 项通过**，与前述界面 78 项有重叠。复跑前按下节准备可选 GPUI 缓存，在独立 PowerShell 进程执行，避免临时环境变量影响其他命令。
+
+```powershell
+cargo check --locked --offline -p highlighter-native --bin highlighter-native
+$env:TEMP = (Resolve-Path -LiteralPath .tmp-text-cargo-1227).Path
+$env:TMP = $env:TEMP
+cargo test --locked --offline -p highlighter-native --bin highlighter-native -- clipboard::merge clipboard::updates clipboard::sheet clipboard::task_transfer clipboard::interaction_a_ocr_copy clipboard::live_tools_ctrl_enter clipboard::navigation --test-threads=1
+$env:CARGO_HOME = (Resolve-Path -LiteralPath .tmp-text-cargo-1227).Path
+$env:CARGO_TARGET_DIR = Join-Path $env:CARGO_HOME 'target'
+pwsh -NoProfile -File tools/test-todo-ui.ps1 -Suite Clipboard
+```
+
 ### 可选 GPUI 环境
 
 默认 Cargo 缓存缺少可选测试依赖。以下是本次在仓库根目录的 PowerShell 步骤，复现时使用空的专用目录，已有离线依赖可直接运行脚本。前两行只复制既有缓存的索引和压缩包，不动来源目录。脚本默认离线，其临时清单自动清理。隔离根目录交由总集成验证继续复用，完成后统一清理。
