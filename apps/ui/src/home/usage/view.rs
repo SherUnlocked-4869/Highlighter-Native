@@ -171,7 +171,8 @@ impl Usage {
                 .child(div().text_size(px(13.)).font_weight(gpui::FontWeight::SEMIBOLD).child(u(title)))
                 .child(div().text_size(px(12.)).text_color(muted()).child(u(body))));
         if state != ViewState::Scanning {
-            banner = banner.child(button("usage-banner-refresh", u("config.usage.refresh"), false, !self.scanning).on_click(cx.listener(|this, _, w, cx| this.request_scan(w, cx))));
+            banner = banner.child(button("usage-banner-refresh", u("config.usage.refresh"), false, !self.scanning)
+                .when(!self.scanning, |d| d.on_click(cx.listener(|this, _, w, cx| this.request_scan(w, cx)))));
         }
         Some(banner)
     }
@@ -1013,6 +1014,7 @@ impl Usage {
             return div().min_h(px(36.)).child(u("config.usage.dashboard.price-saving"));
         }
         let errors = self.price_errors;
+        let available = !self.jobs.busy();
         div().flex().items_center().gap(px(6.)).pt(px(4.)).min_h(px(36.)).min_w(px(872.)).w_full()
             .child(Self::price_input_cell(self.price_model.clone(), 174., errors.model || errors.duplicate))
             .child(Self::price_input_cell(self.price_effective.clone(), 92., errors.effective || errors.duplicate))
@@ -1021,10 +1023,10 @@ impl Usage {
             .child(Self::price_input_cell(self.price_write.clone(), 76., errors.write))
             .child(Self::price_input_cell(self.price_output.clone(), 70., errors.output))
             .child(div().w(px(272.)).flex().gap(px(4.)).items_center()
-                .child(button("usage-price-save", u("config.usage.dashboard.price-save"), true, !self.jobs.busy())
-                    .on_click(cx.listener(|this, _, w, cx| this.save_price_form(w, cx))))
-                .child(button("usage-price-cancel", tr("取消").to_owned(), false, !self.jobs.busy())
-                    .on_click(cx.listener(|this, _, _, cx| this.cancel_price_form(cx)))))
+                .child(button("usage-price-save", u("config.usage.dashboard.price-save"), true, available)
+                    .when(available, |d| d.on_click(cx.listener(|this, _, w, cx| this.save_price_form(w, cx)))))
+                .child(button("usage-price-cancel", tr("取消").to_owned(), false, available)
+                    .when(available, |d| d.on_click(cx.listener(|this, _, _, cx| this.cancel_price_form(cx))))))
     }
 
     fn open_price_form(&mut self, index: Option<usize>, model: Option<String>, w: &mut Window, cx: &mut Context<Self>) {
@@ -1253,9 +1255,15 @@ impl Usage {
                     .child(Self::price_cell(div().child(write), 76., true, i, 4, cx))
                     .child(Self::price_cell(div().child(row.output.to_string()), 70., true, i, 5, cx))
                     .child(div().w(px(272.)).flex().gap(px(4.)).items_center()
-                        .child(button(("usage-price-edit", i), tr("编辑").to_owned(), false, available).on_click(cx.listener(move |this, _, w, cx| this.open_price_form(Some(i), None, w, cx))))
-                        .child(button(("usage-price-delete", i), tr("删除").to_owned(), false, available).text_color(rgb(0xac4240)).on_click(cx.listener(move |this, _, _, cx| this.delete_price(i, cx))))
-                        .child(button(("usage-price-add", i), u("config.usage.dashboard.price-add-version"), false, available).on_click(cx.listener(move |this, _, w, cx| { let model = this.prices.get(i).map(|r| r.model.clone()); this.open_price_form(None, model, w, cx); }))));
+                        .child(button(("usage-price-edit", i), tr("编辑").to_owned(), false, available)
+                            .when(available, |d| d.on_click(cx.listener(move |this, _, w, cx| this.open_price_form(Some(i), None, w, cx)))))
+                        .child(button(("usage-price-delete", i), tr("删除").to_owned(), false, available)
+                            .when(available, |d| d.text_color(rgb(0xac4240)).on_click(cx.listener(move |this, _, _, cx| this.delete_price(i, cx)))))
+                        .child(button(("usage-price-add", i), u("config.usage.dashboard.price-add-version"), false, available)
+                            .when(available, |d| d.on_click(cx.listener(move |this, _, w, cx| {
+                                let model = this.prices.get(i).map(|r| r.model.clone());
+                                this.open_price_form(None, model, w, cx);
+                            })))));
                 table = table.child(line);
             }
             if self.price_editing == Some(usize::MAX) {
@@ -1272,7 +1280,8 @@ impl Usage {
         if self.jobs.active() == Some(Operation::Prices) && self.price_editing.is_none() {
             inner = inner.child(u("config.usage.dashboard.price-saving"));
         } else if self.price_editing.is_none() {
-            inner = inner.child(button("usage-price-new", u("config.usage.dashboard.price-add-version"), false, available).on_click(cx.listener(|this, _, w, cx| this.open_price_form(None, None, w, cx))));
+            inner = inner.child(button("usage-price-new", u("config.usage.dashboard.price-add-version"), false, available)
+                .when(available, |d| d.on_click(cx.listener(|this, _, w, cx| this.open_price_form(None, None, w, cx)))));
         }
         let jump = self.hit.as_ref().is_some_and(|h| h.matches(&["模型单价"]));
         wrapper.child(self.folded_prices.panel(Some(inner), jump))

@@ -646,9 +646,7 @@ impl Page {
                 .tab_index(0)
                 .on_click(cx.listener(|this, _, _, cx| this.player_start_export(false, cx)))
         } else {
-            control("export", "导出", false)
-                .cursor_default()
-                .opacity(0.5)
+            action_button("export", tr("导出").into(), false, false)
         };
         header = header.child(export);
         let mut body = div().flex().flex_col().gap(px(10.)).child(header);
@@ -831,9 +829,7 @@ impl Page {
             )
             .child(
                 if p.pin_task.is_some() || p.loading || p.presented.is_none() {
-                    control("pin-frame", "贴出当前帧", false)
-                        .opacity(0.5)
-                        .cursor_default()
+                    action_button("pin-frame", tr("贴出当前帧").into(), false, false)
                 } else {
                     control("pin-frame", "贴出当前帧", false)
                         .tab_index(0)

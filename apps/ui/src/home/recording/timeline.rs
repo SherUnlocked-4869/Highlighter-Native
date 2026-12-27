@@ -619,13 +619,10 @@ impl Page {
         .into_iter()
         .enumerate()
         {
-            let item = control(("cut", index), label, false);
-            tools = tools.child(if enabled {
-                item.tab_index(0)
-                    .on_click(cx.listener(move |this, _, _, cx| this.edit_cut(cut, cx)))
-            } else {
-                item.opacity(0.45).cursor_default()
-            });
+            tools = tools.child(
+                action_button(("cut", index), tr(label).into(), false, enabled)
+                    .when(enabled, |d| d.on_click(cx.listener(move |this, _, _, cx| this.edit_cut(cut, cx)))),
+            );
         }
         toolbar::group()
             .px(px(15.))
