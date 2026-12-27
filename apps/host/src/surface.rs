@@ -843,7 +843,7 @@ fn dispatch(hwnd: HWND, action: Action, copy_start: Option<(u32, HWND)>, private
                 let prior = copy_start
                     .unwrap_or_else(|| (GetClipboardSequenceNumber(), GetClipboardOwner()));
                 let mut write = None;
-                let packed = if prior.0 == 0 {
+                let packed = if prior.0 == 0 && !platform_win::clipboard_unchanged(prior) {
                     Err("无法核对剪贴板，未复制")
                 } else {
                     CANVASES
@@ -922,7 +922,8 @@ fn dispatch(hwnd: HWND, action: Action, copy_start: Option<(u32, HWND)>, private
                     None
                 };
                 let mut target = None;
-                let prior = (GetClipboardSequenceNumber(), GetClipboardOwner());
+                let prior = copy_start
+                    .unwrap_or_else(|| (GetClipboardSequenceNumber(), GetClipboardOwner()));
                 update(hwnd, |c| {
                     let a = c.selection;
                     if matches!(action, Action::Pin | Action::PinCopy) && c.editor.output.enabled {
@@ -2384,6 +2385,7 @@ fn intent_guard_capture_commands() {
         Action::ReviewCopy,
         Action::ImageTranslate,
         Action::Pin,
+        Action::PinCopy,
     ] {
         assert!(allow_press(action, WM_LBUTTONDOWN, true));
         assert!(!allow_press(action, WM_LBUTTONDOWN, false));
@@ -2402,10 +2404,11 @@ fn intent_guard_capture_commands() {
             WM_HOTKEY,
         ] {
             editor.pressed = Some(action);
-            editor.copy_start = (action == Action::Copy).then_some(CopyPress {
-                snapshot: (41, null_mut()),
-                private: true,
-            });
+            editor.copy_start =
+                matches!(action, Action::Copy | Action::PinCopy).then_some(CopyPress {
+                    snapshot: (if action == Action::Copy { 0 } else { 41 }, null_mut()),
+                    private: true,
+                });
             cancel_intent(&mut editor, msg);
             assert!(!editor.busy() && editor.copy_start.is_none());
             assert_eq!(editor.composing, msg == WM_IME_STARTCOMPOSITION);

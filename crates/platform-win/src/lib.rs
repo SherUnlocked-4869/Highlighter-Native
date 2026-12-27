@@ -11,7 +11,7 @@ pub mod selection;
 pub mod session;
 pub mod toolbar_text;
 mod transitions;
-pub use clipboard::ClipboardPolicy;
+pub use clipboard::{ClipboardPolicy, clipboard_unchanged};
 pub use transitions::Opening;
 
 use std::ptr::null_mut;

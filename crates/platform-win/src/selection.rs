@@ -1,8 +1,8 @@
 //! Pin the originating native control at hotkey dispatch. Handles and revision
 //! numbers are only metadata, never a request for a control's value or text.
+use crate::clipboard::{clipboard_format_count, verified_baseline};
 use windows_sys::Win32::{
-    Foundation::{ERROR_SUCCESS, GetLastError, SetLastError},
-    System::DataExchange::{CountClipboardFormats, GetClipboardOwner, GetClipboardSequenceNumber},
+    System::DataExchange::{GetClipboardOwner, GetClipboardSequenceNumber},
     UI::WindowsAndMessaging::*,
 };
 
@@ -50,15 +50,6 @@ pub fn toolbar_pending(host: usize, pid: u32, mode: isize) -> bool {
 pub const COPY_IN_PROGRESS: *const u16 = windows_sys::core::w!("Highlighter.Native.Selection.Copy");
 pub const RESTORED_SEQUENCE: *const u16 =
     windows_sys::core::w!("Highlighter.Native.Selection.Restored");
-
-fn clipboard_format_count() -> Option<i32> {
-    unsafe {
-        // CountClipboardFormats returns zero for both failure and an empty clipboard.
-        SetLastError(ERROR_SUCCESS);
-        let count = CountClipboardFormats();
-        (GetLastError() == ERROR_SUCCESS).then_some(count)
-    }
-}
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub struct Target {
@@ -122,11 +113,8 @@ impl Target {
         self.well_formed() && self.pid != host
     }
 
-    // A fresh sign-in can have revision zero until the first copy. Zero
-    // can also mean access denied. Only accept an ownerless, verifiably
-    // empty clipboard. Never open it here (publish may already hold it).
     fn verified(self, host: u32, formats: impl FnOnce() -> Option<i32>) -> bool {
-        self.external(host) && (self.sequence != 0 || formats() == Some(0))
+        self.external(host) && verified_baseline(self.sequence, self.owner, formats)
     }
 
     pub fn accepts(self, current: Option<Self>) -> bool {

@@ -571,7 +571,7 @@ impl Packed {
             publish_locked(
                 &mut self.handle,
                 GetOpenClipboardWindow() == hwnd
-                    && prior == (GetClipboardSequenceNumber(), GetClipboardOwner())
+                    && platform_win::clipboard_unchanged(prior)
                     && valid(),
                 || EmptyClipboard() != 0,
                 |handle| {

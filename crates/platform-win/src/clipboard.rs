@@ -16,6 +16,41 @@ const MARK: &str = "剪贴板已清空，排除标记失败，未复制";
 const LOST: &str = "剪贴板所有者已变，未复制";
 const WRITE: &str = "剪贴板已清空，内容写入失败";
 
+pub(super) fn clipboard_format_count() -> Option<i32> {
+    unsafe {
+        // CountClipboardFormats returns zero for both failure and an empty clipboard.
+        SetLastError(ERROR_SUCCESS);
+        let count = CountClipboardFormats();
+        (GetLastError() == ERROR_SUCCESS).then_some(count)
+    }
+}
+
+// A fresh sign-in can have revision zero until the first copy. Zero can
+// also mean access denied, so require a successful, empty format count.
+pub(super) fn verified_baseline(
+    sequence: u32,
+    owner: usize,
+    formats: impl FnOnce() -> Option<i32>,
+) -> bool {
+    sequence != 0 || (owner == 0 && formats() == Some(0))
+}
+
+/// Check the original copy request again before EmptyClipboard. This never
+/// opens the clipboard itself and is not proof that new data was published.
+pub fn clipboard_unchanged(prior: (u32, HWND)) -> bool {
+    matches_baseline(prior, clipboard_format_count, || unsafe {
+        (GetClipboardSequenceNumber(), GetClipboardOwner())
+    })
+}
+
+fn matches_baseline(
+    prior: (u32, HWND),
+    formats: impl FnOnce() -> Option<i32>,
+    current: impl FnOnce() -> (u32, HWND),
+) -> bool {
+    verified_baseline(prior.0, prior.1 as usize, formats) && current() == prior
+}
+
 struct Marker {
     format: u32,
     handle: HGLOBAL,
@@ -100,6 +135,26 @@ impl ClipboardPolicy {
         }
         write().then_some(()).ok_or(WRITE)
     }
+}
+
+#[test]
+fn first_capture_copy_requires_a_verified_empty_clipboard() {
+    let initial = (0, std::ptr::null_mut());
+    let owned = (0, std::ptr::dangling_mut());
+    let copied = (9, owned.1);
+    let empty = || Some(0);
+    assert!(matches_baseline(initial, empty, || initial));
+    assert!(!matches_baseline(initial, || None, || initial));
+    assert!(!matches_baseline(initial, || Some(1), || initial));
+    assert!(!matches_baseline(owned, empty, || owned));
+    // Changes during rendering or the format probe must cancel the write.
+    for changed in [owned, (9, initial.1), copied] {
+        assert!(!matches_baseline(initial, empty, || changed));
+    }
+    let no_probe = || panic!("no format probe after the first copy");
+    assert!(matches_baseline(copied, no_probe, || copied));
+    assert!(!matches_baseline(copied, no_probe, || (9, initial.1)));
+    assert!(!matches_baseline(copied, no_probe, || (10, copied.1)));
 }
 
 #[test]
