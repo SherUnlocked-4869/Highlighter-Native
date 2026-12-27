@@ -2,18 +2,14 @@
 //! frame-pool/callback lifecycle follows the verified recorder lab path; the
 //! caller owns output sizing and encoding.
 use std::{
-    io::{self, Write},
-    marker::PhantomData,
-    rc::Rc,
+    io,
     sync::{
-        Arc, Condvar, Mutex,
         atomic::{AtomicBool, Ordering},
         mpsc,
     },
     time::{Duration, Instant},
 };
 use windows::{
-    Foundation::TypedEventHandler,
     Graphics::{
         Capture::*,
         DirectX::{Direct3D11::IDirect3DDevice, DirectXPixelFormat},
@@ -24,144 +20,17 @@ use windows::{
         Graphics::{
             Direct3D::D3D_DRIVER_TYPE_HARDWARE,
             Direct3D11::*,
-            Dxgi::{Common::*, DXGI_ERROR_WAS_STILL_DRAWING, IDXGIDevice},
+            Dxgi::{Common::*, IDXGIDevice},
             Gdi::HMONITOR,
         },
-        System::WinRT::{Direct3D11::*, Graphics::Capture::IGraphicsCaptureItemInterop, *},
+        System::WinRT::{Direct3D11::*, Graphics::Capture::IGraphicsCaptureItemInterop},
     },
-    core::{HRESULT, Interface, factory},
+    core::{Interface, factory},
 };
 
-pub(super) struct Runtime(PhantomData<Rc<()>>);
-impl Runtime {
-    pub(super) fn start() -> io::Result<Self> {
-        unsafe { RoInitialize(RO_INIT_MULTITHREADED) }?;
-        Ok(Self(PhantomData))
-    }
-}
-impl Drop for Runtime {
-    fn drop(&mut self) {
-        unsafe { RoUninitialize() }
-    }
-}
-
-#[derive(Default)]
-struct Activity {
-    closing: bool,
-    running: usize,
-}
-// Revoking an asynchronous event does not cancel a callback already dispatched.
-// Never hold this lock across a WinRT call or while locking the frame slot.
-#[derive(Default)]
-struct CallbackGate {
-    state: Mutex<Activity>,
-    idle: Condvar,
-}
-struct Callback<'a>(&'a CallbackGate);
-impl CallbackGate {
-    fn enter(&self) -> Option<Callback<'_>> {
-        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
-        if state.closing {
-            return None;
-        }
-        state.running += 1;
-        Some(Callback(self))
-    }
-    fn shutdown(&self, unsubscribe: impl FnOnce()) {
-        self.state.lock().unwrap_or_else(|e| e.into_inner()).closing = true;
-        unsubscribe();
-        let state = self.state.lock().unwrap_or_else(|e| e.into_inner());
-        let _idle = self
-            .idle
-            .wait_while(state, |s| s.running != 0)
-            .unwrap_or_else(|e| e.into_inner());
-    }
-}
-impl Drop for Callback<'_> {
-    fn drop(&mut self) {
-        let mut state = self.0.state.lock().unwrap_or_else(|e| e.into_inner());
-        state.running -= 1;
-        if state.closing && state.running == 0 {
-            self.0.idle.notify_all();
-        }
-    }
-}
-fn failure(stage: &str, code: HRESULT) -> io::Error {
-    io::Error::other(format!("WGC {stage} HRESULT=0x{:08X}", code.0))
-}
-fn after_close<T>(copy: io::Result<T>, close: windows::core::Result<()>) -> io::Result<T> {
-    match (copy, close) {
-        (copy, Ok(())) => copy,
-        (Ok(_), Err(e)) => Err(failure("Frame.Close", e.code())),
-        (Err(cause), Err(e)) => Err(io::Error::new(
-            cause.kind(),
-            format!("{cause}, Frame.Close HRESULT=0x{:08X}", e.code().0),
-        )),
-    }
-}
-
-struct Pending<T> {
-    latest: Option<T>,
-    fault: Option<(&'static str, HRESULT)>,
-}
-impl<T> Pending<T> {
-    fn new() -> Self {
-        Self { latest: None, fault: None }
-    }
-    fn arrive(&mut self, frame: Result<T, HRESULT>) -> Option<T> {
-        match frame {
-            Err(HRESULT(0)) => None,
-            Err(code) => {
-                self.fault.get_or_insert(("TryGetNextFrame", code));
-                self.latest.take()
-            }
-            Ok(frame) if self.fault.is_some() => Some(frame),
-            Ok(frame) => self.latest.replace(frame),
-        }
-    }
-    fn check(&self) -> io::Result<()> {
-        match self.fault {
-            Some((stage, code)) => Err(failure(stage, code)),
-            None => Ok(()),
-        }
-    }
-}
-fn time_left(until: Instant, stage: &str) -> io::Result<Duration> {
-    let left = until.saturating_duration_since(Instant::now());
-    if left.is_zero() {
-        return Err(io::Error::new(
-            io::ErrorKind::TimedOut,
-            format!("WGC {stage}_timeout"),
-        ));
-    }
-    Ok(left)
-}
-fn map_ready(
-    until: Instant,
-    mut map: impl FnMut() -> windows::core::Result<()>,
-    flush: impl FnOnce(),
-) -> io::Result<()> {
-    let mut flush = Some(flush);
-    loop {
-        time_left(until, "gpu_map")?;
-        match map() {
-            Ok(()) => return Ok(()),
-            Err(e) if e.code() == DXGI_ERROR_WAS_STILL_DRAWING => {
-                if let Some(submit) = flush.take() {
-                    submit();
-                }
-                std::thread::sleep(time_left(until, "gpu_map")?.min(Duration::from_micros(200)));
-            }
-            Err(e) => return Err(failure("Map", e.code())),
-        }
-    }
-}
-struct Mapping<'a>(&'a ID3D11DeviceContext, &'a ID3D11Texture2D);
-impl Drop for Mapping<'_> {
-    fn drop(&mut self) {
-        unsafe { self.0.Unmap(self.1, 0) }
-    }
-}
+#[path = "../../../windows-capture.rs"]
+mod shared;
+use shared::{Frames, Mapping, Runtime, after_close, failure, map_ready};
 
 /// Physical source rectangle copied from the monitor frame. The right and
 /// bottom bounds are exclusive.
@@ -174,15 +43,7 @@ pub(super) struct Crop {
 }
 
 pub(super) struct Source {
-    session: GraphicsCaptureSession,
-    pool: Direct3D11CaptureFramePool,
-    item: GraphicsCaptureItem,
-    closed: Arc<AtomicBool>,
-    closed_token: Option<i64>,
-    token: i64,
-    callbacks: Arc<CallbackGate>,
-    rx: mpsc::Receiver<()>,
-    pending: Arc<Mutex<Pending<Direct3D11CaptureFrame>>>,
+    frames: Frames,
     context: ID3D11DeviceContext,
     staging: ID3D11Texture2D,
     _device: ID3D11Device,
@@ -325,41 +186,8 @@ impl Source {
         let session = pool.CreateCaptureSession(&item)?;
         let _ = session.SetIsCursorCaptureEnabled(true);
         let _ = session.SetIsBorderRequired(false);
-        let (tx, rx) = mpsc::sync_channel(1);
-        let tx = Arc::new(tx);
-        let wake = Arc::downgrade(&tx);
-        let pending = Arc::new(Mutex::new(Pending::new()));
-        let slot = pending.clone();
-        let callbacks = Arc::new(CallbackGate::default());
-        let gate = callbacks.clone();
-        let token = pool.FrameArrived(&TypedEventHandler::<Direct3D11CaptureFramePool, _>::new(
-            move |sender, _| {
-                let Some(_callback) = gate.enter() else { return Ok(()) };
-                let frame = sender
-                    .ok()
-                    .and_then(|pool| pool.TryGetNextFrame())
-                    .map_err(|e| e.code());
-                let previous = slot.lock().unwrap_or_else(|e| e.into_inner()).arrive(frame);
-                if let Some(old) = previous && let Err(error) = old.Close() {
-                    slot.lock()
-                        .unwrap_or_else(|e| e.into_inner())
-                        .fault
-                        .get_or_insert(("retired_frame.Close", error.code()));
-                }
-                let _ = tx.try_send(());
-                Ok(())
-            },
-        ))?;
-        let mut source = Self {
-            session,
-            pool,
-            item,
-            closed: Arc::new(AtomicBool::new(false)),
-            closed_token: None,
-            token,
-            callbacks,
-            rx,
-            pending,
+        let source = Self {
+            frames: Frames::subscribe(session, pool, item)?,
             context,
             staging,
             _device: device,
@@ -378,20 +206,7 @@ impl Source {
             last: None,
             _runtime: runtime,
         };
-        let closed = source.closed.clone();
-        let gate = source.callbacks.clone();
-        source.closed_token = Some(source.item.Closed(&TypedEventHandler::<GraphicsCaptureItem, _>::new(
-            move |_, _| {
-                if let Some(_callback) = gate.enter() {
-                    closed.store(true, Ordering::Release);
-                    if let Some(tx) = wake.upgrade() {
-                        let _ = tx.try_send(());
-                    }
-                }
-                Ok(())
-            },
-        ))?);
-        source.session.StartCapture()?;
+        source.frames.start()?;
         Ok(source)
     }
 
@@ -431,14 +246,14 @@ impl Source {
             if stop.load(Ordering::Acquire) {
                 return Err(io::Error::new(io::ErrorKind::Interrupted, "capture stopped"));
             }
-            if self.closed.load(Ordering::Acquire) {
+            if self.frames.closed.load(Ordering::Acquire) {
                 return Err(io::Error::other("capture item closed"));
             }
             let wait = until.saturating_duration_since(Instant::now());
             if wait.is_zero() {
                 return Err(io::Error::new(io::ErrorKind::TimedOut, "WGC frame timeout"));
             }
-            match self.rx.recv_timeout(wait.min(Duration::from_millis(50))) {
+            match self.frames.rx.recv_timeout(wait.min(Duration::from_millis(50))) {
                 Ok(()) => {}
                 Err(mpsc::RecvTimeoutError::Timeout) => {
                     if stop.load(Ordering::Acquire) {
@@ -451,7 +266,7 @@ impl Source {
                 }
             }
             let frame = {
-                let mut slot = self.pending.lock().unwrap_or_else(|e| e.into_inner());
+                let mut slot = self.frames.pending();
                 slot.check()?;
                 let Some(frame) = slot.latest.take() else { continue };
                 frame
@@ -510,32 +325,10 @@ impl Source {
                 }
             }
             self.last = Some(stamp);
-            if self.closed.load(Ordering::Acquire) {
+            if self.frames.closed.load(Ordering::Acquire) {
                 return Err(io::Error::other("capture item closed"));
             }
             return Ok((output, self.width, self.height, stamp));
         }
-    }
-}
-
-impl Drop for Source {
-    fn drop(&mut self) {
-        fn cleanup(stage: &str, result: windows::core::Result<()>) {
-            if let Err(e) = result {
-                let _ = writeln!(io::stderr(), "cleanup {}", failure(stage, e.code()));
-            }
-        }
-        self.callbacks.shutdown(|| {
-            cleanup("RemoveFrameArrived", self.pool.RemoveFrameArrived(self.token));
-            if let Some(token) = self.closed_token {
-                cleanup("RemoveClosed", self.item.RemoveClosed(token));
-            }
-        });
-        let last = self.pending.lock().unwrap_or_else(|e| e.into_inner()).latest.take();
-        if let Some(frame) = last {
-            cleanup("last_frame.Close", frame.Close());
-        }
-        cleanup("Session.Close", self.session.Close());
-        cleanup("Pool.Close", self.pool.Close());
     }
 }
