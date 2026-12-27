@@ -43,6 +43,68 @@ fn page_crossings_and_reselect_keep_click_order_for_all_separators() {
 }
 
 #[test]
+fn comparison_reads_complete_records_without_using_the_merge_separator() {
+    let half = LIMIT / 2;
+    let a = format!("{}\r\n", "x".repeat(half - 2));
+    let b = format!("{}\n", "x".repeat(half - 1));
+    let records = Samples::new(
+        [Content::Text(a.clone()), Content::Text(b.clone())].into_iter(),
+        true,
+    );
+    for h in [&records.reference, &records.saved] {
+        let o = order(h, &[2, 1]);
+        assert!(o.request(h, &policy()).is_err());
+        let pair = o
+            .pair(h, &policy())
+            .unwrap()
+            .read_pair(&AtomicBool::new(false))
+            .unwrap();
+        assert_eq!(pair, [b.clone(), a.clone()]);
+        assert!(
+            o.pair(h, &policy())
+                .unwrap()
+                .read_pair(&AtomicBool::new(true))
+                .is_err()
+        );
+        let mut blocked = policy();
+        blocked.excluded.push("synthetic.exe".into());
+        assert!(o.pair(h, &blocked).is_err());
+    }
+}
+
+#[test]
+fn comparison_drops_on_invalid_source_and_keeps_an_unrelated_record_update() {
+    let mut records = Samples::new(
+        ["one", "two", "three"]
+            .into_iter()
+            .map(|s| Content::Text(s.into())),
+        true,
+    );
+    let h = &mut records.saved;
+    let mut mode = Mode {
+        category: Category::Text,
+        pinned_only: false,
+        scope: Default::default(),
+        selected: None,
+        policy: policy(),
+        order: order(h, &[2, 1]),
+        work: None,
+        proof: None,
+        comparison: Some(
+            diff::Comparison::new(["two".into(), "one".into()], &AtomicBool::new(false)).unwrap(),
+        ),
+        error: None,
+    };
+    h.recorded(3, None, false);
+    mode.check_comparison(h);
+    assert!(mode.reviewing() && mode.proof.is_none());
+    h.recorded(2, None, false);
+    mode.check_comparison(h);
+    assert!(!mode.reviewing());
+    assert_eq!(mode.error, Some(STALE));
+}
+
+#[test]
 fn count_type_and_source_rules_are_all_or_nothing() {
     let values = (1..=21).map(|i| Content::Text(format!("x{i}"))).chain([
         Content::Text("https://example.invalid/".into()),

@@ -159,6 +159,9 @@ impl Panel {
     // disappear immediately and must never be actionable via a stale press.
     pub(super) fn arrival(&mut self, id: usize, before: usize, cx: &mut Context<Self>) {
         self.invalidate_intent();
+        if let Some(mode) = &mut self.merge {
+            mode.check_comparison(&self.history);
+        }
         self.grid.invalidate_label(id);
         self.persist(Change::Background(id), cx);
         if self.parked {
@@ -224,6 +227,9 @@ impl Panel {
     }
     pub(super) fn rebuild(&mut self, change: Change, cx: &mut Context<Self>) {
         self.invalidate_intent();
+        if let Some(mode) = &mut self.merge {
+            mode.check_comparison(&self.history);
+        }
         self.confirming = false;
         self.grid.clear_labels();
         self.persist(change, cx);

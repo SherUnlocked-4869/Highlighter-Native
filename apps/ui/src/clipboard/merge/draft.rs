@@ -13,6 +13,7 @@ pub(super) const STALE: &str = "记录或来源已变化，请重新选择";
 pub(super) const POLICY: &str = "剪贴板规则已变化，请重新合并";
 const EXCLUDED: &str = "无法核对来源或来源已被排除";
 const TOO_LARGE: &str = "含分隔符超过 256 KiB，请减少选择";
+const COMPARE_LIMIT: &str = "两条原文合计超过 256 KiB，未完成比较";
 const WRONG: &str = "仅支持 2 至 20 条纯文本";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
@@ -117,8 +118,32 @@ impl Order {
         history: &History,
         policy: &prefs::ClipboardPolicy,
     ) -> Result<Request, &'static str> {
+        self.checked_request(history, policy, true)
+    }
+
+    pub(super) fn pair(
+        &self,
+        history: &History,
+        policy: &prefs::ClipboardPolicy,
+    ) -> Result<Request, &'static str> {
+        if self.choices.len() != 2 {
+            return Err(STALE);
+        }
+        self.checked_request(history, policy, false)
+    }
+
+    fn checked_request(
+        &self,
+        history: &History,
+        policy: &prefs::ClipboardPolicy,
+        join: bool,
+    ) -> Result<Request, &'static str> {
         self.verify(history, policy)?;
-        let mut bytes = self.sep.value().len() * (self.choices.len() - 1);
+        let mut bytes = if join {
+            self.sep.value().len() * (self.choices.len() - 1)
+        } else {
+            0
+        };
         let mut items = Vec::with_capacity(self.choices.len());
         for c in &self.choices {
             let item = history.get(c.id).ok_or(STALE)?;
@@ -130,7 +155,7 @@ impl Order {
             bytes = bytes
                 .checked_add(size)
                 .filter(|&n| n <= LIMIT)
-                .ok_or(TOO_LARGE)?;
+                .ok_or(if join { TOO_LARGE } else { COMPARE_LIMIT })?;
             items.push(item.content.clone());
         }
         Ok(Request {
@@ -148,22 +173,44 @@ pub(super) struct Request {
 }
 
 impl Request {
+    // Unlike merge, never add separators or normalize line endings.
+    pub(super) fn read_pair(self, stop: &AtomicBool) -> Result<[String; 2], &'static str> {
+        let mut parts = self
+            .items
+            .into_iter()
+            .map(|item| Self::original(item, stop));
+        let pair = [parts.next().ok_or(STALE)??, parts.next().ok_or(STALE)??];
+        if parts.next().is_some()
+            || pair[0].len().checked_add(pair[1].len()) != Some(self.bytes)
+            || self.bytes > LIMIT
+            || stop.load(Ordering::Acquire)
+        {
+            return Err(STALE);
+        }
+        Ok(pair)
+    }
+
+    fn original(item: Content, stop: &AtomicBool) -> Result<String, &'static str> {
+        if stop.load(Ordering::Acquire) {
+            return Err(STALE);
+        }
+        let value = match item {
+            Content::Saved(record) => record.original()?,
+            other => other,
+        };
+        let Content::Text(text) = value else {
+            return Err(WRONG);
+        };
+        if text.trim().is_empty() || text.contains('\0') {
+            return Err(WRONG);
+        }
+        Ok(text)
+    }
+
     pub(super) fn read(self, stop: &AtomicBool) -> Result<String, &'static str> {
         let mut result = String::with_capacity(self.bytes.min(LIMIT));
         for (i, item) in self.items.into_iter().enumerate() {
-            if stop.load(Ordering::Acquire) {
-                return Err(STALE);
-            }
-            let value = match item {
-                Content::Saved(record) => record.original()?,
-                other => other,
-            };
-            let Content::Text(text) = value else {
-                return Err(WRONG);
-            };
-            if text.trim().is_empty() || text.contains('\0') {
-                return Err(WRONG);
-            }
+            let text = Self::original(item, stop)?;
             if i > 0 {
                 result.push_str(self.sep.value());
             }

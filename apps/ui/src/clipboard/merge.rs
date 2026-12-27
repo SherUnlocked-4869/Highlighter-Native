@@ -1,7 +1,9 @@
 //! Explicit text-only mode. No paste destination, simulated keys or mutation
 //! of existing records is part of a merge.
 use super::*;
+mod compare;
 mod controls;
+mod diff;
 mod draft;
 #[cfg(test)]
 mod tests;
@@ -32,6 +34,7 @@ pub(super) struct Mode {
     order: Order,
     work: Option<Work>,
     proof: Option<Proof>,
+    comparison: Option<diff::Comparison>,
     error: Option<&'static str>,
 }
 
@@ -40,11 +43,12 @@ impl Mode {
         self.order.number(id)
     }
     pub(super) fn reviewing(&self) -> bool {
-        self.proof.is_some()
+        self.proof.is_some() || self.comparison.is_some()
     }
     fn invalidate(&mut self) {
         self.work = None;
         self.proof = None;
+        self.comparison = None;
         self.error = None;
     }
     fn same_policy(&self) -> Result<(), &'static str> {
@@ -52,6 +56,12 @@ impl Mode {
             return Err(POLICY);
         }
         Ok(())
+    }
+    pub(super) fn check_comparison(&mut self, history: &History) {
+        if self.comparison.is_some() && self.order.verify(history, &self.policy).is_err() {
+            self.invalidate();
+            self.error = Some(STALE);
+        }
     }
 }
 
@@ -91,6 +101,7 @@ impl Panel {
             order: Order::default(),
             work: None,
             proof: None,
+            comparison: None,
             error: None,
         });
         self.category = Category::Text;
@@ -129,7 +140,7 @@ impl Panel {
         let Some(mode) = self.merge.as_mut() else {
             return;
         };
-        if mode.proof.is_some() || mode.work.is_some() {
+        if mode.reviewing() || mode.work.is_some() {
             return;
         }
         let Some(item) = self.history.get(id) else {
@@ -163,6 +174,7 @@ impl Panel {
             return;
         };
         if mode.work.is_some()
+            || mode.comparison.is_some()
             || confirm != mode.proof.is_some()
             || mode.proof.as_ref().is_some_and(|v| !v.shown.get())
         {

@@ -3,7 +3,7 @@ use crate::panel_chrome::{self, quiet};
 use gpui::ScrollHandle;
 
 impl Panel {
-    fn return_to_order(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn return_to_order(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         let Some(m) = &mut self.merge else {
             return;
         };
@@ -25,6 +25,9 @@ impl Panel {
         };
         if m.work.is_some() {
             return;
+        }
+        if m.comparison.is_some() {
+            return self.move_compare(compare::Command::Step(step), cx);
         }
         if let Some(view) = &mut m.proof {
             let next = view
@@ -61,7 +64,7 @@ impl Panel {
             }
         } else if key == "enter" && mods == Modifiers::control() {
             cx.stop_propagation();
-            if !event.is_held {
+            if !event.is_held && m.comparison.is_none() {
                 self.request_merge(review, w, cx);
             }
         } else if key == "tab" {
@@ -103,10 +106,12 @@ impl Panel {
         }
     }
 
-    fn merge_title(&self, m: &Mode, cx: &mut Context<Self>) -> Div {
+    pub(super) fn merge_title(&self, m: &Mode, cx: &mut Context<Self>) -> Div {
         let p = self.nav.palette;
         let n = m.order.choices.len();
-        let title = if m.reviewing() {
+        let title = if m.comparison.is_some() {
+            platform_win::locale::pick("比较文本", "Compare text", "比較文字")
+        } else if m.reviewing() {
             tr("复核合并")
         } else {
             tr("合并文本")
@@ -265,13 +270,35 @@ impl Panel {
                 )
             })
             .child(div().flex_1())
-            .when(review && ready, |v| v.child(
-                self.nav.button(Stop::Todo, ("merge-todo", revision), "转为待办", false)
-                    .px(padding)
-                    .on_click(cx.listener(move |this, e: &gpui::ClickEvent, w, cx| {
-                        if e.click_count() <= 1 { this.merged_task(revision, w, cx); }
-                    }))
-            ))
+            .when(!review && ready && m.order.choices.len() == 2, |v| {
+                v.child(
+                    self.nav
+                        .button(
+                            Stop::Todo,
+                            ("compare-text", revision),
+                            platform_win::locale::pick("比较", "Compare", "比較"),
+                            false,
+                        )
+                        .px(padding)
+                        .on_click(cx.listener(move |this, e: &gpui::ClickEvent, w, cx| {
+                            if revision == this.intent && e.click_count() <= 1 {
+                                this.request_comparison(w, cx);
+                            }
+                        })),
+                )
+            })
+            .when(review && ready, |v| {
+                v.child(
+                    self.nav
+                        .button(Stop::Todo, ("merge-todo", revision), "转为待办", false)
+                        .px(padding)
+                        .on_click(cx.listener(move |this, e: &gpui::ClickEvent, w, cx| {
+                            if e.click_count() <= 1 {
+                                this.merged_task(revision, w, cx);
+                            }
+                        })),
+                )
+            })
             .child(
                 self.nav
                     .button(
@@ -304,6 +331,9 @@ impl Panel {
         cx: &mut Context<Self>,
     ) -> Option<Stateful<Div>> {
         let m = self.merge.as_ref()?;
+        if let Some(view) = m.comparison.as_ref() {
+            return Some(self.compare_view(m, view, w, cx));
+        }
         let proof = m.proof.as_ref()?;
         if !proof.shown.get() {
             // An old key release or a double-click on Preview must not accept
