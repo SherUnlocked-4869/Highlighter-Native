@@ -82,6 +82,59 @@ fn details(cx: &mut VisualTestContext, ids: &[usize]) {
 }
 
 #[test]
+fn footer_opens_the_exact_completed_set_without_changing_the_regular_report_or_filters() {
+    fixture();
+    let at = now();
+    let today = day(at);
+    {
+        let mut b = LOCAL.lock().unwrap();
+        b.complete(2, at).unwrap();
+        b.complete(4, at).unwrap();
+        b.get_mut(3).unwrap().repeat = Some(Repeat::Daily);
+        b.skip(3, at).unwrap();
+        let yesterday = b
+            .add(Task {
+                title: "昨日".into(),
+                ..Task::default()
+            })
+            .unwrap();
+        b.complete(yesterday, at - 1440).unwrap();
+    }
+    let mut app = TestAppContext::single();
+    let (page, cx) = panel(&mut app, Surface::Main);
+    cx.simulate_resize(size(px(1320.), px(1060.)));
+    click(cx, "本地合成");
+    click(cx, "只看星标");
+    cx.update(|_, cx| {
+        let p = page.read(cx);
+        assert!(p.rows.ids.is_empty());
+        assert_eq!(p.rows.today_done, 2);
+    });
+    click(cx, "今日完成");
+    details(cx, &[2, 4]);
+    assert!(cx.debug_bounds("trend-count-2").is_some());
+    cx.update(|_, cx| {
+        let f = &page.read(cx).form;
+        assert!(f.all_lists);
+        assert_eq!(f.title.read(cx).query(), format_day(today));
+        assert_eq!(f.date.read(cx).query(), format_day(today));
+    });
+    cx.simulate_keystrokes("escape");
+    click(cx, "更多操作");
+    click(cx, "回顾与导出");
+    cx.update(|_, cx| {
+        let p = page.read(cx);
+        assert!(p.filter.star);
+        assert_eq!(p.filter.list, Some(1));
+        assert!(!p.form.all_lists && p.form.list == 1);
+        assert_eq!(p.form.date.read(cx).query(), format_day(today - 6));
+        assert_eq!(p.form.title.read(cx).query(), format_day(today));
+    });
+    assert!(cx.debug_bounds("trend-task-2").is_none());
+    assert!(cx.debug_bounds("review-row-0").is_some());
+}
+
+#[test]
 fn daily_counts_and_details_agree_and_returning_to_review_preserves_the_range() {
     let mut app = TestAppContext::single();
     let (page, cx) = open(&mut app);

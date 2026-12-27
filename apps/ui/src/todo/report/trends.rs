@@ -330,6 +330,26 @@ impl Chart {
 }
 
 impl Page {
+    /// The footer counts today's completed tasks across the whole board.
+    /// The normal report entry point keeps its current-list, seven-day range.
+    pub(in crate::todo) fn today_completions(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        self.open_dialog(Dialog::Review, w, cx);
+        if self.dialog != Some(Dialog::Review) {
+            return;
+        }
+        let today = day(self.at);
+        self.form.all_lists = true;
+        self.form.list = 0;
+        input::sync_text(&self.form.date, &format_day(today), w, cx);
+        let range = (today, today, None);
+        let mut chart = Chart::new(&self.board, range);
+        chart.select(0, Some(Metric::Completed));
+        let preview = self.preview(range);
+        preview.chart = Some(chart);
+        preview.show_trends = true;
+        cx.notify();
+    }
+
     fn chart_mut(&mut self) -> Option<&mut Chart> {
         self.form.review.as_mut()?.chart.as_mut()
     }

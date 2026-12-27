@@ -181,6 +181,7 @@ pub(super) fn lookup(key: &str) -> Option<(&'static str, &'static str)> {
         "操作已完成" => ("Done", "操作已完成"),
         "撤销本次转入" => ("Undo import", "復原本次匯入"),
         "今日完成" => ("Done today", "今日完成"),
+        "查看今天全部清单的完成明细" => ("Show tasks completed today across all lists", "查看今天全部清單的完成明細"),
         "撤销上次操作" => ("Undo last action", "復原上次操作"),
         "关闭提示" => ("Dismiss", "關閉提示"),
         "放弃未保存的内容？" => ("Discard unsaved changes?", "放棄未儲存的內容？"),

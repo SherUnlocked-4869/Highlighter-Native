@@ -225,9 +225,11 @@ impl Page {
                         "{} 項",
                         self.rows.today_done
                     )))
-                    .on_click(
-                        cx.listener(|this, _, w, cx| this.open_dialog(Dialog::Review, w, cx)),
-                    ),
+                    .tooltip(|_, cx| {
+                        cx.new(|_| crate::panel_chrome::Hint(tr("查看今天全部清单的完成明细")))
+                            .into()
+                    })
+                    .on_click(cx.listener(|this, _, w, cx| this.today_completions(w, cx))),
             )
             .child(fill())
             .child(self.quick_filters(width, cx))
