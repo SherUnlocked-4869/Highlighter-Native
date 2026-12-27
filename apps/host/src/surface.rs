@@ -1,6 +1,22 @@
 // Only the editor keeps a full screen. Each pin owns its cropped DIB on the message thread.
 #[cfg(test)]
 mod capture_probe;
+#[cfg(test)]
+pub(crate) fn paint_sample(name: &str, width: i32, height: i32, paint: impl FnOnce(HDC)) {
+    // No window, desktop capture or clipboard. An explicit opt-in writes the
+    // test bitmap to a new file under the repository's scratch directory.
+    let area = Area { x: 0, y: 0, w: width, h: height };
+    let mut target = Canvas::allocate_dib(area, BitmapSource::Fill(255)).unwrap();
+    target.selection = area;
+    paint(target.dc);
+    if let Ok(folder) = std::env::var("HIGHLIGHTER_TEST_RENDER_DIR") {
+        assert!(folder.starts_with(".tmp-") && !folder.contains(['/', '\\', ':']));
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..").join(folder);
+        let file = std::fs::File::create_new(path.join(format!("{name}.png"))).unwrap();
+        let snapshot = dib::Snapshot::render(&target).unwrap();
+        save::encode_png(&snapshot, std::io::BufWriter::new(file)).unwrap();
+    }
+}
 mod convert;
 mod dib;
 pub(super) mod drafts;
@@ -329,9 +345,11 @@ impl Canvas {
         if screens.is_some_and(|choice| choice.paint(dc, self.screen, self.editor.strip_dpi)) {
             return;
         }
-        let label = if let Some(s) = self.editor.sampling.filter(|_| self.editing) {
-            wide(s.guide(&self.editor))
-        } else if self.editing {
+        // Probe instructions share the strip and the readout follows the sampled pixel.
+        if self.editing && self.editor.sampling.is_some() {
+            return;
+        }
+        let label = if self.editing {
             let adjust = if self.editor.tool == Tool::Select && self.editor.marked() {
                 pick("拖动标注或手柄调整    Delete 删除", "Drag marks or handles    Delete to remove", "拖曳標註或控點調整    Delete 刪除")
             } else if self.editor.adjusting.is_some() {

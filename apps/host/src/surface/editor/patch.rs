@@ -135,7 +135,13 @@ impl Canvas {
         // Keep narrow strips in one transfer. A large selection or a full
         // refresh must not fall back to drawing intermediate layers onscreen.
         let (w, h) = rounded(width, height);
-        let (dx, dy) = if i64::from(w) * i64::from(h) <= LIMIT {
+        let (dx, dy) = if self.editor.sampling.is_some()
+            && i64::from(w) * i64::from(h) > 512 * 512
+        {
+            // Sparse line and hover damage should not repaint an entire
+            // selection between distant points.
+            (384, 384)
+        } else if i64::from(w) * i64::from(h) <= LIMIT {
             (width, height)
         } else {
             (TILE, TILE)

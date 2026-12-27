@@ -128,47 +128,25 @@ impl Canvas {
         self.paint_lens(dc, point, rect, &format!("{} × {}", a.w, a.h));
     }
 
-    pub(super) fn measurement_lens(&self, point: Pt) -> Option<RECT> {
-        // Never magnify pixels hidden behind annotations.
-        if self.editor.marked() {
-            return None;
-        }
-        let a = Area {
-            x: point.0,
-            y: point.1,
-            w: 1,
-            h: 1,
-        };
-        self.lens(point, a).map(|(_, r)| r)
-    }
-
-    pub(super) fn paint_lens(&self, dc: HDC, (x, y): Pt, rect: RECT, caption: &str) {
-        let (left, top) = (rect.left, rect.top);
-        // Clip source explicitly so the centre marker never shifts at an edge.
-        let sx = (x - SIDE / 2).max(0);
-        let sy = (y - SIDE / 2).max(0);
-        let width = (x + SIDE / 2 + 1).min(self.screen.w) - sx;
-        let height = (y + SIDE / 2 + 1).min(self.screen.h) - sy;
-        let ix = left + SIDE / 2 * ZOOM;
-        let iy = top + SIDE / 2 * ZOOM;
+    // Shared by the selection lens and the inline distance readout. Do
+    // not stretch a clipped source all the way to the card's outside edge.
+    pub(super) fn lens_pixels(&self, dc: HDC, (x, y): Pt, (left, top): Pt, side: i32, zoom: i32) {
+        let sx = (x - side / 2).max(0);
+        let sy = (y - side / 2).max(0);
+        let width = (x + side / 2 + 1).min(self.screen.w) - sx;
+        let height = (y + side / 2 + 1).min(self.screen.h) - sy;
+        let ix = left + side / 2 * zoom;
+        let iy = top + side / 2 * zoom;
         unsafe {
-            let saved = SaveDC(dc);
-            if saved == 0 {
-                return;
-            }
             SelectObject(dc, GetStockObject(DC_PEN));
             SelectObject(dc, GetStockObject(NULL_BRUSH));
-            SetTextColor(dc, 0xffffff);
-            SetBkMode(dc, TRANSPARENT as _);
-            SetDCBrushColor(dc, 0x302118);
-            FillRect(dc, &rect, GetStockObject(DC_BRUSH));
             SetStretchBltMode(dc, COLORONCOLOR);
             StretchBlt(
                 dc,
-                ix + (sx - x) * ZOOM,
-                iy + (sy - y) * ZOOM,
-                width * ZOOM,
-                height * ZOOM,
+                ix + (sx - x) * zoom,
+                iy + (sy - y) * zoom,
+                width * zoom,
+                height * zoom,
                 self.dc,
                 sx,
                 sy,
@@ -177,7 +155,22 @@ impl Canvas {
                 SRCCOPY,
             );
             SetDCPenColor(dc, 0x0000ff);
-            Rectangle(dc, ix - 1, iy - 1, ix + ZOOM + 1, iy + ZOOM + 1);
+            Rectangle(dc, ix - 1, iy - 1, ix + zoom + 1, iy + zoom + 1);
+        }
+    }
+
+    fn paint_lens(&self, dc: HDC, point: Pt, rect: RECT, caption: &str) {
+        let (left, top) = (rect.left, rect.top);
+        unsafe {
+            let saved = SaveDC(dc);
+            if saved == 0 {
+                return;
+            }
+            SetTextColor(dc, 0xffffff);
+            SetBkMode(dc, TRANSPARENT as _);
+            SetDCBrushColor(dc, 0x302118);
+            FillRect(dc, &rect, GetStockObject(DC_BRUSH));
+            self.lens_pixels(dc, point, (left, top), SIDE, ZOOM);
             SetDCPenColor(dc, 0x47c8ff);
             Rectangle(dc, left, top, rect.right, rect.bottom);
             let mut label = wide(caption);

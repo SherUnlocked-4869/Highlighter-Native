@@ -23,31 +23,6 @@ pub(super) struct State {
 }
 
 impl State {
-    pub(super) fn guide(self, editor: &Editor) -> &'static str {
-        match self.mode {
-            Mode::Distance => pick(
-                "量间距    方向键 1 px    空格定点    Tab 换边    F7 隐藏工具    Esc 退出",
-                "Measure    Arrows 1 px    Space set point    Tab move    F7 hide tools    Esc exit",
-                "量間距    方向鍵 1 px    空格定點    Tab 換邊    F7 隱藏工具    Esc 退出",
-            ),
-            Mode::Contrast => pick(
-                "点两处固定    Ctrl+Enter 复制两色与比值    Enter 复制 HEX    C 单点    Tab 换边    Esc 退出",
-                "Pick two points    Ctrl+Enter copy pair    Enter copy HEX    C single    Tab move    Esc exit",
-                "點兩處固定    Ctrl+Enter 複製兩色與比值    Enter 複製 HEX    C 單點    Tab 換邊    Esc 退出",
-            ),
-            Mode::Single if editor.can_compare() => pick(
-                "Enter 复制 HEX    C 比较两点    Tab 换边    F7 隐藏工具    Esc 退出",
-                "Enter copy HEX    C compare    Tab move    F7 hide tools    Esc exit",
-                "Enter 複製 HEX    C 比較兩點    Tab 換邊    F7 隱藏工具    Esc 退出",
-            ),
-            Mode::Single => pick(
-                "原图取色    Enter 复制 HEX    Tab 换边    Esc 退出",
-                "Original pixels    Enter copy HEX    Tab move    Esc exit",
-                "原圖取色    Enter 複製 HEX    Tab 換邊    Esc 退出",
-            ),
-        }
-    }
-
     fn point(&mut self, next: Option<Pixel>, accept: bool) {
         if self.mode == Mode::Single {
             self.current = next;
@@ -87,63 +62,18 @@ impl State {
         Some((self.first?.1, self.preview_point()?.1))
     }
 
-    pub(super) fn compact_label(self, editor: &Editor, color: u32) -> String {
-        if self.mode == Mode::Distance {
-            return self.distance_label();
-        }
-        if let Some((a, b)) = self.colors() {
-            let value = ratio(a, b);
-            return format!(
-                "{} {}  {}  {}  Ctrl+Enter",
-                editor::hex(a),
-                editor::hex(b),
-                ratio_text(value),
-                threshold(value)
-            );
-        }
-        if self.mode == Mode::Contrast {
-            let hint = if self.first.is_some() {
-                pick("点击第二点", "Pick the second pixel", "點擊第二點")
-            } else {
-                pick("点击第一点", "Pick the first pixel", "點擊第一點")
-            };
-            return format!("{}   {hint}", editor::hex(color));
-        }
-        if editor.can_compare() {
-            return format!(
-                "{}   Enter {}   C {}",
-                editor::hex(color),
-                tr("复制"),
-                tr("比较两点")
-            );
-        }
-        format!(
-            "{}   RGB({}, {}, {})   Enter {}",
-            editor::hex(color),
-            color & 255,
-            (color >> 8) & 255,
-            (color >> 16) & 255,
-            tr("复制")
-        )
-    }
-
     pub(super) fn distance_label(self) -> String {
         let (Some((a, _)), Some((b, _))) = (self.first, self.preview_point()) else {
             if self.first.is_some() {
-                return pick("点击第二点", "Pick the second pixel", "點擊第二點").to_owned();
+                return pick("点击终点 B", "Pick end B", "點擊終點 B").to_owned();
             }
-            return pick(
-                "原图坐标差 · 点选两个位置",
-                "Source pixels · Pick two points",
-                "原圖座標差 · 點選兩個位置",
-            )
-            .into();
+            return pick("点击起点 A", "Pick start A", "點擊起點 A").into();
         };
-        let (dx, dy, length) = distance(a, b);
+        let (_, _, length) = distance(a, b);
         platform_win::tr_format!(
-            "水平 {dx} px    垂直 {dy} px    直线 {length:.2} px",
-            "X {dx} px    Y {dy} px    Distance {length:.2} px",
-            "水平 {dx} px    垂直 {dy} px    直線 {length:.2} px"
+            "直线  {length:.2} px",
+            "Distance  {length:.2} px",
+            "直線  {length:.2} px"
         )
     }
 
@@ -186,7 +116,7 @@ impl State {
     }
 }
 
-fn distance(a: Pt, b: Pt) -> (u32, u32, f64) {
+pub(super) fn distance(a: Pt, b: Pt) -> (u32, u32, f64) {
     let (dx, dy) = (a.0.abs_diff(b.0), a.1.abs_diff(b.1));
     (dx, dy, f64::from(dx).hypot(f64::from(dy)))
 }
@@ -327,9 +257,13 @@ impl Canvas {
 
     fn update_probe(&mut self, hwnd: HWND, state: State) {
         if self.editor.sampling != Some(state) {
-            self.invalidate_probe(hwnd);
+            let dock_changed = self
+                .editor
+                .sampling
+                .is_none_or(|s| s.locked != state.locked);
+            self.invalidate_probe(hwnd, dock_changed);
             self.editor.sampling = Some(state);
-            self.invalidate_probe(hwnd);
+            self.invalidate_probe(hwnd, dock_changed);
         }
     }
 }

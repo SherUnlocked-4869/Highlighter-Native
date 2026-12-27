@@ -597,6 +597,7 @@ impl Canvas {
         let h = px(28, dpi);
         let gap = px(5, dpi);
         let history = self.history_bounds();
+        let dock = self.probe_panel().map(|p| p.area);
         let ideal = ((r.left + r.right - w) / 2).clamp(0, self.screen.w - w);
         let mut fallback = None;
         for top in [bar.y - gap - h, bar.y + bar.h + gap] {
@@ -604,7 +605,7 @@ impl Canvas {
                 continue;
             }
             let mut left = ideal;
-            for a in history.into_iter().flatten() {
+            for a in history.into_iter().flatten().chain(dock) {
                 if top < a.y + a.h && top + h > a.y && left + w > a.x && left < a.x + a.w {
                     left = a.x + a.w + gap;
                 }
@@ -835,10 +836,13 @@ impl Canvas {
     }
 
     fn strip(&self) -> Rc<Strip> {
-        let tool = self
-            .editor
-            .current()
-            .map_or(self.editor.tool, |item| item.tool);
+        // A probe temporarily suspends the drawing tool. Keep its settings
+        // intact, but reclaim the properties row until the user returns.
+        let tool = if self.editor.sampling.is_some() {
+            Tool::Select
+        } else {
+            self.editor.current().map_or(self.editor.tool, |item| item.tool)
+        };
         let dpi = self.toolbar_dpi();
         let key = (
             self.image_view(),
@@ -996,10 +1000,13 @@ impl Canvas {
             InvalidateRect(hwnd, &r, 0);
         };
         if matches!(action, Action::Compare | Action::CopyContrast) {
-            self.invalidate_probe(hwnd);
+            self.invalidate_probe(hwnd, true);
             return;
         }
         if action == Action::SkipHistory {
+            // The expanding privacy note is also an obstacle for a
+            // stationary reading. Invalidate both old and new locations.
+            self.invalidate_probe(hwnd, true);
             for a in self.history_bounds().into_iter().flatten() {
                 dirty(RECT {
                     left: a.x,
@@ -1016,36 +1023,6 @@ impl Canvas {
             if let Some(tip) = self.tip_bounds(layout.outer, rect, self.editor.hint(action, label)) {
                 dirty(tip);
             }
-        }
-    }
-
-    fn sample_bounds(&self, (x, y): Pt) -> RECT {
-        let dpi = self.toolbar_dpi();
-        let width = px(370, dpi).min(self.screen.w);
-        let height = px(28, dpi);
-        let left = (x + px(18, dpi)).clamp(0, self.screen.w - width);
-        let top = if y > height + px(6, dpi) {
-            y - height - px(6, dpi)
-        } else {
-            y + px(24, dpi)
-        };
-        let bottom = (self.screen.h - height).max(0);
-        let top = top.clamp(0, bottom);
-        let bar = self.strip().outer;
-        let history = self.history_bounds()[0];
-        let clear = |a: Area| left + width <= a.x || a.x + a.w <= left;
-        let y = [top, bottom, 0]
-            .into_iter()
-            .find(|&at| {
-                let free = |a: Area| clear(a) || at + height <= a.y || a.y + a.h <= at;
-                free(bar) && history.is_none_or(free)
-            })
-            .unwrap_or(top);
-        RECT {
-            left,
-            top: y,
-            right: left + width,
-            bottom: y + height,
         }
     }
 
@@ -1158,28 +1135,9 @@ impl Canvas {
             }
             let layout = self.strip();
             let a = layout.outer;
-            self.paint_probe_marks(dc);
-            // Paint the noninteractive fallback under all action surfaces.
-            // A locked point must never mask a live Copy or Save button.
+            // Readouts are display-only. Action surfaces always paint on top.
             let inspection = self.probe_panel();
-            if inspection.is_none()
-                && let Some(state) = self.editor.sampling
-                && let Some(((x, y), color)) = state.current
-            {
-                let label = wide(&state.compact_label(&self.editor, color));
-                let mut area = self.sample_bounds((x, y));
-                if let Some(size) = text.measure(&label) {
-                    area.right = area.right.min(area.left + size.cx + px(20, dpi));
-                }
-                round(
-                    dc,
-                    area,
-                    colorref(t.surface),
-                    colorref(t.divider),
-                    px(theme.button_radius * 2, dpi),
-                );
-                text.draw(area, &label, t.ink, CENTER | DT_END_ELLIPSIS);
-            }
+            self.paint_probe(dc, &text, inspection.as_ref());
             for panel in [Some(layout.main), layout.properties].into_iter().flatten() {
                 round(
                     dc,

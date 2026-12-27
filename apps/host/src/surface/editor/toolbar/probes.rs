@@ -1,7 +1,17 @@
-//! Ephemeral controls for the frozen image. Use the same bounds for paint,
-//! cursor feedback and button hit testing, including in toolbar gaps.
+//! Sampling chrome. Only the fixed dock participates in hit testing.
+//! A readout, its loupe and both endpoints are transparent to the pointer.
 use super::*;
+mod layout;
+mod readout;
+#[cfg(test)]
+mod tests;
 
+struct Readout {
+    area: Area,
+    state: probe::State,
+    dpi: i32,
+    zoom: bool,
+}
 pub(super) struct Panel {
     pub area: Area,
     state: probe::State,
@@ -30,111 +40,64 @@ fn overlaps(a: Area, b: Area) -> bool {
     a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h && b.y < a.y + a.h
 }
 
-fn ruler_line(state: probe::State) -> Option<(Pt, Pt, RECT)> {
-    if state.mode != probe::Mode::Distance || !state.locked {
+fn ruler_line(state: probe::State) -> Option<(Pt, Pt)> {
+    if state.mode != probe::Mode::Distance {
         return None;
     }
-    let a = state.first?.0;
-    let b = state.preview_point()?.0;
-    let bounds = RECT {
-        left: a.0.min(b.0) - 1,
-        top: a.1.min(b.1) - 1,
-        right: a.0.max(b.0) + 2,
-        bottom: a.1.max(b.1) + 2,
-    };
-    Some((a, b, bounds))
+    Some((state.first?.0, state.preview_point()?.0))
+}
+
+// Avoid turning a diagonal into a full-display dirty region. Keep tiles
+// between the first point, changing endpoint and the dock untouched.
+fn line_damage(a: Pt, b: Pt, mut dirty: impl FnMut(RECT)) {
+    let steps =
+        a.0.abs_diff(b.0)
+            .max(a.1.abs_diff(b.1))
+            .div_ceil(128)
+            .max(1);
+    let mut prev = a;
+    for step in 1..=steps {
+        let at =
+            |x: i32, y: i32| x + (i64::from(y - x) * i64::from(step) / i64::from(steps)) as i32;
+        let next = (at(a.0, b.0), at(a.1, b.1));
+        dirty(RECT {
+            left: prev.0.min(next.0) - 2,
+            top: prev.1.min(next.1) - 2,
+            right: prev.0.max(next.0) + 3,
+            bottom: prev.1.max(next.1) + 3,
+        });
+        prev = next;
+    }
 }
 
 impl Canvas {
-    pub(super) fn probe_panel(&self) -> Option<Panel> {
-        let state = self.editor.sampling?;
-        if !self.editing
-            || self.pinned
-            || self.editor.hide_tools
-            || self.editor.reedit.is_some()
-            || self.editor.whiteboard
-        {
-            return None;
-        }
-        let dpi = self.toolbar_dpi();
-        let inset = px(8, dpi);
-        let w = px(396, dpi).min(self.screen.w - 2 * inset);
-        if w < px(200, dpi) {
-            return None;
-        }
-        let bar = self.strip().outer;
-        let history = self.history_bounds()[0];
-        let left = inset;
-        let right = self.screen.w - w - inset;
-        let top = inset;
-        // On small high-DPI displays the strip itself may wrap over three
-        // rows. Compress vertical padding before dropping clickable controls.
-        let heights: &[i32] = match state.mode {
-            probe::Mode::Single => &[74],
-            probe::Mode::Contrast => &[104, 88],
-            probe::Mode::Distance => &[104, 68],
-        };
-        for &height in heights {
-            let h = px(height, dpi);
-            let bottom = self.screen.h - h - inset;
-            if bottom < top {
-                continue;
-            }
-            let mut choices = [(left, top), (right, bottom), (right, top), (left, bottom)]
-                .map(|(x, y)| Area { x, y, w, h });
-            // Prefer a corner outside the crop. Tab lets the user reach
-            // pixels behind the panel without moving the selection.
-            choices.sort_by_key(|a| overlaps(*a, self.selection));
-            if state.flip {
-                choices.reverse();
-            }
-            if let Some(area) = choices
-                .into_iter()
-                .find(|a| !overlaps(*a, bar) && !history.is_some_and(|r| overlaps(*a, r)))
-            {
-                return Some(Panel { area, state, dpi });
-            }
-        }
-        None
-    }
-
-    pub(in crate::surface) fn invalidate_probe(&self, hwnd: HWND) {
-        let Some(state) = self.editor.sampling else {
+    pub(in crate::surface) fn invalidate_probe(&self, hwnd: HWND, dock_changed: bool) {
+        let Some(state) = self.editor.sampling.filter(|_| !self.editor.hide_tools) else {
             return;
         };
         let dirty = |r: RECT| unsafe {
             InvalidateRect(hwnd, &r, 0);
         };
-        if let Some(panel) = self.probe_panel() {
+        let dock = self.probe_panel();
+        if dock_changed && let Some(panel) = &dock {
             dirty(rect(panel.area));
-        } else if let Some((p, _)) = state.current {
-            dirty(self.sample_bounds(p));
         }
-        if state.mode != probe::Mode::Single {
-            for (p, _) in [state.first, state.current].into_iter().flatten() {
-                dirty(marker(p));
-            }
+        if let Some(card) = self.readout(dock.as_ref()) {
+            dirty(rect(card.area));
         }
-        if let Some((_, _, bounds)) = ruler_line(state) {
-            dirty(bounds);
+        for (p, _) in [state.first, state.current].into_iter().flatten() {
+            dirty(marker(p));
         }
-        if state.mode == probe::Mode::Distance
-            && let Some((p, _)) = state.current
-            && let Some(lens) = self.measurement_lens(p)
-        {
-            dirty(lens);
+        if let Some((a, b)) = ruler_line(state) {
+            line_damage(a, b, dirty);
         }
     }
 
-    pub(super) fn paint_probe_marks(&self, dc: HDC) {
-        let Some(state) = self
-            .editor
-            .sampling
-            .filter(|s| s.mode != probe::Mode::Single)
-        else {
+    pub(super) fn paint_probe(&self, dc: HDC, text: &Text, dock: Option<&Panel>) {
+        let Some(state) = self.editor.sampling else {
             return;
         };
-        if let Some((a, b, _)) = ruler_line(state) {
+        if let Some((a, b)) = ruler_line(state) {
             unsafe {
                 let pen = CreatePen(PS_DOT, 1, 0xffffff);
                 if !pen.is_null() {
@@ -150,11 +113,8 @@ impl Canvas {
                 }
             }
         }
-        if state.mode == probe::Mode::Distance
-            && let Some((p, _)) = state.current
-            && let Some(lens) = self.measurement_lens(p)
-        {
-            self.paint_lens(dc, p, lens, &format!("{}, {}", p.0, p.1));
+        if let Some(card) = self.readout(dock) {
+            card.paint(self, dc, text);
         }
         for (p, _) in [state.first, state.current].into_iter().flatten() {
             let mut r = marker(p);
@@ -173,14 +133,14 @@ impl Panel {
             return [None, None];
         }
         let space = |v| px(v, self.dpi);
-        let x = self.area.x + space(8);
-        let y = self.area.y + self.area.h - space(35);
-        let w = (self.area.w - space(22)) / 2;
+        let x = self.area.x + space(2);
+        let y = self.area.y + space(2);
+        let w = space(pick(90, 114, 90)).min(self.area.w * 2 / 5);
         let area = Area {
             x,
             y,
             w,
-            h: space(27),
+            h: self.area.h - space(4),
         };
         let single = self.state.mode == probe::Mode::Single;
         let compare = if single {
@@ -193,7 +153,8 @@ impl Panel {
             (!single).then_some((
                 Action::CopyContrast,
                 Area {
-                    x: x + w + space(6),
+                    x: x + w + space(4),
+                    w: space(pick(122, 154, 122)).min(self.area.w - w - space(8)),
                     ..area
                 },
                 "复制两色与比值",
@@ -219,149 +180,39 @@ impl Panel {
         let theme = &e.toolbar_theme;
         let t = theme.tones;
         let s = |v| px(v, self.dpi);
-        let tight = self.state.mode != probe::Mode::Single && self.area.h < s(104);
         round(
             dc,
             frame,
             colorref(t.surface),
             colorref(t.divider),
-            s(theme.radius * 2),
+            s(theme.button_radius * 2),
         );
-        let line = |x, y, right, label: &str, ink| {
-            let r = RECT {
-                left: frame.left + s(x),
-                top: frame.top + s(y),
-                right: frame.right - s(right),
-                bottom: frame.top + s(y + 22),
-            };
-            text.draw(
-                r,
-                &wide(label),
-                ink,
-                DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX,
-            );
+        let hint = match self.state.mode {
+            probe::Mode::Distance if self.state.locked => pick(
+                "已固定 · 点击重新测量 · 方向键微调 · Tab 换边 · Esc 退出",
+                "Locked · Click to restart · Arrows 1 px · Tab move · Esc exit",
+                "已固定 · 點擊重新測量 · 方向鍵微調 · Tab 換邊 · Esc 退出",
+            ),
+            probe::Mode::Distance => pick(
+                "量间距    方向键微调 · 空格定点 · Tab 换边 · F7 隐藏 · Esc 退出",
+                "Measure   Arrows 1 px · Space set · Tab move · F7 hide · Esc exit",
+                "量間距    方向鍵微調 · 空格定點 · Tab 換邊 · F7 隱藏 · Esc 退出",
+            ),
+            probe::Mode::Contrast => pick(
+                "C 切换 · Ctrl+Enter 复制",
+                "C switch · Ctrl+Enter copy",
+                "C 切換 · Ctrl+Enter 複製",
+            ),
+            probe::Mode::Single if !e.can_compare() => tr("请先撤销标注再比较两点"),
+            probe::Mode::Single => pick(
+                "C 切换 · Enter 复制 HEX · Tab 换边 · Esc 退出",
+                "C switch · Enter copy HEX · Tab move · Esc exit",
+                "C 切換 · Enter 複製 HEX · Tab 換邊 · Esc 退出",
+            ),
         };
-        let single = self.state.mode == probe::Mode::Single;
-        let chip = |x, color| {
-            let top = if tight { 6 } else { 10 };
-            let edge = RECT {
-                left: frame.left + s(x),
-                top: frame.top + s(top),
-                right: frame.left + s(x + 16),
-                bottom: frame.top + s(top + 16),
-            };
-            round(dc, edge, color, colorref(t.outline), s(6));
-        };
-        if self.state.mode == probe::Mode::Distance {
-            let points = match (self.state.first, self.state.preview_point()) {
-                (Some(((x1, y1), _)), Some(((x2, y2), _))) => {
-                    format!("A ({x1}, {y1})  →  B ({x2}, {y2})")
-                }
-                (Some(((x, y), _)), _) => format!("A ({x}, {y})"),
-                (_, Some(((x, y), _))) => format!("({x}, {y})"),
-                _ => tr("量间距").to_owned(),
-            };
-            let kind = if self.state.locked {
-                pick("点击重选", "Click to restart", "點擊重選")
-            } else if e.marked() {
-                pick("标注时不放大", "Zoom off for marks", "標註時不放大")
-            } else {
-                pick("原图坐标差", "Pixel offsets", "原圖座標差")
-            };
-            line(12, 9, 8, &format!("{points}  ·  {kind}"), t.secondary);
-            line(12, 39, 8, &self.state.distance_label(), t.ink);
-            if tight {
-                return;
-            }
-            line(
-                12,
-                70,
-                8,
-                pick(
-                    "方向键 1 px · 空格定点 · Tab 换边 · Esc 退出",
-                    "Arrows 1 px · Space set · Tab move · Esc exit",
-                    "方向鍵 1 px · 空格定點 · Tab 換邊 · Esc 退出",
-                ),
-                t.secondary,
-            );
-            return;
-        }
-        if single {
-            if let Some((_, color)) = self.state.current {
-                chip(12, color);
-                let at = format!(
-                    "{}   RGB({}, {}, {})   Enter {}",
-                    hex(color),
-                    color & 255,
-                    (color >> 8) & 255,
-                    (color >> 16) & 255,
-                    tr("复制")
-                );
-                line(36, 7, 8, &at, t.ink);
-            } else {
-                line(
-                    12,
-                    7,
-                    8,
-                    pick(
-                        "移动鼠标取色，Enter 复制 HEX",
-                        "Move to sample, Enter to copy HEX",
-                        "移動滑鼠取色，Enter 複製 HEX",
-                    ),
-                    t.ink,
-                );
-            }
-            let hint = if e.can_compare() {
-                pick(
-                    "Tab 换边 · Esc 退出",
-                    "Tab move · Esc exit",
-                    "Tab 換邊 · Esc 退出",
-                )
-            } else {
-                tr("请先撤销标注再比较两点")
-            };
-            line((self.area.w * 48 / self.dpi) + 6, 41, 6, hint, t.secondary);
-        } else {
-            let top = if tight { 3 } else { 7 };
-            let status = if let Some((a, b)) = self.state.colors() {
-                let ratio = probe::ratio(a, b);
-                chip(12, a);
-                chip(110, b);
-                line(35, top, 8, &hex(a), t.ink);
-                line(134, top, 8, &hex(b), t.ink);
-                line(221, top, 8, &probe::ratio_text(ratio), t.ink);
-                let step = if self.state.locked {
-                    pick(
-                        "已固定，点击重选",
-                        "Locked, click to reset",
-                        "已固定，點擊重選",
-                    )
-                } else {
-                    pick("点击固定", "Click to lock", "點擊固定")
-                };
-                let reference = pick("截图像素估算", "Pixel estimate", "截圖像素估算");
-                format!("{reference} · {} · {step}", probe::threshold(ratio))
-            } else {
-                if let Some((_, color)) = self.state.first.or(self.state.current) {
-                    chip(12, color);
-                    line(36, top, 8, &hex(color), t.ink);
-                }
-                let prompt = if self.state.first.is_none() {
-                    pick("点击第一点", "Pick the first pixel", "點擊第一點")
-                } else {
-                    pick("点击第二点", "Pick the second pixel", "點擊第二點")
-                };
-                line(140, top, 8, prompt, t.ink);
-                pick(
-                    "Enter 复制 HEX · Tab 换边 · Esc 退出",
-                    "Enter copy HEX · Tab move · Esc exit",
-                    "Enter 複製 HEX · Tab 換邊 · Esc 退出",
-                )
-                .to_owned()
-            };
-            line(12, if tight { 27 } else { 36 }, 8, &status, t.secondary);
-        }
+        let mut left = frame.left;
         for (action, b, label) in self.buttons().into_iter().flatten() {
+            left = b.x + b.w;
             let button = theme.button(
                 action == Action::CopyContrast,
                 false,
@@ -377,7 +228,33 @@ impl Panel {
                 colorref(button.edge),
                 s(theme.button_radius * 2),
             );
-            text.draw(r, &wide(tr(label)), button.ink, CENTER | DT_END_ELLIPSIS);
+            let ink =
+                if action == Action::Compare && !e.disabled(action) && button.fill == t.surface {
+                    t.link
+                } else {
+                    button.ink
+                };
+            text.draw(r, &wide(tr(label)), ink, CENTER | DT_END_ELLIPSIS);
+        }
+        if frame.right - left > s(64) {
+            if left != frame.left {
+                let divider = RECT {
+                    left: left + s(2),
+                    right: left + s(2) + 1,
+                    top: frame.top + s(5),
+                    bottom: frame.bottom - s(5),
+                };
+                unsafe {
+                    SetDCBrushColor(dc, colorref(t.divider));
+                    FillRect(dc, &divider, GetStockObject(DC_BRUSH));
+                }
+            }
+            let r = RECT {
+                left: left + s(4),
+                right: frame.right - s(4),
+                ..frame
+            };
+            text.draw(r, &wide(hint), t.secondary, CENTER | DT_END_ELLIPSIS);
         }
     }
 }
@@ -423,9 +300,8 @@ fn wrapped_strip_keeps_output_controls_visible_at_double_scale() {
             let copy = panel.buttons()[1].unwrap().1;
             assert!(c.button((copy.x + 1, copy.y + 1)) == Some(Action::CopyContrast));
         }
-        // Even when forced to use a one-line tip, avoid the strip.
-        let r = c.sample_bounds((30, 460));
-        assert!(r.bottom <= layout.outer.y || r.top >= layout.outer.y + layout.outer.h);
+        let r = c.readout(Some(&panel)).unwrap();
+        assert!(!overlaps(r.area, layout.outer));
         assert!(c.editor.escape());
     }
 }
@@ -479,8 +355,12 @@ fn ruler_reachable_without_picker_unaffected_by_dpi_and_excluded_from_export() {
             assert!(panel.state.distance_label().contains("5.00 px"));
             assert!(panel.buttons().iter().all(Option::is_none));
             assert!(c.control_cursor((panel.area.x + 4, panel.area.y + 4)) == Some(IDC_ARROW));
+            assert!(!c.readout(Some(&panel)).unwrap().zoom);
+            c.editor.sampling.as_mut().unwrap().locked = false;
             for p in [(0, 0), (1279, 719), (11, 19)] {
-                let r = c.measurement_lens(p).unwrap();
+                c.editor.sampling.as_mut().unwrap().current = Some((p, 0));
+                let card = c.readout(Some(&panel)).unwrap();
+                let r = rect(card.area);
                 assert!(r.left >= 0 && r.top >= 0 && r.right <= screen.w && r.bottom <= screen.h);
             }
             c.toolbar(dest.dc);
@@ -492,7 +372,10 @@ fn ruler_reachable_without_picker_unaffected_by_dpi_and_excluded_from_export() {
     }
     c.editor.tool = Tool::Box;
     c.editor.begin((6, 6));
-    assert!(c.measurement_lens((8, 8)).is_none());
+    c.switch_probe(Action::Measure);
+    c.editor.sampling.as_mut().unwrap().current = Some(((8, 8), 0));
+    assert!(!c.readout(None).unwrap().zoom);
+    c.editor.sampling = None;
     c.editor.cancel();
     c.editor.whiteboard = true;
     c.switch_probe(Action::Measure);
