@@ -127,8 +127,8 @@ impl Page {
             .flex_none()
             .gap(px(4.))
             .p(px(8.))
-            .rounded(px(7.))
-            .bg(rgb(c.hover))
+            .rounded(edge(6.))
+            .bg(rgb(c.canvas))
             .text_size(px(12.))
             .line_height(px(18.))
             .child(

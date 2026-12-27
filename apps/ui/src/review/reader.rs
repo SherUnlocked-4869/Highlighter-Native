@@ -43,7 +43,7 @@ fn button(
         .h(px(26.))
         .px(px(7.))
         .flex_none()
-        .rounded(px(5.))
+        .rounded(home::general::edge(5.))
         .when(enabled, |v| {
             v.on_click(move |_, w, cx| {
                 let _ = owner.update(cx, |this, cx| this.act(id, op, w, cx));
@@ -268,7 +268,7 @@ impl Review {
                         .w_full()
                         .border_1()
                         .border_color(palette.outline)
-                        .rounded(px(5.))
+                        .rounded(palette.radius.min(px(5.)))
                         .overflow_hidden()
                         .child(edit.input.clone()),
                 )
@@ -402,11 +402,11 @@ impl Review {
             .mt(px(6.))
             .w(px(28.))
             .h(px(28.))
-            .rounded(px(5.))
+            .rounded(p.radius.min(px(5.)))
             .when(enabled, |v| {
                 v.cursor_pointer()
                     .tab_index(0)
-                    .hover(move |v| v.bg(p.soft))
+                    .hover(move |v| v.bg(p.hover))
                     .on_click(move |_, w, cx| {
                         let _ = owner.update(cx, |this, cx| this.act(id, Op::Check, w, cx));
                     })
@@ -417,7 +417,7 @@ impl Review {
                     .items_center()
                     .justify_center()
                     .size(px(17.))
-                    .rounded(px(4.))
+                    .rounded(p.radius.min(px(4.)))
                     .border_1()
                     .border_color(if checked {
                         p.primary
@@ -457,12 +457,12 @@ impl Review {
         let title = row.kind == "heading";
         let show_source = !row.skipped && (self.source || missing);
         let source_color = if active { p.on_soft } else { p.muted };
-        let color = if missing {
+        let color = if active {
+            p.on_soft
+        } else if missing {
             p.danger
         } else if link {
             p.accent
-        } else if active {
-            p.on_soft
         } else if row.kind == "caption" {
             p.muted
         } else {
@@ -510,6 +510,9 @@ impl Review {
                     .w_full()
                     .text_size(px(12.))
                     .line_height(px(18.))
+                    .when(flagged && active, |v| {
+                        v.bg(p.surface).rounded(p.radius.min(px(4.))).px_1()
+                    })
                     .text_color(if flagged { p.danger } else { source_color })
                     .child(div().min_w_0().child(hint))
                     .when(flagged && self.edit.is_none(), |v| {
@@ -576,7 +579,7 @@ impl Review {
             .py(px(7.))
             .px(px(10.))
             .border_l(px(3.))
-            .rounded(px(4.))
+            .rounded(p.radius.min(px(4.)))
             .border_color(if active {
                 p.accent
             } else {
