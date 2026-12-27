@@ -17,7 +17,7 @@ use gpui::{
     div, point, prelude::*, px, size,
 };
 use highlighter_host::local_search::{self as search, SearchItem, Status};
-use highlighter_host::settings::search::{self as search_settings, SearchSettings};
+use highlighter_host::settings::search::{self as search_settings, PanelPlacement, SearchSettings};
 use platform_win::locale::tr;
 use crate::{home::{self, general, icon}, palette::Palette};
 use std::{
@@ -30,9 +30,9 @@ use windows_sys::Win32::{
     Storage::FileSystem::FileTimeToLocalFileTime,
     System::Time::FileTimeToSystemTime,
     UI::WindowsAndMessaging::{
-        GetForegroundWindow, HWND_TOP, IsWindowVisible, RemovePropW, SW_HIDE, SWP_NOACTIVATE,
+        GetForegroundWindow, HWND_TOP, RemovePropW, SWP_NOACTIVATE,
         SWP_NOMOVE, SWP_NOOWNERZORDER, SWP_NOSIZE, SWP_SHOWWINDOW, SetForegroundWindow, SetPropW,
-        SetWindowPos, ShowWindow,
+        SetWindowPos,
     },
 };
 
@@ -164,8 +164,9 @@ pub(super) fn launch() {
             return;
         };
         let area = display.visible_bounds();
-        let width = px(f32::from(placement::DEFAULT.0)).min(area.size.width);
-        let height = px(f32::from(placement::DEFAULT.1)).min(area.size.height);
+        let preferred = placement::preferred_size();
+        let width = px(f32::from(preferred.0)).min(area.size.width);
+        let height = px(f32::from(preferred.1)).min(area.size.height);
         let x = area.origin.x + ((area.size.width - width) / 2.).max(px(0.));
         let y = area.origin.y + ((area.size.height - height) / 3.).max(px(0.));
         let bounds = Bounds::new(point(x, y), size(width, height));
@@ -177,7 +178,10 @@ pub(super) fn launch() {
                 show: false,
                 focus: false,
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
-                window_min_size: Some(size(px(620.).min(width), px(420.).min(height))),
+                window_min_size: Some(size(
+                    px(f32::from(PanelPlacement::MIN.0)).min(width),
+                    px(f32::from(PanelPlacement::MIN.1)).min(height),
+                )),
                 titlebar: window_frame::custom_titlebar("Highlighter 本地搜索"),
                 ..Default::default()
             },
@@ -199,8 +203,12 @@ pub(super) fn launch() {
 impl Search {
     fn new(w: &mut Window, cx: &mut Context<Self>) -> Self {
         window_frame::install(w, cx, Some("Highlighter 本地搜索"));
-        window_frame::on_resized(w, placement::remember);
+        window_frame::on_resized(w, placement::remember_resize);
         if let Some(hwnd) = home::handle(w) {
+            w.on_window_should_close(cx, move |_, _| {
+                placement::remember_position(hwnd);
+                true
+            });
             home::updates::listen(w, search::PRESENT_PANEL, cx, move |this, cx| {
                 this.reclaim_task = None;
                 cx.defer(move |_| present(hwnd));
@@ -402,7 +410,7 @@ impl Search {
         self.status_busy = false;
         self.press = None;
         if let Some(hwnd) = home::handle(w)
-            && unsafe { ShowWindow(hwnd, SW_HIDE) != 0 && IsWindowVisible(hwnd) == 0 }
+            && placement::hide(hwnd)
         {
             let generation = search::CacheGeneration::changed();
             let keep = search::plan_search(

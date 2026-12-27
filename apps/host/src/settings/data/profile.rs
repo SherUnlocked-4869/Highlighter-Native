@@ -285,6 +285,7 @@ pub(super) fn reset() -> Result<(), &'static str> {
                 "AIImageTranslationConsentV1",
                 RETIRED_AI_DEFAULTS,
                 "LocalSearchV1",
+                crate::settings::search::PanelPlacement::KEY,
                 "RecordingSettingsV1",
                 "ScreenshotExportDirectory",
                 "LastScreenshotDirectory",

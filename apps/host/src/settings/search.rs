@@ -3,6 +3,9 @@
 use crate::preferences;
 use serde::{Deserialize, Serialize};
 
+mod placement;
+pub use placement::PanelPlacement;
+
 pub const KEY: &str = "LocalSearchV1";
 pub const MAX_BYTES: usize = 96 * 1024;
 pub const PAGE_SIZE: usize = 30;
