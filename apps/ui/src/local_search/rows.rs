@@ -184,6 +184,7 @@ fn row_action(
         tr(label).into()
     };
     let button = div()
+        .debug_selector(|| format!("{}-{}", id.0, id.1))
         .id(id)
         .role(Role::Button)
         .aria_label(hint.clone())

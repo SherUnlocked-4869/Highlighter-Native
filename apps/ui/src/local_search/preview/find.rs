@@ -261,6 +261,7 @@ impl Search {
 
 fn tool(id: &'static str, caption: &'static str, p: Palette) -> Stateful<Div> {
     div()
+        .debug_selector(|| id.into())
         .id(id)
         .role(Role::Button)
         .aria_label(tr(caption))
@@ -316,6 +317,7 @@ impl Search {
                     .child(
                         div()
                             .id("preview-hit-count")
+                            .debug_selector(|| format!("find-{}-of-{}", h.current, h.offsets.len()))
                             .flex_none()
                             .role(Role::Status)
                             .child(label),

@@ -1,0 +1,301 @@
+//! GPUI TestPlatform only. Run via tools/test-todo-ui.ps1 -Suite Search.
+//! No window installation, settings store, Everything query or shell icons.
+use super::*;
+use gpui::{TestAppContext, VisualTestContext};
+use std::{fs, path::PathBuf};
+
+const JSON: &str = r#"{"a":100,"a":100}"#;
+const WIDTH: f32 = 620.;
+const HEIGHT: f32 = 420.;
+
+pub(super) fn panel_palette(w: &Window) -> Palette {
+    Palette::from_appearance(
+        highlighter_host::settings::Appearance {
+            theme: 1,
+            accent: 0x155fb0,
+            radius: 13,
+            compact: false,
+        },
+        w,
+    )
+}
+
+// Keep the real version checks and asynchronous preview reader, but only on
+// two files created inside this invocation's isolated Cargo workspace.
+struct Samples(PathBuf);
+
+impl Samples {
+    fn new() -> Self {
+        let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(format!(
+            ".tmp-search-{}-{:?}",
+            std::process::id(),
+            std::thread::current().id()
+        ));
+        fs::create_dir(&dir).unwrap();
+        let samples = Self(dir);
+        for side in ["left", "right"] {
+            let folder = samples.0.join(side);
+            fs::create_dir(&folder).unwrap();
+            fs::write(folder.join("合同.json"), JSON).unwrap();
+        }
+        samples
+    }
+
+    fn row(&self, side: &str) -> SearchItem {
+        let folder = self.0.join(side);
+        SearchItem {
+            name: "合同.json".into(),
+            full_path: folder.join("合同.json").to_str().unwrap().to_owned(),
+            path: folder.to_str().unwrap().to_owned(),
+            extension: "json".into(),
+            is_folder: false,
+            size: JSON.len() as u64,
+            modified_at: 0,
+            highlighted_name: String::new(),
+            highlighted_path: String::new(),
+        }
+    }
+
+    fn panel<'a>(
+        &self,
+        app: &'a mut TestAppContext,
+    ) -> (Entity<Search>, &'a mut VisualTestContext) {
+        app.update(|cx| {
+            input::bind(cx);
+            cx.set_reduce_motion(true);
+        });
+        let rows = vec![self.row("left"), self.row("right")];
+        let (view, cx) = app.add_window_view(move |w, cx| {
+            let mut s = Search::panel(panel_palette(w), search_settings::default_settings(), w, cx);
+            w.focus(&s.input.focus_handle(cx), cx);
+            s.keyword = "合同".into();
+            input::sync_text(&s.input, &s.keyword, w, cx);
+            s.result_keyword = Some(s.keyword.clone());
+            s.icons = Rc::new(HashMap::from([("ext:json".into(), None)]));
+            s.active = Some(0);
+            s.total = rows.len() as u32;
+            s.visible = rows.len();
+            s.results = Rc::new(rows);
+            s
+        });
+        cx.simulate_resize(size(px(WIDTH), px(HEIGHT)));
+        cx.run_until_parked();
+        (view, cx)
+    }
+}
+
+impl Drop for Samples {
+    fn drop(&mut self) {
+        for side in ["left", "right"] {
+            let folder = self.0.join(side);
+            let _ = fs::remove_file(folder.join("合同.json"));
+            let _ = fs::remove_dir(folder);
+        }
+        let _ = fs::remove_dir(&self.0);
+    }
+}
+
+fn center(cx: &mut VisualTestContext, id: &'static str) -> gpui::Point<gpui::Pixels> {
+    let b = cx
+        .debug_bounds(id)
+        .unwrap_or_else(|| panic!("missing {id}"));
+    assert!(
+        b.size.width > px(4.)
+            && b.size.height > px(4.)
+            && b.left() >= px(0.)
+            && b.top() >= px(0.)
+            && b.right() <= px(WIDTH)
+            && b.bottom() <= px(HEIGHT),
+        "{id}: {b:?}"
+    );
+    b.center()
+}
+
+fn click(cx: &mut VisualTestContext, id: &'static str) {
+    let at = center(cx, id);
+    cx.simulate_click(at, Default::default());
+    cx.run_until_parked();
+}
+
+fn key(cx: &mut VisualTestContext, key: &str) {
+    cx.simulate_keystrokes(key);
+    cx.run_until_parked();
+}
+
+fn query_focused(view: &Entity<Search>, cx: &mut VisualTestContext) {
+    cx.update(|w, cx| {
+        let s = view.read(cx);
+        assert!(s.input.focus_handle(cx).is_focused(w));
+        assert_eq!(s.input.read(cx).query(), "合同");
+        assert!(s.status_task.is_none() && s.icon_tasks.is_empty());
+    });
+}
+
+fn stage_two(view: &Entity<Search>, cx: &mut VisualTestContext) {
+    query_focused(view, cx);
+    key(cx, "ctrl-shift-a");
+    click(cx, "local-search-stage-1");
+    cx.update(|_, cx| {
+        let s = view.read(cx);
+        assert_eq!(s.shelf.entries.len(), 2, "{:?}", s.error);
+        for (entry, item) in s.shelf.entries.iter().zip(s.results.iter()) {
+            assert_eq!(entry.path, item.full_path);
+        }
+    });
+    click(cx, "shelf-toggle");
+    center(cx, "shelf-names");
+}
+
+#[test]
+fn changing_the_basket_cancels_a_held_result_action() {
+    let files = Samples::new();
+    let mut app = TestAppContext::single();
+    let (view, cx) = files.panel(&mut app);
+    let at = center(cx, "local-search-stage-1");
+    cx.simulate_mouse_down(at, MouseButton::Left, Default::default());
+    key(cx, "ctrl-shift-a");
+    cx.simulate_mouse_up(at, MouseButton::Left, Default::default());
+    cx.run_until_parked();
+    cx.update(|_, cx| {
+        let s = view.read(cx);
+        assert_eq!(s.shelf.entries.len(), 1);
+        assert_eq!(s.shelf.entries[0].path, s.results[0].full_path);
+    });
+    key(cx, "down");
+    key(cx, "ctrl-shift-a");
+    click(cx, "shelf-toggle");
+    click(cx, "shelf-remove-0");
+    cx.update(|_, cx| {
+        let s = view.read(cx);
+        assert_eq!(s.shelf.entries.len(), 1);
+        assert_eq!(s.shelf.entries[0].path, s.results[1].full_path);
+    });
+    click(cx, "shelf-clear");
+    assert!(cx.debug_bounds("shelf-toggle").is_none());
+    query_focused(&view, cx);
+}
+
+#[test]
+fn review_trial_restore_and_two_escape_layers_leave_original_files() {
+    let files = Samples::new();
+    let mut app = TestAppContext::single();
+    let (view, cx) = files.panel(&mut app);
+    stage_two(&view, cx);
+    click(cx, "shelf-names");
+    click(cx, "same-name-0");
+    center(cx, "name-row-1-true");
+    cx.simulate_input("临时.json");
+    assert!(cx.debug_bounds("same-name-0").is_none());
+    key(cx, "up");
+    center(cx, "name-row-0-true");
+    key(cx, "down");
+    click(cx, "restore-name");
+    center(cx, "same-name-0");
+    key(cx, "escape");
+    query_focused(&view, cx);
+    center(cx, "shelf-names");
+    key(cx, "escape");
+    query_focused(&view, cx);
+    cx.update(|_, cx| {
+        let s = view.read(cx);
+        assert!(!s.shelf.open() && s.names.is_none() && s.reclaim_task.is_none());
+        assert_eq!(s.shelf.entries.len(), 2);
+        for (entry, item) in s.shelf.entries.iter().zip(s.results.iter()) {
+            assert_eq!(entry.path, item.full_path);
+            assert_eq!(fs::read_to_string(&item.full_path).unwrap(), JSON);
+        }
+    });
+}
+
+#[test]
+fn pending_restore_cannot_reset_a_different_row() {
+    let files = Samples::new();
+    let mut app = TestAppContext::single();
+    let (view, cx) = files.panel(&mut app);
+    stage_two(&view, cx);
+    click(cx, "shelf-names");
+    cx.simulate_input("临时.json");
+    key(cx, "down");
+    let at = center(cx, "restore-name");
+    cx.simulate_mouse_down(at, MouseButton::Left, Default::default());
+    key(cx, "up");
+    cx.simulate_mouse_up(at, MouseButton::Left, Default::default());
+    cx.run_until_parked();
+    center(cx, "name-row-0-true");
+    assert!(cx.debug_bounds("same-name-0").is_none());
+    click(cx, "restore-name");
+    center(cx, "same-name-0");
+}
+
+#[test]
+fn name_review_blocks_copy_cut_and_multiline_paste_in_the_test_clipboard() {
+    let files = Samples::new();
+    let mut app = TestAppContext::single();
+    let (view, cx) = files.panel(&mut app);
+    stage_two(&view, cx);
+    click(cx, "shelf-names");
+    let lines = "甲\r\n乙";
+    cx.update(|_, cx| cx.write_to_clipboard(gpui::ClipboardItem::new_string(lines.into())));
+    for keys in ["ctrl-c", "ctrl-x", "ctrl-v"] {
+        key(cx, keys);
+        center(cx, "same-name-0");
+        cx.update(|_, cx| {
+            assert_eq!(
+                cx.read_from_clipboard().unwrap().text().as_deref(),
+                Some(lines)
+            )
+        });
+    }
+    cx.update(|_, cx| cx.write_to_clipboard(gpui::ClipboardItem::new_string("试填.json".into())));
+    key(cx, "ctrl-v");
+    assert!(cx.debug_bounds("same-name-0").is_none());
+    key(cx, "escape");
+    click(cx, "shelf-names");
+    center(cx, "same-name-0");
+}
+
+#[test]
+fn review_wraps_to_the_last_name_and_exposes_its_collision_target() {
+    let files = Samples::new();
+    let mut app = TestAppContext::single();
+    let (view, cx) = files.panel(&mut app);
+    let paths: Vec<_> = (0..128)
+        .map(|i| format!(r"C:\合成\{i}\合同.json"))
+        .collect();
+    cx.update(|w, cx| view.update(cx, |s, cx| s.open_names(&paths, w, cx)));
+    cx.run_until_parked();
+    key(cx, "up");
+    center(cx, "name-row-127-true");
+    click(cx, "same-name-127");
+    center(cx, "name-row-0-true");
+    key(cx, "escape");
+    query_focused(&view, cx);
+}
+
+#[test]
+fn json_find_tracks_raw_and_formatted_text_and_restores_query_focus() {
+    let files = Samples::new();
+    let mut app = TestAppContext::single();
+    let (view, cx) = files.panel(&mut app);
+    key(cx, "space");
+    center(cx, "preview-layout");
+    key(cx, "ctrl-f");
+    cx.simulate_input(":100");
+    center(cx, "find-0-of-2");
+    click(cx, "preview-next");
+    center(cx, "find-1-of-2");
+    key(cx, "escape");
+    query_focused(&view, cx);
+    click(cx, "preview-layout");
+    click(cx, "preview-find");
+    cx.simulate_input(":100");
+    center(cx, "find-0-of-0");
+    key(cx, "ctrl-f");
+    cx.simulate_input(": 100");
+    center(cx, "find-0-of-2");
+    click(cx, "preview-end-find");
+    click(cx, "preview-layout");
+    key(cx, "escape");
+    query_focused(&view, cx);
+    cx.update(|_, cx| assert!(view.read(cx).preview.is_none()));
+}

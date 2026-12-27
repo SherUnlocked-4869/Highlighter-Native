@@ -1,6 +1,8 @@
 //! Standalone local search panel. Queries Everything through the read-only host
 //! client on the background executor, keeps the query window warm while hidden,
 //! and releases its process after one minute out of view.
+#[cfg(all(test, todo_view_tests))]
+mod fixture;
 mod names;
 mod placement;
 mod preview;
@@ -208,21 +210,8 @@ impl Search {
                 unsafe { RemovePropW(hwnd, search::PANEL_PROPERTY) };
             }).detach();
         }
-        let palette = Palette::load(w);
-        let sort_picker = home::Picker::new(w, cx);
-        let input = input::field(
-            cx,
-            w,
-            "搜索本地文件",
-            "搜索本地文件（支持 Everything 语法，如 ext:pdf 报告）",
-            0,
-            String::new(),
-        );
-        input.update(cx, |field, _| {
-            field.compact = true;
-            field.embedded_right_padding = Some(px(8.));
-        });
-        cx.observe(&input, |this, field, cx| {
+        let mut search = Self::panel(Palette::load(w), SearchSettings::load(), w, cx);
+        cx.observe(&search.input, |this, field, cx| {
             let field = field.read(cx);
             if field.composing() {
                 return;
@@ -242,17 +231,41 @@ impl Search {
             }
         })
         .detach();
-        let settings = SearchSettings::load();
+        w.focus(&search.input.focus_handle(cx), cx);
+        search.refresh_status(cx);
+        search
+    }
+
+    // Construct the view independently of native activation and Everything.
+    fn panel(
+        palette: Palette,
+        settings: SearchSettings,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let sort_picker = home::Picker::new(w, cx);
+        let input = input::field(
+            cx,
+            w,
+            "搜索本地文件",
+            "搜索本地文件（支持 Everything 语法，如 ext:pdf 报告）",
+            0,
+            String::new(),
+        );
+        input.update(cx, |field, _| {
+            field.compact = true;
+            field.embedded_right_padding = Some(px(8.));
+        });
         let categories = settings.categories.clone();
         let active_category = categories
             .iter()
             .position(|category| category.id == "all")
             .unwrap_or(0);
-        let mut search = Self {
+        Self {
             focus: cx.focus_handle(),
             sort_picker,
             palette,
-            input: input.clone(),
+            input,
             keyword: String::new(),
             settings,
             categories,
@@ -282,10 +295,7 @@ impl Search {
             press: None,
             suppress_click: false,
             notice: None,
-        };
-        w.focus(&input.focus_handle(cx), cx);
-        search.refresh_status(cx);
-        search
+        }
     }
 
     fn reload_settings(&mut self, cx: &mut Context<Self>) {
@@ -633,9 +643,16 @@ impl Search {
 }
 struct SearchHint(String);
 
+#[cfg(all(test, todo_view_tests))]
+use fixture::panel_palette;
+#[cfg(not(all(test, todo_view_tests)))]
+fn panel_palette(w: &Window) -> Palette {
+    Palette::current(w)
+}
+
 impl Render for SearchHint {
     fn render(&mut self, w: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        let p = Palette::current(w);
+        let p = panel_palette(w);
         div().max_w(px(340.)).px(px(10.)).py(px(6.)).rounded(general::edge(7.))
             .border_1().border_color(p.line).shadow_md().bg(p.surface)
             .text_size(px(12.)).text_color(p.text).child(self.0.clone())
@@ -834,7 +851,7 @@ impl Search {
 
 impl Render for Search {
     fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        self.palette = Palette::current(w);
+        self.palette = panel_palette(w);
         let p = self.palette;
         if let Some(review) = self.render_names(cx) {
             return review;

@@ -56,6 +56,7 @@ fn row_view(
     let hint = format!("{title}\n{}    {trial}\n{problems}", tr("试填名称"));
     let mut view = div()
         .id(("checked-name", i))
+        .debug_selector(|| format!("name-row-{i}-{selected}"))
         .role(Role::Button)
         .aria_selected(selected)
         .aria_label(hint.clone())

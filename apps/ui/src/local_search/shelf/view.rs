@@ -7,7 +7,9 @@ pub(in crate::local_search) fn button(
     p: Palette,
 ) -> Stateful<Div> {
     let label = label.into();
+    let id = id.into();
     div()
+        .debug_selector(|| id.to_string())
         .id(id)
         .role(Role::Button)
         .aria_label(label.clone())
