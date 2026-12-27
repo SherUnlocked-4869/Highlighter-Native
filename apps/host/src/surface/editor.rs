@@ -25,6 +25,7 @@ mod objects;
 mod paint;
 mod patch;
 mod toolbar;
+pub(crate) use toolbar::text::Text as UiText;
 pub(super) mod watermark;
 use objects::{Drag, Shape, Style};
 use std::rc::Rc;

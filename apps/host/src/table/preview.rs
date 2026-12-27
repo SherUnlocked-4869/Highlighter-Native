@@ -1,7 +1,9 @@
 //! Native, owned review dialog shared by the capture editor and the clipboard.
 //! Keep the same sparse cells alive until the user closes or chooses a path.
 use super::{Result, SaveTarget, Table, file, selection::*, xlsx};
+use crate::surface::UiText;
 use platform_win::{
+    appearance::{ToolbarTheme, colorref},
     locale::{pick, tr},
     wide,
 };
@@ -20,7 +22,12 @@ use windows_sys::{
 };
 
 mod checks;
+mod chrome;
 mod grid;
+mod layout;
+#[cfg(test)]
+mod samples;
+use layout::layout;
 const CELLS: i32 = 101;
 const GUIDE: i32 = 102;
 const INFO: i32 = 103;
@@ -34,6 +41,27 @@ const FOLLOW: i32 = 110;
 const CLASS: *const u16 = w!("Highlighter.Native.Table.Cells");
 const FAILED: &str = "无法打开表格预览";
 
+fn caption(id: i32) -> &'static str {
+    match id {
+        GUIDE => pick(
+            "拖选单元格，点击行号或列标整选。粘贴时数字或公式可能被重新解释，XLSX 保留原文。",
+            "Drag to select, or click a row or column header. Pasting may reinterpret numbers or formulas. XLSX keeps the original text.",
+            "拖選儲存格，點擊列號或欄標整選。貼上時數字或公式可能被重新解讀，XLSX 保留原文。",
+        ),
+        UNIQUE => checks::unique_label(),
+        FOLLOW => pick("行列跟读", "Crosshair", "行欄跟讀"),
+        COPY => tr("复制选区 (Ctrl+C)"),
+        SAVE_SELECTED => pick(
+            "导出选区 XLSX",
+            "Save selection as XLSX",
+            "匯出選取範圍 XLSX",
+        ),
+        SAVE => tr("导出整个 XLSX"),
+        IDCANCEL => tr("关闭"),
+        _ => "",
+    }
+}
+
 struct View {
     table: Arc<Table>,
     dialog: HWND,
@@ -46,7 +74,30 @@ struct View {
     start: Pos,
     dragging: bool,
     font: HFONT,
+    theme: ToolbarTheme,
+    hover: Option<i32>,
     export: Option<SaveTarget>,
+}
+
+impl View {
+    fn new(table: Arc<Table>, private: bool) -> Self {
+        Self {
+            table,
+            dialog: null_mut(),
+            grid: null_mut(),
+            private,
+            pressed: None,
+            selection: Selection::default(),
+            checks: Default::default(),
+            follow: false,
+            start: Pos::default(),
+            dragging: false,
+            font: null_mut(),
+            theme: ToolbarTheme::default(),
+            hover: None,
+            export: None,
+        }
+    }
 }
 
 thread_local! {
@@ -100,20 +151,7 @@ pub(super) fn open(owner: HWND, table: Arc<Table>, private: bool) -> Result<Opti
         if RegisterClassW(&class) == 0 && GetLastError() != ERROR_CLASS_ALREADY_EXISTS {
             return Err(FAILED);
         }
-        CURRENT.set(Some(View {
-            table,
-            dialog: null_mut(),
-            grid: null_mut(),
-            private,
-            pressed: None,
-            selection: Selection::default(),
-            checks: Default::default(),
-            follow: false,
-            start: Pos::default(),
-            dragging: false,
-            font: null_mut(),
-            export: None,
-        }));
+        CURRENT.set(Some(View::new(table, private)));
         let result = DialogBoxIndirectParamW(module, &template.0, owner, Some(dialog), 0);
         let view = CURRENT.take().ok_or(FAILED)?;
         if !view.font.is_null() {
@@ -173,13 +211,14 @@ fn initialize(hwnd: HWND) -> bool {
         let Some((rows, cols)) = edit(hwnd, |v| (v.table.rows.len(), v.table.columns)) else {
             return false;
         };
+        chrome::sync_theme(hwnd);
         let title = format!("{}    ·    {rows} × {cols}", tr("本地表格预览"));
         SetWindowTextW(hwnd, wide(&title).as_ptr());
         let child = |id: i32, class, style, text: &str| {
             CreateWindowExW(
                 0,
                 class,
-                wide(tr(text)).as_ptr(),
+                wide(text).as_ptr(),
                 WS_CHILD | WS_VISIBLE | style,
                 0,
                 0,
@@ -191,27 +230,27 @@ fn initialize(hwnd: HWND) -> bool {
                 null_mut(),
             )
         };
-        let grid = child(
-            CELLS,
-            CLASS,
-            WS_TABSTOP | WS_BORDER | WS_HSCROLL | WS_VSCROLL,
-            "",
-        );
-        const PLAIN: u32 = 0x80; // SS_NOPREFIX
-        if grid.is_null()
-            || child(GUIDE, w!("STATIC"), PLAIN, "拖选单元格，点行号或列标整行整列选择。粘贴纯文本时数字或公式可能被重新解释，XLSX 保留文本。").is_null()
-            || child(INFO, w!("STATIC"), PLAIN | 0x4000, "").is_null()
-            || child(NEXT, w!("BUTTON"), WS_TABSTOP, "").is_null()
-            || child(UNIQUE, w!("BUTTON"), WS_TABSTOP, checks::unique_label()).is_null()
-            || child(FOLLOW, w!("BUTTON"), WS_TABSTOP | BS_AUTOCHECKBOX as u32,
-                pick("行列跟读", "Crosshair", "行欄跟讀")).is_null()
-            || child(SAMPLE, w!("STATIC"), 13, "").is_null()
-            || child(COPY, w!("BUTTON"), WS_TABSTOP, "复制选区 (Ctrl+C)").is_null()
-            || child(SAVE_SELECTED, w!("BUTTON"), WS_TABSTOP,
-                pick("导出选区 XLSX", "Save selection as XLSX", "匯出選取範圍 XLSX")).is_null()
-            || child(SAVE, w!("BUTTON"), WS_TABSTOP, "导出整个 XLSX").is_null()
-            || child(IDCANCEL, w!("BUTTON"), WS_TABSTOP, "关闭").is_null() {
+        let grid = child(CELLS, CLASS, WS_TABSTOP | WS_HSCROLL | WS_VSCROLL, "");
+        if grid.is_null() {
             return false;
+        }
+        const SS_OWNERDRAW: u32 = 13;
+        for id in [GUIDE, INFO, SAMPLE] {
+            if child(id, w!("STATIC"), SS_OWNERDRAW, caption(id)).is_null() {
+                return false;
+            }
+        }
+        for id in [NEXT, UNIQUE, FOLLOW, COPY, SAVE_SELECTED, SAVE, IDCANCEL] {
+            // Retain the native checkbox state for keyboard and UI Automation.
+            let kind = if id == FOLLOW {
+                BS_AUTOCHECKBOX
+            } else {
+                BS_OWNERDRAW
+            };
+            let button = child(id, w!("BUTTON"), WS_TABSTOP | kind as u32, caption(id));
+            if button.is_null() || !chrome::track(button, id) {
+                return false;
+            }
         }
         edit(hwnd, |v| v.grid = grid);
         set_font(hwnd);
@@ -223,10 +262,10 @@ fn initialize(hwnd: HWND) -> bool {
     }
 }
 
-fn set_font(hwnd: HWND) {
+fn ui_font(d: i32) -> HFONT {
     unsafe {
-        let font = CreateFontW(
-            -scale(14, dpi(hwnd)),
+        CreateFontW(
+            -scale(13, d),
             0,
             0,
             0,
@@ -237,10 +276,16 @@ fn set_font(hwnd: HWND) {
             DEFAULT_CHARSET as _,
             0,
             0,
-            CLEARTYPE_QUALITY as _,
+            ANTIALIASED_QUALITY as _,
             0,
             w!("Microsoft YaHei UI"),
-        );
+        )
+    }
+}
+
+fn set_font(hwnd: HWND) {
+    unsafe {
+        let font = ui_font(dpi(hwnd));
         if font.is_null() {
             return;
         }
@@ -267,159 +312,13 @@ fn set_font(hwnd: HWND) {
     }
 }
 
-// In narrow dialogs put both selection actions together above Save all/Close.
-fn action_layout(width: i32, d: i32) -> (i32, i32) {
-    let gap = scale(10, d);
-    let cols = if width < scale(4 * 166, d) + 3 * gap {
-        2
-    } else {
-        4
-    };
-    let button = ((width - gap * (cols - 1)) / cols).clamp(1, scale(180, d));
-    (cols, button)
-}
-
-#[test]
-fn selection_and_full_export_controls_fit_narrow_and_wide_dialogs() {
-    for d in [96, 120, 144, 168, 192, 240, 480] {
-        for logical in [346, 460, 660, 690, 697, 890, 1600] {
-            let width = scale(logical, d);
-            let (cols, button) = action_layout(width, d);
-            assert_eq!(cols, if logical < 694 { 2 } else { 4 });
-            assert!(button >= scale(164, d));
-            assert!(button * cols + (cols - 1) * scale(10, d) <= width);
-        }
-    }
-}
-
-// Reserve a legible source excerpt before splitting the row into buttons.
-// With three equal buttons computed first, the excerpt could end up 0 px wide.
-struct CheckRow {
-    button: i32,
-    sample_offset: i32,
-    extra_height: i32,
-}
-
-fn check_layout(width: i32, d: i32, samples: bool) -> CheckRow {
-    let gap = scale(10, d);
-    let minimum = scale(128, d);
-    let inline = samples && width >= 3 * (scale(112, d) + gap) + minimum;
-    let available = width - 2 * gap - if inline { minimum + gap } else { 0 };
-    let button = (available / 3).min(scale(165, d)).max(1);
-    CheckRow {
-        button,
-        sample_offset: if inline { 3 * (button + gap) } else { 0 },
-        extra_height: if samples && !inline { scale(38, d) } else { 0 },
-    }
-}
-
-#[test]
-fn sample_keeps_space_in_narrow_dialogs_without_wasting_a_row_on_clean_tables() {
-    for d in [96, 120, 144, 168, 192, 240, 480] {
-        for logical in [346, 460, 492, 495, 520, 660, 890, 1600] {
-            let width = scale(logical, d);
-            let gap = scale(10, d);
-            let row = check_layout(width, d, true);
-            assert!(row.button >= scale(107, d));
-            assert!(width - row.sample_offset >= scale(128, d));
-            if row.extra_height == 0 {
-                assert!(row.sample_offset >= 3 * row.button + 3 * gap);
-            } else {
-                assert_eq!(row.sample_offset, 0);
-                assert!(row.extra_height > scale(34, d));
-            }
-            let clean = check_layout(width, d, false);
-            assert_eq!(clean.extra_height, 0);
-            assert!(clean.button * 3 + 2 * gap <= width);
-        }
-    }
-}
-
-fn layout(hwnd: HWND) {
-    let Some((grid, samples)) =
-        edit(hwnd, |v| (v.grid, !v.table.review.samples.is_empty())).filter(|(g, _)| !g.is_null())
-    else {
-        return;
-    };
-    unsafe {
-        let mut area = RECT::default();
-        GetClientRect(hwnd, &mut area);
-        let d = dpi(hwnd);
-        let px = |n| scale(n, d);
-        let gap = px(10);
-        let width = (area.right - gap * 2).max(1);
-        let (cols, button) = action_layout(width, d);
-        let bottom = area.bottom - gap - px(34);
-        let row = check_layout(width, d, samples);
-        let guide = if width >= px(660) {
-            px(46)
-        } else if row.extra_height > 0 && area.bottom < px(390) {
-            px(54)
-        } else {
-            px(68)
-        };
-        let info = bottom - (4 / cols - 1) * (px(34) + gap) - gap - px(23);
-        let checks = info - px(43) - row.extra_height;
-        MoveWindow(GetDlgItem(hwnd, GUIDE), gap, gap, width, guide, 1);
-        MoveWindow(
-            grid,
-            gap,
-            guide + gap,
-            width,
-            (checks - guide - gap * 2).max(1),
-            1,
-        );
-        let bw = row.button;
-        MoveWindow(GetDlgItem(hwnd, NEXT), gap, checks, bw, px(34), 1);
-        MoveWindow(
-            GetDlgItem(hwnd, UNIQUE),
-            2 * gap + bw,
-            checks,
-            bw,
-            px(34),
-            1,
-        );
-        MoveWindow(
-            GetDlgItem(hwnd, FOLLOW),
-            3 * gap + 2 * bw,
-            checks,
-            bw,
-            px(34),
-            1,
-        );
-        MoveWindow(
-            GetDlgItem(hwnd, SAMPLE),
-            gap + row.sample_offset,
-            checks + row.extra_height,
-            if samples {
-                width - row.sample_offset
-            } else {
-                0
-            },
-            px(34),
-            1,
-        );
-        MoveWindow(GetDlgItem(hwnd, INFO), gap, info, width, px(23), 1);
-        for (i, id) in [IDCANCEL, SAVE, SAVE_SELECTED, COPY]
-            .into_iter()
-            .enumerate()
-        {
-            let n = i as i32;
-            MoveWindow(
-                GetDlgItem(hwnd, id),
-                gap + width - button - (button + gap) * (n % cols),
-                bottom - (px(34) + gap) * (n / cols),
-                button,
-                px(34),
-                1,
-            );
-        }
-    }
-}
-
 fn notice(dialog: HWND, message: &str) {
     unsafe {
         SetDlgItemTextW(dialog, INFO, wide(message).as_ptr());
+        let info = GetDlgItem(dialog, INFO);
+        if !info.is_null() {
+            InvalidateRect(info, null_mut(), 0);
+        }
     }
 }
 
@@ -553,12 +452,37 @@ unsafe extern "system" fn dialog(hwnd: HWND, msg: u32, wp: usize, lp: isize) -> 
                 bounds.ptMinTrackSize.x = scale(384, d);
                 bounds.ptMinTrackSize.y = scale(406, d);
             }
+            WM_ERASEBKGND => return 1,
+            WM_PAINT => {
+                let mut ps = PAINTSTRUCT::default();
+                let dc = BeginPaint(hwnd, &mut ps);
+                if let Some((area, layout, theme)) = layout::current(hwnd) {
+                    chrome::background(dc, area, &layout, theme);
+                }
+                EndPaint(hwnd, &ps);
+            }
+            WM_THEMECHANGED | WM_SYSCOLORCHANGE | WM_SETTINGCHANGE => {
+                chrome::sync_theme(hwnd);
+                layout(hwnd);
+                return 0;
+            }
             WM_SIZE => layout(hwnd),
             WM_DPICHANGED => {
+                if lp != 0 {
+                    let r = &*(lp as *const RECT);
+                    SetWindowPos(
+                        hwnd,
+                        null_mut(),
+                        r.left,
+                        r.top,
+                        r.right - r.left,
+                        r.bottom - r.top,
+                        SWP_NOZORDER | SWP_NOACTIVATE,
+                    );
+                }
                 set_font(hwnd);
                 layout(hwnd);
                 grid::refresh(GetDlgItem(hwnd, CELLS), true);
-                return 0;
             }
             WM_PARENTNOTIFY if wp & 0xffff == WM_LBUTTONDOWN as usize => {
                 let p = POINT {
@@ -571,9 +495,23 @@ unsafe extern "system" fn dialog(hwnd: HWND, msg: u32, wp: usize, lp: isize) -> 
                 return 0;
             }
             WM_CLOSE => command(hwnd, IDCANCEL),
-            WM_DRAWITEM if wp == SAMPLE as usize && lp != 0 => {
+            WM_DRAWITEM
+                if lp != 0
+                    && matches!(
+                        wp as i32,
+                        GUIDE
+                            | INFO
+                            | SAMPLE
+                            | NEXT
+                            | UNIQUE
+                            | COPY
+                            | SAVE
+                            | SAVE_SELECTED
+                            | IDCANCEL
+                    ) =>
+            {
                 let item = &*(lp as *const windows_sys::Win32::UI::Controls::DRAWITEMSTRUCT);
-                checks::paint(hwnd, item.hDC, &item.rcItem);
+                chrome::draw_item(hwnd, item);
             }
             WM_COMMAND if (wp >> 16) == BN_CLICKED as usize => command(hwnd, (wp & 0xffff) as i32),
             WM_MOUSEWHEEL | WM_MOUSEHWHEEL => {

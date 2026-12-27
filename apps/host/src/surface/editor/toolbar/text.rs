@@ -1,4 +1,4 @@
-//! Toolbar chrome only. Never change the font used to measure or export
+//! Native chrome only. Never change the font used to measure or export
 //! an annotation, or assume the clipped destination is the source bitmap.
 use super::*;
 use platform_win::toolbar_text::{Mask, scale};
@@ -13,14 +13,14 @@ thread_local! {
     static FONT: RefCell<Option<ToolbarFont>> = const { RefCell::new(None) };
 }
 
-pub(super) struct Text {
+pub(crate) struct Text {
     dc: HDC,
     height: i32,
     scale: i32,
 }
 
 impl Text {
-    pub(super) fn new(dc: HDC, height: i32) -> Self {
+    pub(crate) fn new(dc: HDC, height: i32) -> Self {
         let scale = scale(height);
         Self {
             dc,
@@ -44,7 +44,7 @@ impl Text {
 
     // Use the same outline size for measuring and painting variable-width
     // tips. Round outwards so a fractional advance cannot clip the last glyph.
-    pub(super) fn measure(&self, label: &[u16]) -> Option<SIZE> {
+    pub(crate) fn measure(&self, label: &[u16]) -> Option<SIZE> {
         let count = i32::try_from(label.strip_suffix(&[0]).unwrap_or(label).len()).ok()?;
         let mut size = SIZE::default();
         unsafe {
@@ -63,7 +63,7 @@ impl Text {
         }
     }
 
-    pub(super) fn draw(&self, mut r: RECT, label: &[u16], ink: u32, flags: DRAW_TEXT_FORMAT) {
+    pub(crate) fn draw(&self, mut r: RECT, label: &[u16], ink: u32, flags: DRAW_TEXT_FORMAT) {
         if unsafe { RectVisible(self.dc, &r) } == 0 {
             return;
         }

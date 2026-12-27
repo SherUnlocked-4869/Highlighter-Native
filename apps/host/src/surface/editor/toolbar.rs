@@ -7,7 +7,7 @@ mod probes;
 use crate::settings::pinned_tools::Slots;
 use mode::Mode;
 mod icons;
-mod text;
+pub(super) mod text;
 use text::{CENTER, Text};
 pub(in crate::surface) mod palette;
 #[cfg(test)]

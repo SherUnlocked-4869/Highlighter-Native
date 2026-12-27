@@ -173,6 +173,12 @@ fn contrast(a: u32, b: u32) -> f32 {
 }
 
 impl Tones {
+    /// Keep native title bars in sync with the palette captured for this
+    /// window. In contrast mode Windows owns all non-client colors.
+    pub fn dark_caption(self) -> Option<bool> {
+        (!self.contrast_mode).then(|| luminance(self.surface) < luminance(self.ink))
+    }
+
     pub fn resolve(dark: bool, accent: u32) -> Self {
         let tone = |light, deep| if dark { deep } else { light };
         let ink = tone(0x20232c, 0xf3f4f8);
@@ -343,6 +349,14 @@ impl ToolbarTheme {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn dialog_captions_follow_explicit_themes_and_defer_to_windows_contrast() {
+        for dark in [true, false] {
+            assert_eq!(Tones::resolve(dark, 0x88ccff).dark_caption(), Some(dark));
+        }
+        assert_eq!(Tones::from_system(0, 1, 2, 3, 4).dark_caption(), None);
+    }
 
     #[test]
     fn toolbars_follow_explicit_theme_and_system_fallback() {

@@ -62,6 +62,7 @@ pub(super) mod split;
 mod viewer;
 mod zoom;
 pub(super) use dib::Snapshot;
+pub(crate) use editor::UiText;
 use editor::{Action, Editor, Tool};
 pub(super) use export::finish_export;
 mod placement;

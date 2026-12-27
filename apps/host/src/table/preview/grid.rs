@@ -1,12 +1,13 @@
 //! A virtual grid. Paint only visible cells, keeping headers fixed on both axes.
 use super::*;
 
-struct Layout {
+pub(super) struct Layout {
     width: i32,
     height: i32,
     row: i32,
     col: i32,
     gutter: i32,
+    font_height: i32,
     page: Pos,
 }
 
@@ -25,6 +26,7 @@ impl Layout {
             row,
             col,
             gutter,
+            font_height: scale(13, d),
             page,
         }
     }
@@ -34,7 +36,28 @@ impl Layout {
         unsafe {
             GetClientRect(hwnd, &mut rect);
         }
-        Self::new(rect.right, rect.bottom, dpi(hwnd))
+        let d = dpi(hwnd);
+        edit(hwnd, |v| Self::for_table(rect.right, rect.bottom, d, v))
+            .unwrap_or_else(|| Self::new(rect.right, rect.bottom, d))
+    }
+
+    pub(super) fn for_table(width: i32, height: i32, d: i32, v: &View) -> Self {
+        let mut layout = Self::new(width, height, d);
+        let available = width - layout.gutter;
+        let columns = (v.table.columns as i32).max(1);
+        if available / columns >= scale(124, d) {
+            // Round the pitch up, then clip the final visible cell to the
+            // client edge. The remainder must still hit the last column.
+            layout.col = (available + columns - 1) / columns;
+            layout.page.col = v.table.columns;
+        } else {
+            layout.page.col = (available / layout.col).max(1) as usize;
+        }
+        if v.theme.side == 30 {
+            layout.row = scale(28, d);
+        }
+        layout.page.row = ((height - layout.row) / layout.row).max(1) as usize;
+        layout
     }
 
     fn guide(&self, enabled: bool, focused: bool, start: Pos, selection: Selection) -> Option<Pos> {
@@ -48,7 +71,7 @@ impl Layout {
             .then_some(p)
     }
 
-    fn hit(&self, start: Pos, x: i32, y: i32) -> (Kind, Pos) {
+    pub(super) fn hit(&self, start: Pos, x: i32, y: i32) -> (Kind, Pos) {
         let kind = match (x < self.gutter, y < self.row) {
             (true, true) => Kind::All,
             (true, false) => Kind::Rows,
@@ -108,6 +131,18 @@ fn visible(text: &str, limit: usize) -> String {
     shown
 }
 
+pub(super) fn detail(v: &View) -> String {
+    let selected = v.selection.range(&v.table);
+    let cell = visible(v.table.get(v.selection.tip), 512);
+    let label = checks::reason(v);
+    format!(
+        "{}    ·    {label}{} × {}      {cell}",
+        selected.address(),
+        selected.last.row - selected.first.row + 1,
+        selected.last.col - selected.first.col + 1
+    )
+}
+
 pub(super) fn refresh(grid: HWND, changed: bool) {
     if grid.is_null() {
         return;
@@ -119,17 +154,7 @@ pub(super) fn refresh(grid: HWND, changed: bool) {
             (SB_HORZ, v.start.col, v.table.columns, layout.page.col),
             (SB_VERT, v.start.row, v.table.rows.len(), layout.page.row),
         ];
-        let detail = changed.then(|| {
-            let selected = v.selection.range(&v.table);
-            let cell = visible(v.table.get(v.selection.tip), 512);
-            let label = checks::reason(v);
-            format!(
-                "{}    ·    {label}{} × {}      {cell}",
-                selected.address(),
-                selected.last.row - selected.first.row + 1,
-                selected.last.col - selected.first.col + 1
-            )
-        });
+        let detail = changed.then(|| detail(v));
         (v.dialog, bars, detail)
     }) else {
         return;
@@ -138,7 +163,7 @@ pub(super) fn refresh(grid: HWND, changed: bool) {
         for (bar, start, len, page) in bars {
             let data = SCROLLINFO {
                 cbSize: size_of::<SCROLLINFO>() as u32,
-                fMask: SIF_RANGE | SIF_PAGE | SIF_POS | SIF_DISABLENOSCROLL,
+                fMask: SIF_RANGE | SIF_PAGE | SIF_POS,
                 nMax: len as i32 - 1,
                 nPage: page as u32,
                 nPos: start as i32,
@@ -308,13 +333,16 @@ fn keyboard(grid: HWND, vk: u16) {
     }
 }
 
-fn paint(grid: HWND, dc: HDC, layout: &Layout, v: &View) {
+pub(super) fn paint(dc: HDC, layout: &Layout, v: &View, focused: bool) {
     let range = v.selection.range(&v.table);
+    let t = v.theme.tones;
     unsafe {
-        let focused = GetFocus() == grid;
         let guide = layout.guide(v.follow, focused, v.start, v.selection);
-        let line = (layout.row / 32).max(1);
+        let line = ((layout.row + 16) / 32).max(1);
         let saved = SaveDC(dc);
+        if saved == 0 {
+            return;
+        }
         if !v.font.is_null() {
             SelectObject(dc, v.font);
         }
@@ -325,14 +353,24 @@ fn paint(grid: HWND, dc: HDC, layout: &Layout, v: &View) {
             right: layout.width,
             bottom: layout.height,
         };
-        FillRect(dc, &bounds, GetSysColorBrush(COLOR_WINDOW));
+        chrome::fill(dc, &bounds, t.surface);
+        let labels = UiText::new(dc, layout.font_height);
         let mut top = 0;
         let mut row = v.start.row;
         while top < layout.height && (top == 0 || row < v.table.rows.len()) {
             let mut left = 0;
             let mut col = v.start.col;
             while left < layout.width && (left == 0 || col < v.table.columns) {
-                let right = left + if left == 0 { layout.gutter } else { layout.col };
+                let right = if left == 0 {
+                    layout.gutter
+                } else if col + 1 == v.table.columns
+                    && v.start.col == 0
+                    && layout.page.col >= v.table.columns
+                {
+                    layout.width
+                } else {
+                    left + layout.col
+                };
                 let mut rect = RECT {
                     left,
                     top,
@@ -341,70 +379,100 @@ fn paint(grid: HWND, dc: HDC, layout: &Layout, v: &View) {
                 };
                 let header = top == 0 || left == 0;
                 let p = Pos { row, col };
-                let selected = !header
-                    && (range.first.row..=range.last.row).contains(&row)
-                    && (range.first.col..=range.last.col).contains(&col);
-                let (bg, fg, text) = match (top == 0, left == 0) {
-                    (true, true) => (COLOR_BTNFACE, COLOR_BTNTEXT, "◩".to_string()),
-                    (true, false) => (COLOR_BTNFACE, COLOR_BTNTEXT, xlsx::column(col)),
-                    (false, true) => (COLOR_BTNFACE, COLOR_BTNTEXT, (row + 1).to_string()),
-                    (false, false) if selected => (
-                        COLOR_HIGHLIGHT,
-                        COLOR_HIGHLIGHTTEXT,
-                        visible(v.table.get(p), 100),
-                    ),
-                    _ => (COLOR_WINDOW, COLOR_WINDOWTEXT, visible(v.table.get(p), 100)),
+                let in_rows = (range.first.row..=range.last.row).contains(&row);
+                let in_cols = (range.first.col..=range.last.col).contains(&col);
+                let selected = match (top == 0, left == 0) {
+                    (true, true) => v.selection.kind == Kind::All,
+                    (true, false) => in_cols && v.selection.kind != Kind::Rows,
+                    (false, true) => in_rows && v.selection.kind != Kind::Columns,
+                    _ => in_rows && in_cols,
                 };
-                FillRect(dc, &rect, GetSysColorBrush(bg));
-                FrameRect(dc, &rect, GetSysColorBrush(COLOR_3DLIGHT));
-                if let Some(tip) = guide {
-                    let same_row = top > 0 && tip.row == row;
-                    let same_col = left > 0 && tip.col == col;
-                    // Mark the edge, not the content. The header has a thicker
-                    // rule, and selected cells retain their own contrast.
-                    let pen = GetSysColorBrush(if selected {
-                        COLOR_HIGHLIGHTTEXT
-                    } else {
-                        COLOR_HIGHLIGHT
-                    });
-                    let thickness = line * if header { 3 } else { 1 };
-                    if same_row {
-                        let edge = RECT {
-                            top: rect.bottom - thickness - 1,
-                            bottom: rect.bottom - 1,
-                            ..rect
-                        };
-                        FillRect(dc, &edge, pen);
-                    }
-                    if same_col {
-                        let edge = RECT {
-                            left: rect.left + 1,
-                            right: rect.left + 1 + thickness,
-                            ..rect
-                        };
-                        FillRect(dc, &edge, pen);
-                    }
-                    if header && (same_row || same_col) {
-                        FrameRect(dc, &rect, pen);
-                    }
-                }
-                if !header && p == v.selection.tip && focused {
-                    InflateRect(&mut rect, -2, -2);
-                    DrawFocusRect(dc, &rect);
-                }
-                InflateRect(&mut rect, -6, 0);
-                SetTextColor(dc, GetSysColor(fg));
-                DrawTextW(
+                let same_row = top > 0 && guide.is_some_and(|tip| tip.row == row);
+                let same_col = left > 0 && guide.is_some_and(|tip| tip.col == col);
+                let (bg, fg) = if selected {
+                    (t.selected, t.selected_ink)
+                } else if header {
+                    (t.raised, t.secondary)
+                } else if same_row || same_col {
+                    (t.canvas, t.ink)
+                } else {
+                    (t.surface, t.ink)
+                };
+                let text = match (top == 0, left == 0) {
+                    (true, true) => pick("全选", "All", "全選").to_string(),
+                    (true, false) => xlsx::column(col),
+                    (false, true) => (row + 1).to_string(),
+                    _ => visible(v.table.get(p), 100),
+                };
+                chrome::fill(dc, &rect, bg);
+                // Paint each shared border just once. The crosshair also has
+                // a physical rule for contrast themes with no tint difference.
+                let edge = if selected {
+                    t.selected_ink
+                } else if t.link == t.ink {
+                    t.outline
+                } else {
+                    t.link
+                };
+                let rule = if header { line * 2 } else { line };
+                chrome::fill(
                     dc,
-                    wide(&text).as_ptr(),
-                    -1,
-                    &mut rect,
-                    DT_NOPREFIX
-                        | DT_VCENTER
-                        | DT_SINGLELINE
-                        | DT_END_ELLIPSIS
-                        | if header { DT_CENTER } else { DT_LEFT },
+                    &RECT {
+                        top: rect.bottom - if same_row { rule } else { 1 },
+                        ..rect
+                    },
+                    if same_row { edge } else { t.divider },
                 );
+                chrome::fill(
+                    dc,
+                    &RECT {
+                        left: rect.right - if same_col { rule } else { 1 },
+                        ..rect
+                    },
+                    if same_col { edge } else { t.divider },
+                );
+                if !header && p == v.selection.tip && focused {
+                    let mut focus = rect;
+                    for _ in 0..line.max(2) {
+                        chrome::frame(dc, &focus, t.selected_ink);
+                        InflateRect(&mut focus, -1, -1);
+                    }
+                }
+                let inset = (layout.row / 4).max(5);
+                if !header && v.issues().contains_key(&p) {
+                    let pad = inset * 2 / 3;
+                    let size = (inset * 3 / 4).max(4);
+                    let dot = RECT {
+                        left: right - pad - size,
+                        right: right - pad,
+                        top: top + pad,
+                        bottom: top + pad + size,
+                    };
+                    chrome::fill(dc, &dot, if selected { t.selected_ink } else { t.warning });
+                    rect.right -= size;
+                }
+                InflateRect(&mut rect, -inset, 0);
+                if !text.is_empty() && RectVisible(dc, &rect) != 0 {
+                    let label = wide(&text);
+                    // Limit the glyph mask to the text itself. A short value
+                    // in a wide column should not rasterize a whole row.
+                    if let Some(size) = labels.measure(&label) {
+                        let span = (size.cx + 4).min(rect.right - rect.left);
+                        if header {
+                            rect.left += (rect.right - rect.left - span) / 2;
+                        }
+                        rect.right = rect.left + span;
+                    }
+                    labels.draw(
+                        rect,
+                        &label,
+                        fg,
+                        DT_VCENTER
+                            | DT_SINGLELINE
+                            | DT_END_ELLIPSIS
+                            | if header { DT_CENTER } else { DT_LEFT },
+                    );
+                }
                 if left != 0 {
                     col += 1;
                 }
@@ -428,7 +496,8 @@ pub(super) unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: usize, lp: i
                 let mut ps = PAINTSTRUCT::default();
                 let dc = BeginPaint(hwnd, &mut ps);
                 let layout = Layout::read(hwnd);
-                edit(hwnd, |v| paint(hwnd, dc, &layout, v));
+                let focused = GetFocus() == hwnd;
+                edit(hwnd, |v| paint(dc, &layout, v, focused));
                 EndPaint(hwnd, &ps);
             }
             WM_ERASEBKGND => return 1,

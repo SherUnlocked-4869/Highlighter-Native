@@ -10,12 +10,16 @@ pub(super) struct Checks {
 }
 
 impl View {
-    fn issues(&self) -> &BTreeMap<Pos, Reason> {
+    pub(super) fn issues(&self) -> &BTreeMap<Pos, Reason> {
         if self.checks.column.is_some() {
             &self.checks.issues
         } else {
             &self.table.review.issues
         }
+    }
+
+    pub(super) fn checking_column(&self) -> bool {
+        self.checks.column.is_some()
     }
 }
 
@@ -51,15 +55,23 @@ pub(super) fn reason(v: &View) -> String {
     detail
 }
 
-pub(super) fn refresh(dialog: HWND) {
-    let Some((n, unique)) = edit(dialog, |v| (v.issues().len(), v.checks.column.is_some())) else {
-        return;
-    };
-    let text = if n == 0 {
+pub(super) fn next_label(n: usize) -> String {
+    if n == 0 {
         pick("无待核对项", "No flags", "無待核對項").to_owned()
     } else {
-        format!("{n} · {}", pick("下一处", "Next", "下一處"))
+        platform_win::tr_format!(
+            "下一处 · 共 {n} 处",
+            "Next · {n} flagged",
+            "下一處 · 共 {n} 處"
+        )
+    }
+}
+
+pub(super) fn refresh(dialog: HWND) {
+    let Some((n, unique)) = edit(dialog, |v| (v.issues().len(), v.checking_column())) else {
+        return;
     };
+    let text = next_label(n);
     let toggle = if unique {
         pick("返回合并核对", "Show spans", "返回合併核對")
     } else {
@@ -110,51 +122,70 @@ pub(super) fn command(dialog: HWND, id: i32) {
     }
 }
 
-pub(super) fn paint(dialog: HWND, dc: HDC, rect: &RECT) {
+pub(super) fn paint(v: &View, dc: HDC, rect: &RECT, d: i32) {
+    let t = v.theme.tones;
+    let Some(sample) = v.table.review.samples.get(&v.selection.tip) else {
+        return;
+    };
+    let label_space = if rect.right - rect.left >= scale(200, d) {
+        scale(70, d)
+    } else {
+        0
+    };
+    if label_space > 0 {
+        let label = RECT {
+            right: rect.left + label_space,
+            ..*rect
+        };
+        UiText::new(dc, scale(13, d)).draw(
+            label,
+            &wide(pick("原图", "Source", "原圖")),
+            t.secondary,
+            DT_CENTER | DT_VCENTER | DT_SINGLELINE,
+        );
+    }
+    let rect = RECT {
+        left: rect.left + label_space,
+        ..*rect
+    };
     let width = rect.right - rect.left;
     let height = rect.bottom - rect.top;
     if width <= 0 || height <= 0 {
         return;
     }
-    unsafe {
-        FillRect(dc, rect, GetSysColorBrush(COLOR_BTNFACE));
-    }
-    edit(dialog, |v| {
-        let Some(sample) = v.table.review.samples.get(&v.selection.tip) else {
-            return;
-        };
-        let factor = (width as f32 / sample.w as f32).min(height as f32 / sample.h as f32);
-        let w = (sample.w as f32 * factor).round().max(1.) as i32;
-        let h = (sample.h as f32 * factor).round().max(1.) as i32;
-        let info = BITMAPINFO {
-            bmiHeader: BITMAPINFOHEADER {
-                biSize: size_of::<BITMAPINFOHEADER>() as u32,
-                biWidth: sample.w,
-                biHeight: -sample.h,
-                biPlanes: 1,
-                biBitCount: 32,
-                ..Default::default()
-            },
+    chrome::fill(dc, &rect, t.surface);
+    let factor = (width as f32 / sample.w as f32).min(height as f32 / sample.h as f32);
+    let w = (sample.w as f32 * factor).round().max(1.) as i32;
+    let h = (sample.h as f32 * factor).round().max(1.) as i32;
+    let info = BITMAPINFO {
+        bmiHeader: BITMAPINFOHEADER {
+            biSize: size_of::<BITMAPINFOHEADER>() as u32,
+            biWidth: sample.w,
+            biHeight: -sample.h,
+            biPlanes: 1,
+            biBitCount: 32,
             ..Default::default()
-        };
-        unsafe {
-            StretchDIBits(
-                dc,
-                rect.left + (width - w) / 2,
-                rect.top + (height - h) / 2,
-                w,
-                h,
-                0,
-                0,
-                sample.w,
-                sample.h,
-                sample.bgra.as_ptr().cast(),
-                &info,
-                DIB_RGB_COLORS,
-                SRCCOPY,
-            );
-        }
-    });
+        },
+        ..Default::default()
+    };
+    unsafe {
+        StretchDIBits(
+            dc,
+            rect.left + (width - w) / 2,
+            rect.top + (height - h) / 2,
+            w,
+            h,
+            0,
+            0,
+            sample.w,
+            sample.h,
+            sample.bgra.as_ptr().cast(),
+            &info,
+            DIB_RGB_COLORS,
+            SRCCOPY,
+        );
+    }
+    chrome::frame(dc, &rect, t.divider);
 }
 
 #[test]
