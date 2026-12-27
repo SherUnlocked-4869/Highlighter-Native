@@ -1,0 +1,681 @@
+//! Secondary-display workspace used only by the layout and input probes.
+use super::*;
+
+#[cfg(feature = "frame-probe")]
+#[path = "frames.rs"]
+mod frames;
+#[cfg(feature = "input-probe")]
+#[path = "input_probe.rs"]
+mod input_probe;
+mod selection;
+
+const COUNT: usize = 10_000;
+const TOPICS: [(&str, &str); 4] = [
+    ("截图标注", "在副屏框选一段文字，添加箭头和中文批注。"),
+    (
+        "跨屏贴图",
+        "固定选区后切换鼠标穿透，检查底图位置。\n🖼️ 拖动贴图时，保留原图像素。",
+    ),
+    (
+        "剪贴板",
+        "返回输入框，用键盘选择上一条记录。连续切换目标时，确认粘贴仍然进入原先的输入框。",
+    ),
+    ("录屏回放", "核对声音与画面是否同步，检查暂停后的时间轴。"),
+];
+actions!(
+    lab,
+    [
+        Next,
+        Previous,
+        Toggle,
+        Preferences,
+        Save,
+        Cancel,
+        MoveUp,
+        MoveDown,
+        ExtendUp,
+        ExtendDown,
+        CopyRows
+    ]
+);
+fn filtered(query: &str) -> Vec<usize> {
+    let q = query.trim();
+    let matched = TOPICS.map(|(title, body)| title.contains(q) || body.contains(q));
+    (0..COUNT).filter(|i| matched[i % 4]).collect()
+}
+struct Workspace {
+    input: Entity<input::TextInput>,
+    rows: Rc<Vec<usize>>,
+    list: ListState,
+    compact: bool,
+    density: FocusHandle,
+    query: String,
+    settings: FocusHandle,
+    messages: FocusHandle,
+    apply: FocusHandle,
+    cancel: FocusHandle,
+    draft: Option<Entity<input::TextInput>>,
+    font_size: u8,
+    invalid: bool,
+    selection: Option<(usize, usize)>,
+    body: selection::Selection,
+}
+fn parse_size(raw: &str) -> Option<u8> {
+    raw.trim().parse().ok().filter(|v| (12..=22).contains(v))
+}
+fn selected_text(rows: &[usize], (a, b): (usize, usize)) -> Option<String> {
+    let mut output = String::new();
+    for &i in rows.get(a.min(b)..=a.max(b))? {
+        if !output.is_empty() {
+            output.push_str("\r\n\r\n");
+        }
+        let (heading, body) = TOPICS[i % TOPICS.len()];
+        output.push_str(heading);
+        output.push_str("\r\n");
+        output.push_str(&body.replace('\n', "\r\n"));
+    }
+    Some(output)
+}
+impl Workspace {
+    fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let input = input::field(
+            cx,
+            window,
+            "搜索消息",
+            "搜索 10,000 条消息",
+            1,
+            String::new(),
+        );
+        if std::env::args_os().any(|a| a == "--verify-release") {
+            type Previous = (
+                gpui::WeakEntity<Workspace>,
+                gpui::WeakEntity<input::TextInput>,
+            );
+            thread_local! {static PREVIOUS:std::cell::RefCell<Option<Previous>>=const {std::cell::RefCell::new(None)};}
+            let previous = PREVIOUS.replace(Some((cx.entity().downgrade(), input.downgrade())));
+            if let Some((root, edit)) = previous
+                && (root.upgrade().is_some() || edit.upgrade().is_some())
+            {
+                eprintln!("previous workspace or input still alive on reopen");
+                std::process::exit(9)
+            }
+        }
+        #[cfg(feature = "input-probe")]
+        if std::env::args_os().any(|a| a == "--ime-probe") {
+            let field = input.clone();
+            window.on_next_frame(move |w, cx| input::ime_probe::run(field, w, cx));
+        }
+        #[cfg(feature = "input-probe")]
+        if std::env::args_os().any(|a| a == "--selection-probe") {
+            let view = cx.entity();
+            window.on_next_frame(move |w, cx| input_probe::selection(view, w, cx, 0));
+        }
+        #[cfg(feature = "input-probe")]
+        if std::env::args_os().any(|a| a == "--input-probe") {
+            let view = cx.entity();
+            window.on_next_frame(move |w, cx| input_probe::step(view, w, cx, 0));
+        }
+        #[cfg(feature = "frame-probe")]
+        if std::env::args_os().any(|a| a == "--frame-probe") {
+            cx.on_next_frame(window, |this, w, cx| {
+                frames::step(this, w, cx, Default::default())
+            });
+        }
+        window.focus(&input.focus_handle(cx), cx);
+        cx.observe(&input, |this, input, cx| {
+            let field = input.read(cx);
+            if field.composing() || field.query() == this.query {
+                return;
+            }
+            this.query = field.query().to_string();
+            this.rows = Rc::new(filtered(&this.query));
+            this.selection = None;
+            this.body.clear();
+            this.list.reset(this.rows.len());
+            cx.notify()
+        })
+        .detach();
+        let messages = cx.focus_handle().tab_stop(true).tab_index(7);
+        cx.on_blur(&messages, window, |this, _, _| this.body.cancel())
+            .detach();
+        cx.observe_window_activation(window, |this, w, _| {
+            if !w.is_window_active() {
+                this.body.cancel();
+            }
+        })
+        .detach();
+        Self {
+            input,
+            rows: Rc::new(filtered("")),
+            list: ListState::new(COUNT, ListAlignment::Top, px(240.)),
+            compact: false,
+            density: cx.focus_handle().tab_stop(true).tab_index(2),
+            query: String::new(),
+            settings: cx.focus_handle().tab_stop(true).tab_index(3),
+            messages,
+            apply: cx.focus_handle().tab_stop(true).tab_index(5),
+            cancel: cx.focus_handle().tab_stop(true).tab_index(6),
+            font_size: 14,
+            draft: None,
+            invalid: false,
+            selection: None,
+            body: selection::Selection::default(),
+        }
+    }
+    fn composing(&self, cx: &App) -> bool {
+        self.input.read(cx).composing()
+            || self.draft.as_ref().is_some_and(|d| d.read(cx).composing())
+    }
+    fn preferences(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        if self.composing(cx) {
+            return;
+        }
+        if let Some(draft) = &self.draft {
+            w.focus(&draft.focus_handle(cx), cx);
+        } else {
+            let draft = input::field(
+                cx,
+                w,
+                "正文字号",
+                "12 至 22",
+                4,
+                self.font_size.to_string(),
+            );
+            draft.update(cx, |field, cx| field.focus_and_select_all(w, cx));
+            self.draft = Some(draft);
+        }
+        cx.notify()
+    }
+    fn finish(&mut self, save: bool, w: &mut Window, cx: &mut Context<Self>) {
+        let Some(draft) = &self.draft else { return };
+        if self.composing(cx) {
+            return;
+        }
+        if save {
+            let Some(value) = parse_size(draft.read(cx).query()) else {
+                self.invalid = true;
+                w.focus(&draft.focus_handle(cx), cx);
+                cx.notify();
+                return;
+            };
+            self.font_size = value;
+            self.list.reset(self.rows.len());
+        }
+        self.invalid = false;
+        self.draft = None;
+        w.focus(&self.settings, cx);
+        cx.notify()
+    }
+    fn select(&mut self, delta: isize, extend: bool, cx: &mut Context<Self>) {
+        self.body.clear();
+        if self.rows.is_empty() {
+            return;
+        }
+        let (start, cursor) = self.selection.unwrap_or((0, 0));
+        let end = if self.selection.is_none() && !extend {
+            0
+        } else {
+            cursor.saturating_add_signed(delta).min(self.rows.len() - 1)
+        };
+        self.selection = Some((if extend { start } else { end }, end));
+        self.list.scroll_to_reveal_item(end);
+        cx.notify();
+    }
+    fn toggle(&mut self, cx: &mut Context<Self>) {
+        self.compact = !self.compact;
+        self.list.reset(self.rows.len());
+        cx.notify()
+    }
+}
+impl Render for Workspace {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let rows = self.rows.clone();
+        let compact = self.compact;
+        let selection = self.selection;
+        let draw_body = self.body.new_frame();
+        let description = self.body.row_description();
+        let font_size = self.font_size;
+        let workspace = cx.entity().downgrade();
+        let focused = self.input.focus_handle(cx).is_focused(window);
+        div()
+            .id("workspace")
+            .role(Role::Application)
+            .aria_label("Highlighter")
+            .size_full()
+            .flex()
+            .flex_col()
+            .bg(rgb(0xf6f7fa))
+            .text_color(rgb(0x14283b))
+            .p_6()
+            .gap_3()
+            .on_action(cx.listener(|this, _: &Next, w, cx| {
+                if !this.composing(cx) {
+                    w.focus_next(cx)
+                }
+            }))
+            .on_action(cx.listener(|this, _: &Previous, w, cx| {
+                if !this.composing(cx) {
+                    w.focus_prev(cx)
+                }
+            }))
+            .on_action(cx.listener(|this, _: &Preferences, w, cx| this.preferences(w, cx)))
+            .on_action(cx.listener(|this, _: &Save, w, cx| this.finish(true, w, cx)))
+            .on_action(cx.listener(|this, _: &Cancel, w, cx| this.finish(false, w, cx)))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .child(div().bg(rgb(0xffc847)).w(px(22.)).h(px(6.)).rounded_full())
+                    .child(div().text_xl().child(NAME))
+                    .child(div().flex_1())
+                    .child(
+                        div()
+                            .text_sm()
+                            .text_color(rgb(0x526379))
+                            .child("交互验证  /  A02"),
+                    ),
+            )
+            .child(
+                div()
+                    .border_1()
+                    .rounded_md()
+                    .overflow_hidden()
+                    .border_color(rgb(if focused { 0x2866cb } else { 0xd6dbe1 }))
+                    .child(self.input.clone()),
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .child(format!("消息  ·  {} 条", rows.len()))
+                    .child(div().flex_1())
+                    .gap_2()
+                    .child(
+                        div()
+                            .id("density")
+                            .role(Role::Switch)
+                            .aria_label("紧凑布局")
+                            .aria_toggled(if compact {
+                                Toggled::True
+                            } else {
+                                Toggled::False
+                            })
+                            .key_context("Density")
+                            .track_focus(&self.density)
+                            .cursor_pointer()
+                            .rounded_md()
+                            .px_3()
+                            .py_1()
+                            .text_sm()
+                            .bg(rgb(0xe3e9f1))
+                            .border_1()
+                            .border_color(rgb(if self.density.is_focused(window) {
+                                0x2866cb
+                            } else {
+                                0xe3e9f1
+                            }))
+                            .on_action(cx.listener(|this, _: &Toggle, _, cx| this.toggle(cx)))
+                            .on_click(cx.listener(|this, _, w, cx| {
+                                w.focus(&this.density, cx);
+                                this.toggle(cx)
+                            }))
+                            .child(if compact {
+                                "紧凑布局  ·  开"
+                            } else {
+                                "紧凑布局  ·  关"
+                            }),
+                    )
+                    .child(
+                        div()
+                            .id("preferences")
+                            .role(Role::Button)
+                            .aria_label("显示设置")
+                            .track_focus(&self.settings)
+                            .key_context("PreferencesButton")
+                            .rounded_md()
+                            .text_sm()
+                            .px_3()
+                            .py_1()
+                            .bg(rgb(0xe3e9f1))
+                            .border_1()
+                            .border_color(rgb(if self.settings.is_focused(window) {
+                                0x2866cb
+                            } else {
+                                0xe3e9f1
+                            }))
+                            .cursor_pointer()
+                            .on_click(cx.listener(|this, _, w, cx| this.preferences(w, cx)))
+                            .child(format!("字号  ·  {font_size}")),
+                    ),
+            )
+            .when_some(self.draft.clone(), |root, draft| {
+                root.child(
+                    div()
+                        .id("form")
+                        .role(Role::Group)
+                        .aria_label("显示设置")
+                        .key_context("Form")
+                        .bg(rgb(0xffffff))
+                        .rounded_lg()
+                        .p_3()
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .child(
+                            div()
+                                .text_sm()
+                                .child(if self.invalid {
+                                    "请输入 12 至 22 的整数"
+                                } else {
+                                    "正文字号（12–22）"
+                                })
+                                .text_color(rgb(if self.invalid { 0xb52534 } else { 0x234260 })),
+                        )
+                        .child(
+                            div()
+                                .w(px(94.))
+                                .overflow_hidden()
+                                .border_1()
+                                .rounded_md()
+                                .border_color(rgb(if draft.focus_handle(cx).is_focused(window) {
+                                    0x2866cb
+                                } else {
+                                    0xc4cfdd
+                                }))
+                                .child(draft),
+                        )
+                        .child(div().flex_1())
+                        .child(
+                            div()
+                                .id("apply")
+                                .track_focus(&self.apply)
+                                .role(Role::Button)
+                                .aria_label("应用字号")
+                                .bg(rgb(0x1759ae))
+                                .text_color(rgb(0xffffff))
+                                .rounded_md()
+                                .px_3()
+                                .py_1()
+                                .cursor_pointer()
+                                .border_2()
+                                .border_color(rgb(if self.apply.is_focused(window) {
+                                    0xffbd30
+                                } else {
+                                    0x1759ae
+                                }))
+                                .on_click(cx.listener(|this, _, w, cx| this.finish(true, w, cx)))
+                                .child("应用"),
+                        )
+                        .child(
+                            div()
+                                .id("cancel")
+                                .track_focus(&self.cancel)
+                                .key_context("CancelButton")
+                                .role(Role::Button)
+                                .aria_label("取消修改")
+                                .px_3()
+                                .py_1()
+                                .rounded_md()
+                                .border_1()
+                                .border_color(rgb(if self.cancel.is_focused(window) {
+                                    0x2866cb
+                                } else {
+                                    0xd4dce7
+                                }))
+                                .cursor_pointer()
+                                .on_click(cx.listener(|this, _, w, cx| this.finish(false, w, cx)))
+                                .child("取消"),
+                        ),
+                )
+            })
+            .child(
+                div()
+                    .id("messages")
+                    .role(Role::List)
+                    .aria_label("消息列表")
+                    .aria_description(self.body.description(self.selection))
+                    .aria_keyshortcuts("Control+C Shift+ArrowUp Shift+ArrowDown")
+                    .key_context("Messages")
+                    .track_focus(&self.messages)
+                    .relative()
+                    .child(self.drag_surface(cx))
+                    .on_mouse_down(
+                        gpui::MouseButton::Left,
+                        cx.listener(|this, event: &gpui::MouseDownEvent, w, cx| {
+                            if this.body.begin(event.position, event.modifiers.shift) {
+                                w.focus(&this.messages, cx);
+                                this.selection = None;
+                            }
+                            cx.notify();
+                        }),
+                    )
+                    .on_mouse_up(
+                        gpui::MouseButton::Left,
+                        cx.listener(|this, event: &gpui::MouseUpEvent, _, cx| {
+                            if this.body.extend(event.position, true) {
+                                this.selection = None;
+                                cx.notify();
+                            }
+                        }),
+                    )
+                    .on_mouse_up_out(
+                        gpui::MouseButton::Left,
+                        cx.listener(|this, event: &gpui::MouseUpEvent, _, cx| {
+                            if this.body.extend(event.position, true) {
+                                this.selection = None;
+                                cx.notify();
+                            }
+                        }),
+                    )
+                    .border_1()
+                    .border_color(rgb(if self.messages.is_focused(window) {
+                        0x2866cb
+                    } else {
+                        0xffffff
+                    }))
+                    .on_action(cx.listener(|this, _: &MoveDown, _, cx| this.select(1, false, cx)))
+                    .on_action(cx.listener(|this, _: &MoveUp, _, cx| this.select(-1, false, cx)))
+                    .on_action(cx.listener(|this, _: &ExtendDown, _, cx| this.select(1, true, cx)))
+                    .on_action(cx.listener(|this, _: &ExtendUp, _, cx| this.select(-1, true, cx)))
+                    .on_action(cx.listener(|this, _: &CopyRows, _, cx| {
+                        if let Some(text) = this.copied_messages() {
+                            cx.write_to_clipboard(gpui::ClipboardItem::new_string(text));
+                        }
+                    }))
+                    .flex_1()
+                    .overflow_hidden()
+                    .rounded_lg()
+                    .bg(rgb(0xffffff))
+                    .when(rows.is_empty(), |d| {
+                        d.child(div().p_4().child("没有匹配的消息"))
+                    })
+                    .child(
+                        list(self.list.clone(), move |index, _, _| {
+                            let view = workspace.clone();
+                            let i = rows[index];
+                            let selected = selection
+                                .is_some_and(|(a, b)| (a.min(b)..=a.max(b)).contains(&index));
+                            let (title, text) = TOPICS[i % 4];
+                            div()
+                                .id(("message", i))
+                                .role(Role::ListItem)
+                                .aria_label(format!("{title}，{text}"))
+                                .when_some(description(index, text), |row, desc| {
+                                    row.aria_description(desc)
+                                })
+                                .aria_selected(selected)
+                                .aria_size_of_set(rows.len())
+                                .aria_position_in_set(index + 1)
+                                .when(selected, |row| row.bg(rgb(0xdcecff)))
+                                .on_click(move |event, w, cx| {
+                                    let _ = view.update(cx, |this, cx| {
+                                        if this.rows.get(index) != Some(&i) {
+                                            return;
+                                        }
+                                        if matches!(event, gpui::ClickEvent::Mouse(_))
+                                            && this.body.active()
+                                        {
+                                            return;
+                                        }
+                                        if matches!(event, gpui::ClickEvent::Keyboard(_)) {
+                                            this.body.clear();
+                                        }
+                                        w.focus(&this.messages, cx);
+                                        let first = if event.modifiers().shift {
+                                            this.selection.map_or(index, |p| p.0)
+                                        } else {
+                                            index
+                                        };
+                                        this.selection = Some((first, index));
+                                        cx.notify();
+                                    });
+                                })
+                                .w_full()
+                                .flex()
+                                .flex_col()
+                                .px_4()
+                                .py(if compact { px(5.) } else { px(13.) })
+                                .gap_1()
+                                .border_b_1()
+                                .border_color(rgb(0xe9edf2))
+                                .child(
+                                    div().flex().justify_between().child(title).child(
+                                        div()
+                                            .text_sm()
+                                            .text_color(rgb(0x6a7c91))
+                                            .child(format!("{:05}", i + 1)),
+                                    ),
+                                )
+                                .child(
+                                    draw_body(index, text)
+                                        .text_size(px(font_size as f32))
+                                        .text_color(rgb(0x465b71)),
+                                )
+                                .when(!compact && i.is_multiple_of(3), |d| {
+                                    d.child(
+                                        div()
+                                            .text_sm()
+                                            .text_color(rgb(0x18725b))
+                                            .child("待复核  ·  多屏与缩放"),
+                                    )
+                                })
+                                .into_any_element()
+                        })
+                        .size_full(),
+                    ),
+            )
+            .child(
+                div()
+                    .text_sm()
+                    .text_color(rgb(0x536479))
+                    .child("Tab 切换焦点     Shift + ↑↓ 连选消息     Ctrl + C 复制"),
+            )
+    }
+}
+#[test]
+fn search_samples() {
+    assert_eq!(filtered("").len(), COUNT);
+    assert_eq!(filtered(" 中文 ").len(), 2500);
+    assert!(filtered("∅").is_empty());
+}
+#[test]
+fn size_is_bounded() {
+    assert_eq!(parse_size(" 12 "), Some(12));
+    assert_eq!(parse_size("22"), Some(22));
+    for value in ["", "11", "23", "0", "14.5", "256", "中文"] {
+        assert_eq!(parse_size(value), None);
+    }
+}
+#[test]
+fn copy_uses_filtered_order_and_preserves_paragraphs() {
+    let rows = [2, 3, 5];
+    let text = format!(
+        "{}\r\n{}\r\n\r\n{}\r\n{}",
+        TOPICS[3].0,
+        TOPICS[3].1,
+        TOPICS[1].0,
+        TOPICS[1].1.replace('\n', "\r\n")
+    );
+    assert_eq!(selected_text(&rows, (2, 1)), Some(text));
+    assert_eq!(selected_text(&rows, (0, 1)), selected_text(&rows, (1, 0)));
+    assert_eq!(selected_text(&rows, (2, 3)), None);
+    assert_eq!(selected_text(&[], (0, 0)), None);
+}
+
+pub(super) fn bind(cx: &mut App) {
+    cx.bind_keys([
+        KeyBinding::new("tab", Next, None),
+        KeyBinding::new("shift-tab", Previous, None),
+        KeyBinding::new("space", Toggle, Some("Density")),
+        KeyBinding::new("enter", Preferences, Some("PreferencesButton")),
+        KeyBinding::new("enter", Save, Some("Form")),
+        KeyBinding::new("enter", Cancel, Some("CancelButton")),
+        KeyBinding::new("escape", Cancel, Some("Form")),
+        KeyBinding::new("up", MoveUp, Some("Messages")),
+        KeyBinding::new("down", MoveDown, Some("Messages")),
+        KeyBinding::new("shift-up", ExtendUp, Some("Messages")),
+        KeyBinding::new("shift-down", ExtendDown, Some("Messages")),
+        KeyBinding::new("ctrl-c", CopyRows, Some("Messages")),
+    ]);
+}
+
+pub(super) fn open(cx: &mut App) -> gpui::Task<()> {
+    let primary = cx.primary_display().map(|display| display.id());
+    let other = cx.displays().into_iter().find(|d| Some(d.id()) != primary);
+    let (Some(_), Some(display)) = (primary, other) else {
+        eprintln!("No secondary display available");
+        cx.quit();
+        return gpui::Task::ready(());
+    };
+    let display_id = Some(display.id());
+    let bounds = Bounds::centered(display_id, size(px(660.), px(740.)), cx);
+    let transitions = if std::env::args_os().any(|arg| arg == "--no-transitions") {
+        match platform_win::Opening::without_transitions() {
+            Ok(scope) => Some(scope),
+            Err(error) => {
+                eprintln!("Cannot configure window transitions: {error}");
+                cx.quit();
+                return gpui::Task::ready(());
+            }
+        }
+    } else {
+        None
+    };
+    let opening = cx.open_window(
+        WindowOptions {
+            #[cfg(feature = "frame-probe")]
+            inactive_frame_interval: if std::env::args_os().any(|v| v == "--frame-probe")
+                && std::env::args_os().any(|v| v == "--uncapped-probe")
+            {
+                None
+            } else {
+                WindowOptions::default().inactive_frame_interval
+            },
+            display_id,
+            focus: false,
+            window_bounds: Some(WindowBounds::Windowed(bounds)),
+            titlebar: Some(TitlebarOptions {
+                title: Some(NAME.into()),
+                ..Default::default()
+            }),
+            ..Default::default()
+        },
+        |window, cx| cx.new(|cx| Workspace::new(window, cx)),
+    );
+    cx.spawn(async move |cx| {
+        let result = opening.await;
+        let applied = transitions
+            .as_ref()
+            .is_none_or(platform_win::Opening::applied);
+        drop(transitions);
+        if let Err(error) = result {
+            eprintln!("Could not open Highlighter: {error:#}");
+            cx.update(|cx| cx.quit());
+        } else if !applied {
+            eprintln!("Window transition attribute not applied");
+            cx.update(|cx| cx.quit());
+        }
+    })
+}

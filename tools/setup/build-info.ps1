@@ -59,7 +59,8 @@ function Start-NativeCompilation([string] $Repo, [Collections.IDictionary] $Buil
         $flags = @('build', '--locked', '--offline', '--release', '--target-dir', (Join-Path $Repo 'target'))
         $programs = @('highlighter-host', 'highlighter-native', 'highlighter-battery', 'selection-toolbar')
         $bins = foreach ($program in $programs) { '--bin'; $program }
-        & cargo @flags -p highlighter-host -p highlighter-native -p highlighter-battery -p paste-lab @bins
+        # Development builds include the secondary-display sample used by bench.
+        & cargo @flags --no-default-features -p highlighter-host -p highlighter-native -p highlighter-battery -p paste-lab @bins
         if ($LASTEXITCODE) { throw "Release compilation failed ($LASTEXITCODE)." }
         & cargo @flags --manifest-path apps/ocr/Cargo.toml --bin highlighter-ocr
         if ($LASTEXITCODE) { throw "OCR compilation failed ($LASTEXITCODE)." }
