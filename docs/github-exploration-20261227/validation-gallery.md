@@ -56,7 +56,7 @@
 
 ## 自动化证据
 
-在 Windows 工作区用默认目标目录、离线锁定依赖和隔离样本执行。本轮复核共 91 项通过。只列对应筛选范围，同一条测试多次通过只计一次。下文的 [P02 像素一致性与 Release 计时](#p02-bench)另行验证。
+在 Windows 工作区用默认目标目录、离线锁定依赖和隔离样本执行。以下三组共 91 项通过。只列对应筛选范围，同一条测试多次通过只计一次。[GPUI 合成交互](#gallery-ui)及 [P02 像素一致性与 Release 计时](#p02-bench)另行验证。
 
 ```powershell
 cargo test --locked --offline -p highlighter-host --lib -- surface::gallery::pagination:: surface::gallery::tests::export_target:: surface::gallery::tests::file_export_cannot_replace_a_managed_version surface::gallery::tests::pdf_review surface::gallery::region:: surface::gallery::capacity:: surface::gallery::tests::cleanup surface::gallery::tests::todo surface::gallery::tests::capture_links surface::gallery::storyboard:: surface::gallery::thumbnail:: surface::gallery::comparison:: surface::gallery::index:: --skip surface::gallery::region::compatibility:: --test-threads=1
@@ -73,6 +73,28 @@ cargo test --locked --offline -p platform-win --lib -- locale::experience::galle
 [保存目标回归](../../apps/host/src/surface/gallery/tests/export_target.rs)在仓库临时目录内模拟编码时另一程序创建同名文件、确认替换后原文件改名并出现等长新文件、原地改写、删除、重复使用旧确认及编码失败，逐次核对保留内容和临时文件清理。成功写入仅用 PDF 后缀，以免更改用户的 PNG 导出目录偏好。另测版本 1 进入分页后出现版本 2，单图退回被拒绝，批量清单只剩一项仍按原版本写入。在临时写入句柄关闭后模拟出现新修订，验证新文件未创建、旧文件未覆盖，且临时文件清理完毕。[受管名称用例](../../apps/host/src/surface/gallery/tests.rs)验证当前库原图和修订受保护，同库普通文件名及其他目录同名文件不在保护范围内。
 
 交叉复核覆盖 [R02 识字范围](development-plan.md#r02)。单图复查曾在检索 `ΠΕΡΙΟΧΟΣ` 的小写 `περιοχος` 时命中却不显示上下文，新增测试先复现，改为整串转小写并按原文定位后通过。后台识字错误单列并绑定原图，避免覆盖其他核对面板的提示。待办操作在窄卡片允许换行，识字徽标的点击不会传给原图。离开列表后，延迟到达的缩略图请求不应重新启动。核验、排版和删除的确认按钮均核对当前操作，旧回复、双击第二下和按键连发不能沿用刚才的确认。
+
+<a id="gallery-ui"></a>
+## GPUI 合成交互
+
+通过 [TestPlatform 脚本](../../tools/test-todo-ui.ps1) 单独运行 [图库交互用例](../../apps/ui/src/home/shots/fixture.rs)，筛选 `home::shots::fixture::`。本次离线缓存和目标目录均在仓库内。
+
+```powershell
+$env:CARGO_HOME = (Resolve-Path .tmp-text-cargo-1227).Path
+$env:CARGO_TARGET_DIR = Join-Path $env:CARGO_HOME 'target'
+pwsh -NoProfile -File tools/test-todo-ui.ps1 -Suite Gallery
+```
+
+合成视图共 15 项通过，常规图库逻辑 45 项复跑通过。合成视图从 `16ee3792` 接入真实的图库布局、按钮、键盘和鼠标事件。以下结果只代表 TestPlatform，输入为匿名条目、内存像素和预先构造的待办引用。
+
+| 场景 | 复现与复验 |
+|---|---|
+| P02 · 1 项 | 用打开中的取消标记模拟工作线程尚未返回。Esc 后点击下一张卡片，检查解码位置仍被占用、下一张进入队列。没有启动真实解码。 |
+| U05 · 3 项 | 进入或退出「按颜色看」后按钮消失，Esc 曾失效。`89e79de3` 交还焦点。用三色图核对近似、严格和灰度像素，按住对照、移到图上松开，连续两次 Esc 逐层退出。另在 480 × 320、150% 合成缩放下检查取色前后图片下缘未被裁切、切换原尺寸与重置。 |
+| V02 · 6 项 | 输入中英文说明后下移、换列、关编号、移除，核对说明跟随图片和原勾选不变。双击格子曾立即收起，双击「返回全图」曾丢弃未保存排版。`4690af80` 拦截第二击及过期页面。`2a4b4265` 恢复移除末行或减至一张后的 Esc。还覆盖缩小到 480 × 360 时按格进入细节、Esc 返回全图。 |
+| R04 · 5 项 | 21 和 41 条合成待办覆盖末组 Esc、双击只翻一组、滚动后换组。修复前向下滚动 230 像素后，下一组摘要仍在窗口上方 167 像素。`f82e49f6` 让每组从顶部开始。另用 20、11 张模拟删除前核验，曾在末组和排除关联记录后丢失 Esc。`6ce44b4d` 修复焦点并验证两种变化后首行可见。 |
+
+拼图使用正式格子排版和异步预览队列，以纯色像素代替文件解码和字体绘制。关联与清理直接挂载合成核验结果。清理仅操作翻页、排除和 Esc，未点确认删除。测试未读取真实图库、待办库或剪贴板，也未打开系统对话框。极窄尺寸用于压力检查，实际最小窗口、显示器缩放和输入法仍待实机确认。
 
 <a id="p02-bench"></a>
 ## P02 · 4K 普通图逐行解码与取消计时
