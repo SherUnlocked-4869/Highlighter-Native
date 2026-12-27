@@ -622,6 +622,8 @@ impl Home {
         }
         self.navigate(page, tab, w, cx);
         if self.page != page { return; }
+        // Ctrl+K and duplicate-key diagnostics can target a filtered-out row.
+        if page == 0 && tab == SHORTCUTS_TAB { self.shortcut_issues = false; }
         if page == 4 && !matches!(name, "启用翻译" | "启用 AI" | "模型与翻译") {
             if let Some(models) = &self.models {
                 let scroll = self.extra_scroll[0].clone();

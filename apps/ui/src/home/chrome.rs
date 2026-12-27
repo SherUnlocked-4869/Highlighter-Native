@@ -255,7 +255,7 @@ impl Home {
         // Host replies carry conflict and availability flags in the high
         // bits. Count saved key chords independent of registration status.
         let configured = self.keys.iter().filter(|&&key| key as u32 != 0).count();
-        let readable = self.states != 0 && self.keys.iter().all(|key| *key != 0);
+        let readable = self.shortcuts_readable();
         let waiting = !readable && self.settings_sync.reading();
         let keys = if readable {
             platform_win::tr_format!(
@@ -447,7 +447,8 @@ impl Home {
             .when(!tile, |d| d.w_full().flex_none().px(px(5.)).py(px(3.))
                 .min_h(px(if shortcuts || compact { 46. } else { 64. })));
         if shortcuts {
-            row = row.child(symbol).child(div().flex_1().min_w_0().pl(px(5.)).child(label));
+            row = row.child(symbol).child(div().flex_1().min_w_0().pl(px(5.)).child(label))
+                .children(self.shortcut_problem(cmd, cx));
         } else {
             let mut launch = div().id(("home-action", cmd)).role(Role::Button)
                 .aria_label(format!("{label} · {}", tr(detail)))
@@ -537,7 +538,16 @@ impl Home {
             return self.favorites_page(page, self.quick_tabs(cx), cx);
         }
         if shortcuts {
-            page = page.child(note("点击右侧按键框后录入组合键（输入法组合键等无效按键会被忽略），右键可清除。红色警告表示快捷键冲突或不可用。"));
+            let (filters, rows) = self.shortcut_filters(cx);
+            page = page.child(filters).child(note(platform_win::locale::pick(
+                "单击键框录入组合键，右键清除。红色标记同键、格式无效、注册或保存失败。",
+                "Click a key field to record, right-click to clear. Red marks shared, invalid, unregistered or unsaved shortcuts.",
+                "按一下按鍵框錄製組合鍵，按右鍵清除。紅色標記同鍵、格式無效、註冊或儲存失敗。",
+            )));
+            if let Some(rows) = rows {
+                if rows.is_empty() { return page; }
+                return page.child(self.quick_group("快捷键", &rows, false, cx).flex_none());
+            }
         } else {
             page = page.child(div().flex().flex_wrap().items_center().justify_between().gap(px(6.))
                 .child(self.quick_tabs(cx))

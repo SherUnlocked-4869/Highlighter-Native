@@ -23,6 +23,10 @@ enum Outcome {
 }
 
 impl SettingsSync {
+    pub(super) fn disconnected(&self) -> bool {
+        self.disconnected
+    }
+
     pub(super) fn reading(&self) -> bool {
         self.running || self.pending
     }
@@ -136,8 +140,8 @@ impl Home {
                     Outcome::Offline => {
                         if home.message.is_none() {
                             home.message = Some(UNAVAILABLE);
-                            cx.notify();
                         }
+                        cx.notify();
                         return;
                     }
                     Outcome::Apply => {}

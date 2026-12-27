@@ -1,6 +1,7 @@
 use platform_win::locale::tr;
 use super::*;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::*;
+mod diagnostics;
 
 struct ShortcutHint(gpui::SharedString);
 impl Render for ShortcutHint {
@@ -248,44 +249,11 @@ impl Home {
         cx.notify();
     }
     fn shortcut_hint(&self, i: usize) -> gpui::SharedString {
-        let code = self.keys[i] as u32;
-        if self.recording == Some(i) {
-            return tr("请按组合键…").into();
-        }
-        if self.states == 0 || self.keys[i] == 0 {
-            return tr("无法读取快捷键").into();
-        }
-        if code == 0 {
-            return tr("点击录入快捷键").into();
-        }
-        if self.states & 128 != 0 {
-            return tr("游戏模式已暂停此快捷键").into();
-        }
-        if self.keys[i] & (1 << 32) == 0 {
-            return tr("快捷键已启用").into();
-        }
-        if !valid_chord(code) {
-            return tr("快捷键格式无效").into();
-        }
-        let conflicts = self
-            .keys
-            .iter()
-            .enumerate()
-            .filter(|(j, value)| *j != i && **value as u32 == code)
-            .filter_map(|(j, _)| quick_commands().find(|(_, row)| row.0 == KEY_COMMANDS[j]))
-            .map(|(_, row)| tr(row.1))
-            .collect::<Vec<_>>();
-        if conflicts.is_empty() {
-            tr("已被系统或其他应用占用").into()
-        } else {
-            platform_win::tr_format!(
-                "与“{}”重复",
-                "Also assigned to “{}”",
-                "與「{}」重複",
-                conflicts.join(platform_win::locale::pick("、", ", ", "、"))
-            )
-            .into()
-        }
+        if self.recording == Some(i) { return tr("请按组合键…").into(); }
+        self.shortcut_diagnosis(i).map_or_else(
+            || tr("无法读取快捷键").into(),
+            |status| status.describe().into(),
+        )
     }
 
     pub(super) fn shortcut(&self, cmd: usize, cx: &mut Context<Self>) -> Stateful<Div> {
@@ -294,12 +262,13 @@ impl Home {
             .position(|&key| key == cmd)
             .expect("registered command");
         let recording = self.recording == Some(i);
-        let value = self.keys[i];
-        let conflict =
-            !recording && value as u32 != 0 && (value & (1 << 32) != 0 || self.states & 128 != 0);
+        let status = self.shortcut_diagnosis(i);
+        let conflict = !recording && status.is_some_and(|d| d.warning());
         let hint = self.shortcut_hint(i);
         let label = if recording {
             tr("请按组合键…").into()
+        } else if status.is_none() {
+            "—".into()
         } else {
             match self.key_labels[i].as_ref() {
                 "未设置" => tr("未设置").into(),
