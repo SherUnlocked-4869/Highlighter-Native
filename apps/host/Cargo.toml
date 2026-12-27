@@ -35,3 +35,7 @@ rqrr = { version = "=0.10.1", default-features = false }
 regex = { version = "=1.13.2", default-features = false, features = ["std", "perf"] }
 zstd = "=0.13.3"
 rusqlite = { version = "=0.32.1", features = ["bundled"] }
+
+[dev-dependencies]
+# Use the UI's existing PNG decoder as a reference for gallery preview tests.
+image = { version = "=0.25.10", default-features = false, features = ["png"] }

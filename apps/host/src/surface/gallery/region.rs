@@ -97,6 +97,9 @@ impl Item {
 }
 
 #[cfg(test)]
+mod compatibility;
+
+#[cfg(test)]
 mod tests {
     use super::super::{save, thumbnail::PngFixture};
     use std::cell::Cell;
