@@ -13,7 +13,7 @@ use std::{cell::Cell, ops::Range, rc::Rc};
 pub(super) const CODE_LINES: usize = 4000;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Action { Open, Close, Next(bool), Edit, Pass }
+enum Action { Open, Close, Next(bool), Refresh, Edit, Pass }
 
 fn key_action(open: bool, composing: bool, key: &str, mods: gpui::Modifiers) -> Action {
     if composing { return Action::Edit; }
@@ -24,7 +24,7 @@ fn key_action(open: bool, composing: bool, key: &str, mods: gpui::Modifiers) -> 
     match key {
         "escape" => Action::Close,
         "enter" if !mods.alt && !mods.platform && !mods.control => Action::Next(mods.shift),
-        "f5" => Action::Pass,
+        "f5" if mods == gpui::Modifiers::default() => Action::Refresh,
         _ => Action::Edit,
     }
 }
@@ -188,6 +188,12 @@ impl Search {
             Action::Open => self.open_find(w, cx),
             Action::Close => self.close_find(w, cx),
             Action::Next(backwards) => self.advance_find(backwards, w, cx),
+            Action::Refresh => {
+                // The query discards the child editor. Return focus before
+                // dropping it so the next keystroke still reaches the panel.
+                self.close_find(w, cx);
+                self.refresh_results(cx);
+            }
         }
         w.prevent_default();
         cx.stop_propagation();
@@ -199,6 +205,7 @@ fn tool(id: &'static str, caption: &'static str, p: Palette) -> Stateful<Div> {
     div().id(id).role(Role::Button).aria_label(tr(caption)).tab_index(0)
         .rounded(px(5.)).px(px(7.)).py(px(4.)).cursor_pointer()
         .text_size(px(11.5)).text_color(p.accent).bg(p.soft)
+        .on_mouse_down(gpui::MouseButton::Left, |_, w, _| w.prevent_default())
         .hover(|d| d.bg(p.hover)).child(tr(caption))
 }
 
@@ -210,6 +217,8 @@ impl Search {
             .px(px(12.)).pb(px(6.)).text_size(px(11.)).text_color(p.muted);
         if let Some(find) = &state.find {
             let h = &find.hits;
+            let partial = state.payload.as_ref().is_some_and(|p| p.truncated
+                || (p.kind == "code" && p.text.lines().nth(CODE_LINES).is_some()));
             let label = if h.query.is_empty() {
                 String::new()
             } else if h.offsets.is_empty() {
@@ -219,6 +228,9 @@ impl Search {
             };
             return Some(bar
                 .child(div().flex_1().min_w_0().child(find.input.clone()))
+                .when(partial, |d| d.child(platform_win::locale::pick(
+                    "仅查已显示部分", "Shown text only", "僅搜尋已顯示部分",
+                )))
                 .child(div().id("preview-hit-count").flex_none().role(Role::Status).child(label))
                 .child(tool("preview-prev", "上一处", p).on_click(cx.listener(|s, _, w, cx| s.advance_find(true, w, cx))))
                 .child(tool("preview-next", "下一处", p).on_click(cx.listener(|s, _, w, cx| s.advance_find(false, w, cx))))
@@ -254,6 +266,9 @@ mod tests {
         assert_eq!(key_action(false, false, "space", plain), Action::Pass);
         assert_eq!(key_action(true, false, "space", plain), Action::Edit);
         assert_eq!(key_action(true, false, "escape", plain), Action::Close);
+        assert_eq!(key_action(true, false, "f5", plain), Action::Refresh);
+        assert_eq!(key_action(true, false, "f5", control), Action::Edit);
+        assert_eq!(key_action(false, false, "f5", plain), Action::Pass);
         assert_eq!(key_action(true, false, "enter", plain), Action::Next(false));
         assert_eq!(key_action(true, false, "enter", gpui::Modifiers { shift: true, ..plain }), Action::Next(true));
         for key in ["enter", "escape", "space", "f5", "down"] {
