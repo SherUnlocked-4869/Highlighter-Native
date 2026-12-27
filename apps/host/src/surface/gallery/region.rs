@@ -157,6 +157,72 @@ mod tests {
     }
 
     #[test]
+    fn adam7_falls_back_once_but_library_switch_and_truncated_rgb_are_terminal() {
+        let mut png = vec![];
+        {
+            let mut encoder = png::Encoder::new(&mut png, 1, 1);
+            encoder.set_color(png::ColorType::Rgb);
+            encoder
+                .write_header()
+                .unwrap()
+                .write_image_data(&[3, 7, 41])
+                .unwrap();
+        }
+        let original = PngFixture::new(1, 1, &png);
+        assert_eq!(
+            original.item.preview_native(|| false).unwrap(),
+            Some(vec![41, 7, 3, 255])
+        );
+        // A 1x1 image has exactly one populated Adam7 pass. Its compressed
+        // rows are unchanged, only the interlace flag and IHDR checksum differ.
+        let mut adam = png.clone();
+        adam[28] = 1;
+        let mut crc = flate2::Crc::new();
+        crc.update(&adam[12..29]);
+        adam[29..33].copy_from_slice(&crc.sum().to_be_bytes());
+        let special = PngFixture::new(1, 1, &adam);
+        let mut decoder = png::Decoder::new(std::io::Cursor::new(adam))
+            .read_info()
+            .unwrap();
+        assert!(decoder.info().interlaced);
+        let mut rgb = [0u8; 3];
+        decoder.next_frame(&mut rgb).unwrap();
+        assert_eq!(rgb, [3, 7, 41]);
+        assert_eq!(special.item.preview_native(|| false).unwrap(), None);
+        assert!(original.item.preview_native(|| false).is_err());
+        let corrupt = PngFixture::new(1, 1, &png[..png.len() - 6]);
+        assert!(corrupt.item.preview_native(|| false).is_err());
+    }
+
+    #[test]
+    fn maximum_native_image_stops_at_ten_and_ninety_percent_of_rows() {
+        use std::io::Write;
+        let mut png = vec![];
+        {
+            let mut encoder = png::Encoder::new(&mut png, 4000, 3000);
+            encoder.set_color(png::ColorType::Grayscale);
+            encoder.set_filter(png::Filter::NoFilter);
+            let mut writer = encoder.write_header().unwrap();
+            let mut stream = writer.stream_writer().unwrap();
+            for _ in 0..3000 {
+                stream.write_all(&[31; 4000]).unwrap();
+            }
+            stream.finish().unwrap();
+        }
+        let sample = PngFixture::new(4000, 3000, &png);
+        for rows in [300, 2700] {
+            let calls = Cell::new(0);
+            // Poll on entry, at each row and once before allocating.
+            let stopped = sample.item.preview_native(|| {
+                calls.set(calls.get() + 1);
+                calls.get() == rows + 3
+            });
+            assert_eq!(stopped.err(), Some("已取消"));
+            assert_eq!(calls.get(), rows + 3);
+        }
+    }
+
+    #[test]
     fn region_matches_source_pixels_and_flattens_alpha() {
         let mut png = Vec::new();
         let mut pixels = [0u8; 4 * 3 * 4];

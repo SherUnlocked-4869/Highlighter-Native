@@ -249,6 +249,34 @@ mod tests {
         assert!(WidthPages::scan(sample.item.clone(), || false).is_err());
     }
 
+    #[test]
+    fn emit_ten_and_fifty_complete_portrait_pages_and_refuse_the_fifty_first() {
+        let width = 54;
+        let rows = capacity(width);
+        for n in [10, 50, 51] {
+            let sample = fixture(width, rows * n, None);
+            let plan = WidthPages::scan(sample.item.clone(), || false);
+            if n == 51 {
+                assert!(plan.is_err());
+                continue;
+            }
+            let plan = plan.unwrap();
+            assert_eq!(plan.ends(), (1..=n).map(|i| i * rows).collect::<Vec<_>>());
+            let mut out = Cursor::new(Vec::new());
+            assert_eq!(
+                export::pdf::paginated(plan.item(), plan.ends(), &mut out).unwrap(),
+                n as usize
+            );
+            let bytes = out.into_inner();
+            find(&bytes, &format!("/Count {n} /Kids ["));
+            let image = b"/Subtype /Image";
+            assert_eq!(
+                bytes.windows(image.len()).filter(|&s| s == image).count(),
+                n as usize
+            );
+        }
+    }
+
     fn find(bytes: &[u8], what: &str) -> usize {
         bytes
             .windows(what.len())
