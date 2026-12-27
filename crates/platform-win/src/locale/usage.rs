@@ -117,6 +117,7 @@ pub(super) fn lookup3(key: &str) -> Option<(&'static str, &'static str, &'static
         "config.usage.dashboard.price-limit" => ("最多可保存 100 个模型的单价。", "Save prices for up to 100 models.", "最多可儲存 100 個模型的單價。"),
         "config.usage.dashboard.price-no-models" => ("扫描到模型后可设置单价。", "Scan usage to discover models and set prices.", "掃描到模型後可設定單價。"),
         "config.usage.dashboard.price-save" => ("保存单价并重新估算", "Save prices and recalculate", "儲存單價並重新估計"),
+        "config.usage.dashboard.price-saving" => ("正在保存模型单价…", "Saving model prices…", "正在儲存模型單價…"),
         "config.usage.dashboard.price-saved" => ("模型单价已保存", "Model prices saved", "模型單價已儲存"),
         "config.usage.dashboard.price-unit" => ("人民币 / 百万 Token", "CNY per million tokens", "人民幣 / 百萬 Token"),
         "config.usage.dashboard.price-version-help" => ("按报表时区逐日选择生效版本，调价日两侧分别计价。", "The version in force on each local day is used; days on either side of a price change are priced separately.", "依報表時區逐日選擇生效版本，調價日兩側分別計價。"),

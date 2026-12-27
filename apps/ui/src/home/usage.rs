@@ -9,6 +9,7 @@ use husage::Source as UsageSource;
 use std::time::{Duration, Instant};
 
 mod format;
+mod jobs;
 mod queries;
 mod view;
 
@@ -154,6 +155,7 @@ pub(super) struct Usage {
     folded_sources: motion::Fold,
     folded_prices: motion::Fold,
     queries: queries::Queue,
+    jobs: jobs::Jobs,
     clearing: bool,
     snapshot_error: Option<String>,
     hourly_generation: u64,
@@ -238,6 +240,7 @@ impl Usage {
             waiting: Default::default(), sorted: Default::default(),
             sessions_changed: Default::default(), price_receipt: Default::default(),
             price_save_error: None,
+            jobs: Default::default(),
             folded_sources: Default::default(), folded_prices: Default::default(),
             modal: None, trail: Default::default(), queries: Default::default(), clearing: false, snapshot_error: None, hourly_generation: 0, sources: Vec::new(), last_scan_at: None, db_size_bytes: 0,
             models: Vec::new(), projects: Vec::new(), sources_open: false, pricing_open: false,
@@ -341,18 +344,24 @@ impl Usage {
         let enabled = settings::enabled(settings::USAGE);
         let root_changed = store.as_ref().map(|s| s.dir()) != self.store.as_ref().map(|s| s.dir());
         if self.visible && enabled == self.enabled && !root_changed && self.load_error.is_none() { return; }
-        if root_changed {
-            self.last_auto_request = None;
+        if root_changed || enabled != self.enabled {
+            self.jobs.invalidate();
+            self.message = None;
+            self.price_save_error = None;
+            self.price_errors.clear();
             self.price_editing = None;
             self.price_origin = None;
             self.import_text = None;
             self.import_preview = None;
             self.import_error = None;
+            self.forget_page();
+        }
+        if root_changed {
+            self.last_auto_request = None;
             self.model_filter = None;
             self.project_filter = None;
             self.project_label.clear();
         }
-        if enabled != self.enabled || root_changed { self.forget_page(); }
         self.store = store;
         self.enabled = enabled;
         self.visible = true;

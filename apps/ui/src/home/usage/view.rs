@@ -2,6 +2,7 @@
 //! state transitions and async work stay in the parent module.
 use super::*;
 use super::super::general;
+use super::jobs::Operation;
 use super::format::{compact_tokens as compact, format_cost_amount as cost_amount, full_tokens as full, share_pct};
 use super::query::{DailyRow, DetailSession, WeekdayHour};
 use gpui::prelude::*;
@@ -242,8 +243,9 @@ impl Usage {
             meta = meta.child(uf("config.usage.coverage.db-size", &[("size", size_label(self.db_size_bytes))]));
             meta = meta.child(uf("config.usage.coverage.timezone", &[("zone", husage::time::local_time_zone_label())]));
             if let Some(message) = &self.message && self.scanning { meta = meta.child(platform_win::locale::tr_error(message)); }
-            let clear = button("usage-clear", u("config.usage.clear"), false, !self.scanning)
-                .when(!self.scanning, |d| d.text_color(rgb(0xac4240))
+            let available = !self.scanning && !self.clearing && !self.jobs.busy();
+            let clear = button("usage-clear", u("config.usage.clear"), false, available)
+                .when(available, |d| d.text_color(rgb(0xac4240))
                     .on_click(cx.listener(|this, _, w, cx| this.confirm_clear(w, cx))));
             meta = meta.child(div().flex_1()).child(search::mark(self.hit.as_ref(), &["清除数据"], clear));
             inner = inner.child(meta);
@@ -265,7 +267,7 @@ impl Usage {
         }
         let mut wrapper = card();
         if disabled {
-            let available = !self.scanning && !self.clearing && self.store.is_some() && self.loaded;
+            let available = !self.scanning && !self.clearing && !self.jobs.busy() && self.store.is_some() && self.loaded;
             let size = if self.loaded { uf("config.usage.coverage.db-size", &[("size", size_label(self.db_size_bytes))]) }
                 else { u("config.usage.state.loading") };
             let clear = button("usage-clear", u("config.usage.clear"), false, available)
@@ -292,7 +294,7 @@ impl Usage {
 
     fn confirm_clear(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         if self.scanning { self.message = Some("正在扫描，请稍后再清除".into()); cx.notify(); return; }
-        if self.clearing { return; }
+        if self.clearing || self.jobs.busy() { return; }
         let Some(store) = self.store.clone() else { return };
         let message = u("config.usage.clear-confirm");
         let clear_label = u("config.usage.clear");
@@ -311,7 +313,7 @@ impl Usage {
 
     pub(super) fn clear_all(&mut self, cx: &mut Context<Self>) {
         let Some(store) = self.store.clone() else { return; };
-        if self.clearing || self.scanning { return; }
+        if self.clearing || self.scanning || self.jobs.busy() { return; }
         self.clearing = true;
         self.forget_page();
         self.import_preview = None;
@@ -347,7 +349,7 @@ impl Usage {
             let key = if status == husage::DetailStatus::Pending { "config.usage.dashboard.detail-pending" } else { "config.usage.dashboard.detail-partial" };
             root = root.child(div().text_size(px(12.)).text_color(muted()).child(u(key)));
         }
-        if let Some(message) = &self.message.clone() {
+        if let Some(message) = &self.message {
             root = root.child(div().text_size(px(11.5)).text_color(muted()).child(platform_win::locale::tr_error(message)));
         }
         let mut dashboard = div().flex().flex_col().gap(px(10.)).w_full().min_w_0();
@@ -393,7 +395,7 @@ impl Usage {
         let auto_label = u("config.usage.dashboard.auto");
         let auto_caption = format!("{}  {}", auto_label, Self::interval_label(self.auto_interval_ms));
         let mut right = div().flex().flex_wrap().items_center().gap(px(6.)).min_w_0();
-        let transfer = self.loaded && !self.clearing;
+        let transfer = self.loaded && !self.clearing && !self.jobs.busy();
         right = right.child(search::mark(self.hit.as_ref(), &["导出 CSV"], button("usage-export-csv", u("config.usage.dashboard.export-csv"), false, transfer)).when(transfer, |d| d.on_click(cx.listener(|this, _, w, cx| this.export_report(w, cx, false)))));
         right = right.child(search::mark(self.hit.as_ref(), &["导出 JSON"], button("usage-export-json", u("config.usage.dashboard.export-json"), false, transfer)).when(transfer, |d| d.on_click(cx.listener(|this, _, w, cx| this.export_report(w, cx, true)))));
         right = right.child(search::mark(self.hit.as_ref(), &["导入 JSON"], button("usage-import", u("config.usage.dashboard.import"), false, transfer)).when(transfer, |d| d.on_click(cx.listener(|this, _, w, cx| this.pick_import(w, cx)))));
@@ -1009,6 +1011,9 @@ impl Usage {
     }
 
     fn price_edit_row(&self, cx: &mut Context<Self>) -> Div {
+        if self.jobs.active() == Some(Operation::Prices) {
+            return div().min_h(px(36.)).child(u("config.usage.dashboard.price-saving"));
+        }
         let errors = self.price_errors;
         div().flex().items_center().gap(px(6.)).pt(px(4.)).min_h(px(36.)).min_w(px(872.)).w_full()
             .child(Self::price_input_cell(self.price_model.clone(), 174., errors.model || errors.duplicate))
@@ -1025,6 +1030,7 @@ impl Usage {
     }
 
     fn open_price_form(&mut self, index: Option<usize>, model: Option<String>, w: &mut Window, cx: &mut Context<Self>) {
+        if self.jobs.busy() || self.clearing { return; }
         self.pricing_open = true;
         self.price_receipt.clear();
         self.price_save_error = None;
@@ -1045,6 +1051,7 @@ impl Usage {
     }
 
     fn cancel_price_form(&mut self, cx: &mut Context<Self>) {
+        if self.jobs.busy() || self.clearing { return; }
         self.price_save_error = None;
         self.price_editing = None;
         self.price_origin = None;
@@ -1061,6 +1068,7 @@ impl Usage {
     }
 
     fn save_price_form(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        if self.jobs.busy() || self.clearing { return; }
         let Some(editing) = self.price_editing else { return; };
         if let Some(original) = &self.price_origin && self.prices.get(editing) != Some(original) {
             self.price_save_error = Some(Self::price_conflict());
@@ -1137,6 +1145,7 @@ impl Usage {
     }
 
     fn commit_prices(&mut self, next: Vec<husage::PriceVersion>, cx: &mut Context<Self>) {
+        if self.jobs.busy() || self.clearing { return; }
         self.price_receipt.clear();
         self.price_save_error = None;
         let deleted = next.len() < self.prices.len();
@@ -1164,36 +1173,46 @@ impl Usage {
             cx.notify();
             return;
         };
-        let mut conflict = false;
-        if let Err(error) = store.update(|data| {
-            if data.prices != self.prices {
-                conflict = true;
-                return Err(husage::StoreError::Io);
-            }
-            data.prices = validated.clone();
-            Ok(())
-        }) {
-            self.price_save_error = Some(if conflict { Self::price_conflict() } else { error.message().to_owned() });
-            if conflict { self.reload_queries(cx); }
-            cx.notify();
-            return;
-        }
-        self.price_editing = None;
-        self.price_origin = None;
-        self.price_errors.clear();
-        self.prices = validated;
-        self.queries.invalidate_cache();
-        self.reload_queries(cx);
-        self.price_receipt.confirm(if deleted { "模型单价已删除" } else { "模型单价已保存" }, cx);
+        let Some(ticket) = self.jobs.begin(Operation::Prices) else { return };
+        let expected = self.prices.clone();
+        let job = cx.background_spawn(async move { jobs::write_prices(&store, &expected, validated) });
+        cx.spawn(async move |this, cx| {
+            let result = job.await;
+            let _ = this.update(cx, |this, cx| {
+                if !this.jobs.finish(ticket) { return; }
+                match result {
+                    Ok(prices) => {
+                        this.price_editing = None;
+                        this.price_origin = None;
+                        this.price_errors.clear();
+                        if this.visible {
+                            this.prices = prices;
+                            this.price_receipt.confirm(if deleted { "模型单价已删除" } else { "模型单价已保存" }, cx);
+                        }
+                        this.queries.invalidate_cache();
+                        this.reload_queries(cx);
+                    }
+                    Err(husage::StoreError::Changed) => {
+                        this.price_save_error = Some(Self::price_conflict());
+                        this.queries.invalidate_cache();
+                        this.reload_queries(cx);
+                    }
+                    Err(error) => this.price_save_error = Some(error.message().to_owned()),
+                }
+                cx.notify();
+            });
+        }).detach();
         cx.notify();
     }
 
     fn delete_price(&mut self, index: usize, cx: &mut Context<Self>) {
+        if self.jobs.busy() || self.clearing { return; }
         let mut next = self.prices.clone();
         if index < next.len() { next.remove(index); self.commit_prices(next, cx); }
     }
 
     fn pricing_card(&mut self, w: &Window, cx: &mut Context<Self>) -> Div {
+        let available = !self.clearing && !self.jobs.busy();
         let mut wrapper = card();
         let header = div().id("usage-pricing-toggle").role(Role::Button).tab_index(0).cursor_pointer()
             .flex().flex_wrap().min_h(px(32.)).items_center().justify_between().gap(px(8.))
@@ -1219,7 +1238,7 @@ impl Usage {
                 .child(div().w(px(70.)).text_right().child(u("config.usage.table.output")))
                 .child(div().w(px(272.)));
             table = table.child(hdr);
-            for (i, row) in self.prices.clone().iter().enumerate() {
+            for (i, row) in self.prices.iter().enumerate() {
                 if self.price_editing == Some(i) {
                     table = table.child(self.price_edit_row(cx));
                     continue;
@@ -1236,9 +1255,9 @@ impl Usage {
                     .child(Self::price_cell(div().child(write), 76., true, i, 4, cx))
                     .child(Self::price_cell(div().child(row.output.to_string()), 70., true, i, 5, cx))
                     .child(div().w(px(272.)).flex().gap(px(4.)).items_center()
-                        .child(button(("usage-price-edit", i), tr("编辑").to_owned(), false, true).on_click(cx.listener(move |this, _, w, cx| this.open_price_form(Some(i), None, w, cx))))
-                        .child(button(("usage-price-delete", i), tr("删除").to_owned(), false, true).text_color(rgb(0xac4240)).on_click(cx.listener(move |this, _, _, cx| this.delete_price(i, cx))))
-                        .child(button(("usage-price-add", i), u("config.usage.dashboard.price-add-version"), false, true).on_click(cx.listener(move |this, _, w, cx| { let model = this.prices.get(i).map(|r| r.model.clone()); this.open_price_form(None, model, w, cx); }))));
+                        .child(button(("usage-price-edit", i), tr("编辑").to_owned(), false, available).on_click(cx.listener(move |this, _, w, cx| this.open_price_form(Some(i), None, w, cx))))
+                        .child(button(("usage-price-delete", i), tr("删除").to_owned(), false, available).text_color(rgb(0xac4240)).on_click(cx.listener(move |this, _, _, cx| this.delete_price(i, cx))))
+                        .child(button(("usage-price-add", i), u("config.usage.dashboard.price-add-version"), false, available).on_click(cx.listener(move |this, _, w, cx| { let model = this.prices.get(i).map(|r| r.model.clone()); this.open_price_form(None, model, w, cx); }))));
                 table = table.child(line);
             }
             if self.price_editing == Some(usize::MAX) {
@@ -1252,8 +1271,10 @@ impl Usage {
         }
         inner = inner.child(div().text_size(px(11.)).text_color(muted()).child(u("config.usage.dashboard.price-inline-hint"))
             .child(" ").child(u("config.usage.dashboard.price-cached-write-help")).child(" ").child(u("config.usage.dashboard.price-version-help")));
-        if self.price_editing.is_none() {
-            inner = inner.child(button("usage-price-new", u("config.usage.dashboard.price-add-version"), false, true).on_click(cx.listener(|this, _, w, cx| this.open_price_form(None, None, w, cx))));
+        if self.jobs.active() == Some(Operation::Prices) && self.price_editing.is_none() {
+            inner = inner.child(u("config.usage.dashboard.price-saving"));
+        } else if self.price_editing.is_none() {
+            inner = inner.child(button("usage-price-new", u("config.usage.dashboard.price-add-version"), false, available).on_click(cx.listener(|this, _, w, cx| this.open_price_form(None, None, w, cx))));
         }
         let jump = self.hit.as_ref().is_some_and(|h| h.matches(&["模型单价"]));
         wrapper.child(self.folded_prices.panel(Some(inner), jump))
