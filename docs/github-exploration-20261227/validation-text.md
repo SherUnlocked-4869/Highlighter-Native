@@ -77,6 +77,7 @@ $env:CARGO_TARGET_DIR = Join-Path $env:CARGO_HOME 'target'
 pwsh -NoProfile -File tools/test-todo-ui.ps1
 ```
 
+<a id="review-ui"></a>
 ## T02　段落核对交互复验
 
 `93753887` · [离屏交互](../../apps/ui/src/review/fixture.rs)。在「忽略本次」按下和松开之间换入新译文，原先会连新警告一起忽略。现要求按下时的核对项和当前版本匹配。修复前 2 项通过、1 项失败，修复后 `tools/test-todo-ui.ps1 -Suite Review` 全部 3 项通过。

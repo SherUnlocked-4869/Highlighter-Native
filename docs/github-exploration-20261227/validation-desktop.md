@@ -61,6 +61,7 @@ cargo test --locked --offline -p highlighter-native --bin highlighter-native -- 
 
 未接入 Everything、Shell 图标、原生窗口或系统剪贴板。测试不覆盖真实输入法、Windows 自动重复速率、不同字体与缩放、读屏、原生拖放或跨进程交付。
 
+<a id="shortcuts-ui"></a>
 ## D08　快捷键诊断菜单复验
 
 `04f7c40f` · [诊断](../../apps/ui/src/home/recorder/diagnostics.rs) · [离屏交互](../../apps/ui/src/home/recorder/diagnostics/fixture.rs)。在 360 × 255 的测试区挂载实际问题按钮和浮层，向其提供两项同键、一项无关且未注册的快照。打开同键菜单，消除同键问题，保留无关问题，再恢复原冲突。修复前已经消失的菜单会自行弹回。现按仍可见的触发按钮清除失效菜单，选择时另核对当前组合键与同组目标。
