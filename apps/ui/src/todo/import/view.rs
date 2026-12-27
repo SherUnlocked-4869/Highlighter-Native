@@ -242,13 +242,21 @@ impl Import {
     }
 
     fn destination(&self, fit: Fit, cx: &mut Context<Self>) -> Div {
-        let c = colors();
-        let name = self
-            .lists
-            .iter()
-            .find(|item| item.id == self.list)
-            .map(|l| l.name.clone())
-            .unwrap_or_default();
+        let destination = list_field(
+            &self.list_picker,
+            &self.lists,
+            Some(self.list),
+            false,
+            cx,
+            |this, id, cx| {
+                if let Some(id) = id.filter(|&id| id == 0 || this.lists.iter().any(|l| l.id == id))
+                {
+                    this.list = id;
+                    this.reassigned = false;
+                    this.changed(cx);
+                }
+            },
+        );
         let individual_dates = self.analysis.active().is_some();
         let fields = if fit.narrow {
             column().gap(px(6.))
@@ -265,39 +273,12 @@ impl Import {
                             .when(fit.narrow, |d| d.flex_none())
                             .gap(px(5.))
                             .child(muted(tr("所属清单")))
-                            .child(
-                                tap("target-list", tr("所属清单"))
-                                    .bg(rgb(c.canvas))
-                                    .child(text(name).flex_1())
-                                    .child(glyph("\u{e70d}", 12., rgb(c.secondary)))
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.list_open ^= true;
-                                        cx.notify();
-                                    })),
-                            ),
+                            .child(destination),
                     )
                     .when(!fit.narrow && !individual_dates, |d| {
                         d.child(planner::due_field(self.due, self.picker.is_some(), cx))
                     }),
             )
-            .when(self.list_open, |d| {
-                d.child(
-                    column()
-                        .id("choose-list")
-                        .max_h(px(134.))
-                        .overflow_y_scroll()
-                        .children(self.lists.iter().map(|item| {
-                            let id = item.id;
-                            choice(("conversion-list", id), item.name.clone(), id == self.list)
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    this.list = id;
-                                    this.reassigned = false;
-                                    this.list_open = false;
-                                    this.changed(cx);
-                                }))
-                        })),
-                )
-            })
             .when(fit.narrow && !individual_dates, |d| {
                 d.child(planner::due_field(self.due, self.picker.is_some(), cx).flex_none())
             })
@@ -476,6 +457,7 @@ impl Render for Import {
                         .text_size(px(12.))
                         .line_height(px(16.))
                         .text_color(rgb(c.warning))
+                        .debug_selector(|| "conversion-reassigned".into())
                         .child(pick(
                             "原清单已删除，已改为未分类。请确认后创建。",
                             "List removed. Confirm Uncategorized or choose another list.",

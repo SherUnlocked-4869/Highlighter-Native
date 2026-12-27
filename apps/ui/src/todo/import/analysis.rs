@@ -89,7 +89,7 @@ impl Import {
         if let Some(review) = self.analysis.active_mut() {
             review.flush(cx);
         }
-        self.list_open = false;
+        self.list_picker.close();
         self.analysis.replacing = false;
         self.analysis.source = source;
         self.error = None;
@@ -135,7 +135,7 @@ impl Import {
             return;
         }
         self.analysis.replacing = false;
-        self.list_open = false;
+        self.list_picker.close();
         self.error = None;
         let cancel = Arc::new(AtomicBool::new(false));
         self.analysis.request = Some(Request(cancel.clone()));
@@ -228,7 +228,7 @@ impl Import {
         self.analysis.review = Some(Review::new(rows, w, cx));
         self.analysis.source = false;
         self.error = None;
-        self.list_open = false;
+        self.list_picker.close();
         self.body_scroll.set_offset(gpui::point(px(0.), px(0.)));
         if !self.suspended {
             self.focus(w, cx);

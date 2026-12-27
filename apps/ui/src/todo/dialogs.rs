@@ -39,48 +39,21 @@ pub(super) fn caption(dialog: Dialog) -> (&'static str, &'static str) {
 impl Page {
     pub(super) fn form_lists(&self, all: bool, cx: &Context<Self>) -> Button {
         let f = &self.form;
-        // None means all lists in filters. The inbox is always list 0.
         let selected = (!all || !f.all_lists).then_some(f.list);
-        let (caption, icon) = match selected {
-            Some(id) => {
-                let (name, icon) = folder_label(&self.board, id);
-                (name, Some(icon))
-            }
-            None => (tr("全部清单"), None),
-        };
-        let button = f.list_picker.field(
-            "todo-composer-list",
-            tr("所属清单"),
-            caption.to_owned(),
-            icon,
-            selected.map(|id| id.to_string()),
-            || {
-                let mut choices = Vec::with_capacity(self.board.lists.len() + 2);
-                if all {
-                    choices.push((None, tr("全部清单").to_owned()));
-                }
-                choices.push((Some("0".to_owned()), tr("未分类").to_owned()));
-                choices.extend(
-                    self.board
-                        .lists
-                        .iter()
-                        .map(|list| (Some(list.id.to_string()), list.name.clone())),
-                );
-                choices
-            },
-            move |this, key, _, cx| {
-                if let Some(key) = key {
-                    let Ok(id) = key.parse() else { return };
+        list_field(
+            &f.list_picker,
+            &self.board.lists,
+            selected,
+            all,
+            cx,
+            |this, id, cx| {
+                if let Some(id) = id {
                     this.form.list = id;
-                    this.form.all_lists = false;
-                } else if all {
-                    this.form.all_lists = true;
                 }
+                this.form.all_lists = id.is_none();
                 this.mark(cx);
             },
-            cx,
-        );
-        button.debug_selector(|| "所属清单".into())
+        )
     }
 
     fn composer(&self, editing: bool, cx: &Context<Self>) -> Div {

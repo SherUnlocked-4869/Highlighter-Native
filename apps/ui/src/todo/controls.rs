@@ -269,8 +269,11 @@ pub(super) fn creation_stamp(at: Option<i64>) -> Div {
 }
 
 pub(super) fn list_label(board: &Board, id: u64) -> (&str, u8) {
-    board
-        .lists
+    list_details(&board.lists, id)
+}
+
+fn list_details(lists: &[model::List], id: u64) -> (&str, u8) {
+    lists
         .iter()
         .find(|l| l.id == id)
         .map_or((tr("未分类"), 0), |l| (&l.name, l.color))
@@ -278,12 +281,68 @@ pub(super) fn list_label(board: &Board, id: u64) -> (&str, u8) {
 
 pub(super) fn folder_label(board: &Board, id: u64) -> (&str, Div) {
     let (name, color) = list_label(board, id);
-    let icon = glyph(
+    (name, folder_icon(id, color))
+}
+
+fn folder_icon(id: u64, color: u8) -> Div {
+    glyph(
         if id == 0 { "\u{e896}" } else { "\u{e8b7}" },
         13.,
         tool_ink(color as usize),
-    );
-    (name, icon)
+    )
+}
+
+/// Only a filter can select all lists (None). A new task, including one
+/// created by a transfer, always has one destination, with 0 for the inbox.
+pub(super) fn list_field<P: 'static>(
+    picker: &home::Picker,
+    lists: &[model::List],
+    selected: Option<u64>,
+    all: bool,
+    cx: &Context<P>,
+    commit: impl Fn(&mut P, Option<u64>, &mut Context<P>) + 'static,
+) -> Button {
+    let (caption, icon) = match selected {
+        Some(id) => {
+            let (name, color) = list_details(lists, id);
+            (name, Some(folder_icon(id, color)))
+        }
+        None => (tr("全部清单"), None),
+    };
+    picker
+        .field(
+            "todo-composer-list",
+            tr("所属清单"),
+            caption.to_owned(),
+            icon,
+            selected.map(|id| id.to_string()),
+            || {
+                let mut choices = Vec::with_capacity(lists.len() + 2);
+                if all {
+                    choices.push((None, tr("全部清单").to_owned()));
+                }
+                choices.push((Some("0".to_owned()), tr("未分类").to_owned()));
+                choices.extend(
+                    lists
+                        .iter()
+                        .map(|l| (Some(l.id.to_string()), l.name.clone())),
+                );
+                choices
+            },
+            move |this, key, _, cx| {
+                let id = match key {
+                    None if all => None,
+                    Some(key) => {
+                        let Ok(id) = key.parse() else { return };
+                        Some(id)
+                    }
+                    _ => return,
+                };
+                commit(this, id, cx);
+            },
+            cx,
+        )
+        .debug_selector(|| "所属清单".into())
 }
 
 pub(super) fn folder(board: &Board, id: u64) -> Div {

@@ -329,7 +329,7 @@ impl Import {
         } else {
             w.focus(&self.close_focus, cx);
         }
-        self.list_open = false;
+        self.list_picker.close();
         self.error = None;
         cx.notify();
     }
@@ -344,7 +344,7 @@ impl Import {
         review.flush(cx);
         review.links = review.current().map(|r| r.deps.clone());
         self.error = None;
-        self.list_open = false;
+        self.list_picker.close();
         self.body_scroll.set_offset(gpui::point(px(0.), px(0.)));
         w.focus(&self.close_focus, cx);
         cx.notify();

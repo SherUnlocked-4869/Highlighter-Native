@@ -45,7 +45,8 @@ pub(crate) struct Import {
     mode: ImportMode,
     lists: Vec<List>,
     list: u64,
-    list_open: bool,
+    list_picker: home::Picker,
+    resume_list: Option<FocusHandle>,
     reassigned: bool,
     star: bool,
     plan: bool,
@@ -67,7 +68,7 @@ impl planner::Owner for Import {
 
     fn open_picker(&mut self, picker: planner::Picker, cx: &mut Context<Self>) {
         self.stop_analysis(cx);
-        self.list_open = false;
+        self.list_picker.close();
         self.picker = Some(picker);
         cx.notify();
     }
@@ -96,15 +97,6 @@ impl planner::Owner for Import {
 
 fn destinations(mut lists: Vec<List>, selected: u64) -> (Vec<List>, u64) {
     lists.retain(|list| list.id != 0);
-    lists.insert(
-        0,
-        List {
-            id: 0,
-            created: None,
-            name: platform_win::locale::tr("未分类").into(),
-            color: 0,
-        },
-    );
     let available = lists.iter().any(|list| list.id == selected);
     (lists, if available { selected } else { 0 })
 }
@@ -178,7 +170,8 @@ impl Import {
             mode: ImportMode::One,
             lists,
             list: target,
-            list_open: false,
+            list_picker: home::Picker::new(w, cx),
+            resume_list: None,
             reassigned: target != list,
             star: false,
             plan: false,
@@ -226,8 +219,9 @@ impl Import {
         self
     }
 
-    // A deferred calendar must never cover the parent's leave prompt.
+    // A deferred calendar or list must never cover the parent's leave prompt.
     pub(super) fn suspend(&mut self, cx: &mut Context<Self>) {
+        self.resume_list = self.list_picker.close_for_modal();
         self.suspended = true;
         cx.notify();
     }
@@ -236,6 +230,8 @@ impl Import {
         self.suspended = false;
         if let Some(picker) = &self.picker {
             picker.focus(w, cx);
+        } else if let Some(trigger) = self.resume_list.take() {
+            w.focus(&trigger, cx);
         } else {
             let input = self.analysis.active().map_or(&self.editor, |r| &r.title);
             w.focus(&input.focus_handle(cx), cx);
@@ -272,6 +268,7 @@ impl Import {
             field.composing() || field.selecting()
         };
         self.picker.is_some()
+            || self.list_picker.is_open()
             || self.analysis.active().map_or_else(
                 || editing(&self.editor),
                 |r| editing(&r.title) || editing(&r.notes),
@@ -388,10 +385,6 @@ impl Import {
                 self.finish_links(false, w, cx)
             }
             "escape" if self.analysis.at_source() => self.show_source(false, w, cx),
-            "escape" if self.list_open => {
-                self.list_open = false;
-                cx.notify();
-            }
             "escape" => self.cancel(cx),
             "enter" if mods.control && !mods.alt && !mods.platform => {
                 if self.analysis.active().is_some_and(|r| r.links.is_some()) {
@@ -409,7 +402,7 @@ impl Import {
 }
 
 #[test]
-fn refreshed_destinations_preserve_valid_ids_and_offer_one_inbox() {
+fn refreshed_destinations_preserve_valid_ids_and_leave_inbox_to_the_picker() {
     let named = |id, name: &str| List {
         id,
         created: None,
@@ -418,10 +411,10 @@ fn refreshed_destinations_preserve_valid_ids_and_offer_one_inbox() {
     };
     let (lists, selected) = destinations(vec![named(8, "renamed"), named(0, "obsolete")], 8);
     assert_eq!(selected, 8);
-    assert_eq!(lists.iter().map(|l| l.id).collect::<Vec<_>>(), [0, 8]);
-    assert_eq!(lists[1].name, "renamed");
+    assert_eq!(lists.iter().map(|l| l.id).collect::<Vec<_>>(), [8]);
+    assert_eq!(lists[0].name, "renamed");
     let (lists, selected) = destinations(vec![named(9, "renamed")], 8);
     assert_eq!(selected, 0);
-    assert_eq!(lists[0].id, 0);
+    assert_eq!(lists[0].id, 9);
     assert_eq!(destinations(vec![], 0).1, 0);
 }
