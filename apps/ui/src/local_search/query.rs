@@ -186,9 +186,14 @@ impl Search {
                 let mut error = None;
                 let mut live = None;
                 let mut disconnected = None;
+                // Capture on the UI thread before dispatch, not when the
+                // background job eventually gets an executor slot.
+                let generation = search::CacheGeneration::current();
                 for spec in specs {
                     let policy = job.policy;
-                    match cx.background_spawn(async move { search::query_with_policy(spec, policy) }).await {
+                    match cx.background_spawn(async move {
+                        search::query_with_generation(spec, policy, generation)
+                    }).await {
                         Ok((result, status)) => {
                             if status.is_some() { live = status; }
                             batches.push(result);

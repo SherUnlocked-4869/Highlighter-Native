@@ -26,7 +26,7 @@ use windows_sys::Win32::{
     Storage::FileSystem::FileTimeToLocalFileTime,
     System::Time::FileTimeToSystemTime,
     UI::WindowsAndMessaging::{
-        GetForegroundWindow, HWND_TOP, RemovePropW, SW_HIDE, SWP_NOACTIVATE,
+        GetForegroundWindow, HWND_TOP, IsWindowVisible, RemovePropW, SW_HIDE, SWP_NOACTIVATE,
         SWP_NOMOVE, SWP_NOOWNERZORDER, SWP_NOSIZE, SWP_SHOWWINDOW, SetForegroundWindow,
         SetPropW, SetWindowPos, ShowWindow,
     },
@@ -370,10 +370,13 @@ impl Search {
         self.status_task = None;
         self.status_busy = false;
         self.press = None;
-        if let Some(hwnd) = home::handle(w) {
-            unsafe {
-                ShowWindow(hwnd, SW_HIDE);
-            }
+        if let Some(hwnd) = home::handle(w)
+            && unsafe { ShowWindow(hwnd, SW_HIDE) != 0 && IsWindowVisible(hwnd) == 0 }
+        {
+            let generation = search::CacheGeneration::changed();
+            let keep = search::plan_search(&self.keyword, &self.current_rule(),
+                self.settings.match_path, self.settings.max_results, &self.settings.sort_mode);
+            cx.background_spawn(async move { generation.trim_hidden(&keep) }).detach();
         }
         let task = cx.spawn(async move |this, cx| {
             cx.background_executor().timer(RECLAIM_AFTER).await;
@@ -386,6 +389,7 @@ impl Search {
     }
 
     fn on_activate(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        search::CacheGeneration::changed();
         self.reclaim_task = None;
         self.palette = Palette::load(w);
         let previous = self.settings.clone();

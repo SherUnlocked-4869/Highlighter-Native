@@ -398,6 +398,8 @@ static PENDING: OnceLock<Mutex<Option<QueryTask>>> = OnceLock::new();
 static IPC_LOCK: OnceLock<Mutex<()>> = OnceLock::new();
 static TARGET: OnceLock<Mutex<Option<TargetInfo>>> = OnceLock::new();
 static QUERY_CACHE: OnceLock<Mutex<ResultCache>> = OnceLock::new();
+mod visibility;
+pub use visibility::CacheGeneration;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CachePolicy {
@@ -990,9 +992,18 @@ pub fn query_with_status(spec: QuerySpec) -> Result<(QueryResult, Option<Status>
 }
 
 pub fn query_with_policy(
-    mut spec: QuerySpec,
+    spec: QuerySpec,
     policy: CachePolicy,
 ) -> Result<(QueryResult, Option<Status>), SearchError> {
+    query_with_generation(spec, policy, CacheGeneration::current())
+}
+
+pub fn query_with_generation(
+    mut spec: QuerySpec,
+    policy: CachePolicy,
+    generation: CacheGeneration,
+) -> Result<(QueryResult, Option<Status>), SearchError> {
+    generation.check()?;
     if spec.search.trim().is_empty() {
         return Ok((QueryResult::default(), None));
     }
@@ -1003,10 +1014,12 @@ pub fn query_with_policy(
     spec.sort_mode = normalize_sort(&spec.sort_mode).to_owned();
     let mut target = {
         let mut cache = target_cache().lock().unwrap_or_else(|e| e.into_inner());
+        generation.check()?;
         match cache.clone().filter(target_live) {
             Some(t) => {
                 if t.probe_answered && t.db_loaded {
                     let mut hits = query_cache().lock().unwrap_or_else(|e| e.into_inner());
+                    generation.check()?;
                     if let Some(result) = hits.lookup(&spec, policy, Instant::now()) {
                         return Ok((result, None));
                     }
@@ -1023,11 +1036,13 @@ pub fn query_with_policy(
     };
     let mut retried = false;
     let result = loop {
+        generation.check()?;
         match run_query_on(&target, &spec.search, spec.max_results, spec.match_path, &spec.sort_mode) {
             Ok(result) => break result,
             Err(error) if error.code == "communication" && !retried => {
                 retried = true;
                 let mut cache = target_cache().lock().unwrap_or_else(|e| e.into_inner());
+                generation.check()?;
                 query_cache().lock().unwrap_or_else(|e| e.into_inner()).clear();
                 *cache = resolve_target();
                 let Some(next) = cache.clone() else {
@@ -1043,10 +1058,11 @@ pub fn query_with_policy(
     target.db_loaded |= result.total > 0;
     let status = status_from_target(&target, bundled_available());
     let mut current = target_cache().lock().unwrap_or_else(|e| e.into_inner());
+    generation.check()?;
     if current.as_ref().is_some_and(|t| t.same_instance(&target)) && status.ready() {
         *current = Some(target);
         query_cache().lock().unwrap_or_else(|e| e.into_inner())
-            .insert(spec, result.clone(), Instant::now());
+            .insert_live(spec, &result, Instant::now(), || generation == CacheGeneration::current());
     }
     Ok((result, Some(status)))
 }
