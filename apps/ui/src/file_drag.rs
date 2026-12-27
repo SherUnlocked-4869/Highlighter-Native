@@ -1,71 +1,66 @@
-//! Native file drag source and CF_HDROP clipboard helper for local search.
+//! Native file drag source and checked clipboard output for local search.
+mod copy;
+pub(crate) use copy::CopyTarget;
+use crate::clipboard::encode_file_list;
 use std::{
     mem::ManuallyDrop,
-    os::windows::ffi::OsStrExt,
-    path::PathBuf,
+    path::Path,
     ptr::null_mut,
 };
 use windows::{
     Win32::{
         Foundation::{
             DRAGDROP_S_CANCEL, DRAGDROP_S_DROP, DRAGDROP_S_USEDEFAULTCURSORS, DV_E_FORMATETC,
-            E_INVALIDARG, E_NOTIMPL, E_OUTOFMEMORY, GlobalFree, HGLOBAL, POINT, S_OK,
+            E_INVALIDARG, E_NOTIMPL, E_OUTOFMEMORY, GlobalFree, HGLOBAL, S_OK,
         },
         System::{
             Com::{
                 DATADIR_GET, DVASPECT_CONTENT, FORMATETC, IAdviseSink, IDataObject, IDataObject_Impl,
                 IEnumFORMATETC, IEnumSTATDATA, STGMEDIUM, STGMEDIUM_0, TYMED_HGLOBAL,
             },
-            Memory::{GMEM_MOVEABLE, GMEM_ZEROINIT, GlobalAlloc, GlobalLock, GlobalUnlock},
+            Memory::{GMEM_MOVEABLE, GMEM_ZEROINIT, GlobalAlloc, GlobalLock},
             Ole::{
                 CF_HDROP, DROPEFFECT, DROPEFFECT_COPY, DoDragDrop, IDropSource, IDropSource_Impl,
                 OleInitialize, OleUninitialize,
             },
             SystemServices::{MK_LBUTTON, MODIFIERKEYS_FLAGS},
         },
-        UI::Shell::{DROPFILES, SHCreateStdEnumFmtEtc},
+        UI::Shell::SHCreateStdEnumFmtEtc,
     },
     core::{BOOL, Error, HRESULT, Interface, Ref, Result as WinResult, implement},
 };
 
 #[implement(IDataObject, IDropSource)]
 struct FileDrag {
-    path: Vec<u16>,
+    bytes: Vec<u8>,
 }
 
-fn hdrop_bytes(path: &[u16]) -> Option<Vec<u8>> {
-    if path.is_empty() || path.len() > 32_767 || path.contains(&0) {
-        return None;
+struct Block(HGLOBAL);
+impl Drop for Block {
+    fn drop(&mut self) {
+        unsafe { let _ = GlobalFree(Some(self.0)); }
     }
-    let drop = DROPFILES {
-        pFiles: size_of::<DROPFILES>() as u32,
-        pt: POINT::default(),
-        fNC: BOOL(0),
-        fWide: BOOL(1),
+}
+
+fn hglobal_from_bytes(bytes: &[u8]) -> Option<Block> {
+    use windows_sys::Win32::{
+        Foundation::{GetLastError, SetLastError},
+        System::Memory::GlobalUnlock,
     };
-    let mut bytes = Vec::with_capacity(size_of::<DROPFILES>() + (path.len() + 2) * 2);
-    bytes.extend_from_slice(unsafe {
-        std::slice::from_raw_parts((&drop as *const DROPFILES).cast::<u8>(), size_of::<DROPFILES>())
-    });
-    for unit in path {
-        bytes.extend_from_slice(&unit.to_le_bytes());
-    }
-    bytes.extend_from_slice(&[0, 0, 0, 0]);
-    Some(bytes)
-}
-
-fn hglobal_from_bytes(bytes: &[u8]) -> Option<HGLOBAL> {
     let handle = unsafe { GlobalAlloc(GMEM_MOVEABLE | GMEM_ZEROINIT, bytes.len()) }.ok()?;
+    let block = Block(handle);
     let pointer = unsafe { GlobalLock(handle) };
     if pointer.is_null() {
-        unsafe { let _ = GlobalFree(Some(handle)); }
         return None;
     }
     unsafe {
         std::ptr::copy_nonoverlapping(bytes.as_ptr(), pointer.cast::<u8>(), bytes.len());
-        let _ = GlobalUnlock(handle);
+        SetLastError(0);
+        if GlobalUnlock(handle.0) != 0 || GetLastError() != 0 {
+            return None;
+        }
     }
-    Some(handle)
+    Some(block)
 }
 
 impl IDataObject_Impl for FileDrag_Impl {
@@ -76,8 +71,8 @@ impl IDataObject_Impl for FileDrag_Impl {
         if format.cfFormat != CF_HDROP.0 || format.tymed & TYMED_HGLOBAL.0 as u32 == 0 {
             return Err(Error::from_hresult(DV_E_FORMATETC));
         }
-        let bytes = hdrop_bytes(&self.path).ok_or_else(|| Error::from_hresult(E_OUTOFMEMORY))?;
-        let handle = hglobal_from_bytes(&bytes).ok_or_else(|| Error::from_hresult(E_OUTOFMEMORY))?;
+        let block = hglobal_from_bytes(&self.bytes).ok_or_else(|| Error::from_hresult(E_OUTOFMEMORY))?;
+        let handle = ManuallyDrop::new(block).0;
         Ok(STGMEDIUM {
             tymed: TYMED_HGLOBAL.0 as u32,
             u: STGMEDIUM_0 { hGlobal: handle },
@@ -168,19 +163,15 @@ impl IDropSource_Impl for FileDrag_Impl {
 /// Start an OLE copy drag for one existing file. Call on the UI thread;
 /// directories and missing paths are rejected so the wrong item is never dragged.
 pub fn drag_file(target: &str) -> Result<(), &'static str> {
-    let path = PathBuf::from(target.trim());
-    if target.contains('\0') || !path.is_absolute() || !path.is_file() {
+    if !existing_file(target) {
         return Err("只能拖动存在的文件");
     }
-    let wide: Vec<u16> = path.as_os_str().encode_wide().collect();
-    if wide.is_empty() || wide.len() > 32_767 {
-        return Err("只能拖动存在的文件");
-    }
+    let bytes = encode_file_list(&[target.to_owned()])?;
     unsafe {
         if OleInitialize(None).is_err() {
             return Err("无法启动拖放");
         }
-        let object: IDataObject = FileDrag { path: wide }.into();
+        let object: IDataObject = FileDrag { bytes }.into();
         let source: IDropSource = match object.cast() {
             Ok(source) => source,
             Err(_) => {
@@ -197,74 +188,20 @@ pub fn drag_file(target: &str) -> Result<(), &'static str> {
     }
 }
 
-/// Put one existing file on the clipboard as CF_HDROP for pasting into Explorer.
-pub fn copy_file_to_clipboard(target: &str) -> Result<(), &'static str> {
-    use windows_sys::Win32::{
-        Foundation::{GlobalFree, HANDLE},
-        System::{
-            DataExchange::{CloseClipboard, EmptyClipboard, OpenClipboard, SetClipboardData},
-            Memory::{GMEM_MOVEABLE, GMEM_ZEROINIT, GlobalAlloc, GlobalLock, GlobalUnlock},
-        },
-    };
-    let path = PathBuf::from(target.trim());
-    if target.contains('\0') || !path.is_absolute() || !path.is_file() {
-        return Err("只能复制存在的文件");
-    }
-    let units: Vec<u16> = path.as_os_str().encode_wide().collect();
-    if units.is_empty() || units.len() > 32_767 || units.contains(&0) {
-        return Err("只能复制存在的文件");
-    }
-    let mut bytes = vec![0u8; 20];
-    bytes[..4].copy_from_slice(&20u32.to_le_bytes());
-    bytes[16..20].copy_from_slice(&1u32.to_le_bytes());
-    for unit in units {
-        bytes.extend_from_slice(&unit.to_le_bytes());
-    }
-    bytes.extend_from_slice(&[0, 0, 0, 0]);
-    unsafe {
-        let handle = GlobalAlloc(GMEM_MOVEABLE | GMEM_ZEROINIT, bytes.len());
-        if handle.is_null() {
-            return Err("无法准备复制内容");
-        }
-        let pointer = GlobalLock(handle);
-        if pointer.is_null() {
-            GlobalFree(handle);
-            return Err("无法准备复制内容");
-        }
-        std::ptr::copy_nonoverlapping(bytes.as_ptr(), pointer.cast::<u8>(), bytes.len());
-        GlobalUnlock(handle);
-        if OpenClipboard(null_mut()) == 0 {
-            GlobalFree(handle);
-            return Err("剪贴板忙，请稍后再试");
-        }
-        if EmptyClipboard() == 0 {
-            CloseClipboard();
-            GlobalFree(handle);
-            return Err("无法清空剪贴板");
-        }
-        if SetClipboardData(15, handle as HANDLE).is_null() {
-            CloseClipboard();
-            GlobalFree(handle);
-            return Err("无法复制文件");
-        }
-        CloseClipboard();
-    }
-    Ok(())
+fn existing_file(target: &str) -> bool {
+    let path = Path::new(target);
+    !target.contains('\0') && target.trim() == target && path.is_absolute() && path.is_file()
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn hdrop_layout_prefixes_utf16_paths() {
-        let path: Vec<u16> = "C:\\示例.txt".encode_utf16().collect();
-        let bytes = hdrop_bytes(&path).unwrap();
-        assert_eq!(size_of::<DROPFILES>(), 20);
-        assert_eq!(u32::from_le_bytes(bytes[0..4].try_into().unwrap()), 20);
-        assert_eq!(u32::from_le_bytes(bytes[16..20].try_into().unwrap()), 1);
-        assert_eq!(bytes.len(), 20 + (path.len() + 2) * 2);
-        assert_eq!(&bytes[bytes.len() - 4..], &[0, 0, 0, 0]);
-        assert!(hdrop_bytes(&[0]).is_none());
-    }
+#[test]
+fn hdrop_layout_prefixes_utf16_paths() {
+    let paths = [r"C:\示例 一.txt".to_owned(), r"D:\另一个📎.pdf".to_owned()];
+    let bytes = encode_file_list(&paths).unwrap();
+    assert_eq!(size_of::<windows::Win32::UI::Shell::DROPFILES>(), 20);
+    assert_eq!(u32::from_le_bytes(bytes[0..4].try_into().unwrap()), 20);
+    assert_eq!(u32::from_le_bytes(bytes[16..20].try_into().unwrap()), 1);
+    let joined = format!("{}\0{}\0\0", paths[0], paths[1]);
+    assert_eq!(&bytes[20..], joined.encode_utf16().flat_map(u16::to_le_bytes).collect::<Vec<_>>());
+    assert!(encode_file_list(&["\0".to_owned()]).is_err());
+    assert!(encode_file_list(&["x".repeat(32_768)]).is_err());
 }

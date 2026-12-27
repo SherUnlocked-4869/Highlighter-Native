@@ -5,6 +5,10 @@ mod cleanup;
 #[cfg(feature = "input-probe")]
 mod controlled;
 mod formats;
+// A pure encoder only. Local search never starts the history listener.
+pub(crate) fn encode_file_list(files: &[String]) -> Result<Vec<u8>, &'static str> {
+    formats::write_files(files)
+}
 mod filters;
 mod grid;
 mod history;

@@ -353,17 +353,17 @@ fn render_row(search: &Rows, weak: &RowTarget, index: usize) -> AnyElement {
                 .when(!item.is_folder, |actions| {
                     actions.child(
                         row_action(("local-search-copy-file", index), "复制文件", "\u{e8c8}", search)
-                            .on_click(move |_, _, cx| {
+                            .on_click(move |_, w, cx| {
                                 cx.stop_propagation();
-                                weak_copy_file.update(cx, |this, cx| this.copy_file(index, cx));
+                                weak_copy_file.update(cx, |this, cx| this.copy_result(index, true, w, cx));
                             }),
                     )
                 })
                 .child(
                     row_action(("local-search-copy", index), "复制路径", "\u{e71b}", search)
-                        .on_click(move |_, _, cx| {
+                        .on_click(move |_, w, cx| {
                             cx.stop_propagation();
-                            weak_copy.update(cx, |this, cx| this.copy_path(index, cx));
+                            weak_copy.update(cx, |this, cx| this.copy_result(index, false, w, cx));
                         }),
                 ),
         );

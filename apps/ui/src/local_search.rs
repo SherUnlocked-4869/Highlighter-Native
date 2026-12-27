@@ -341,23 +341,18 @@ impl Search {
         .detach();
     }
 
-    fn copy_path(&mut self, index: usize, cx: &mut Context<Self>) {
+    fn copy_result(&mut self, index: usize, file: bool, w: &Window, cx: &mut Context<Self>) {
         let Some(item) = self.results.get(index) else { return };
-        cx.write_to_clipboard(gpui::ClipboardItem::new_string(item.full_path.clone()));
-        self.error = None;
-        self.notice = Some(tr("已复制路径").to_owned());
-        cx.notify();
-    }
-
-    fn copy_file(&mut self, index: usize, cx: &mut Context<Self>) {
-        let Some(item) = self.results.get(index) else { return };
-        if item.is_folder {
+        if file && item.is_folder {
             return;
         }
-        match crate::file_drag::copy_file_to_clipboard(&item.full_path) {
+        let result = crate::file_drag::CopyTarget::capture(w).and_then(|target| {
+            if file { target.file(&item.full_path) } else { target.path(&item.full_path) }
+        });
+        match result {
             Ok(()) => {
                 self.error = None;
-                self.notice = Some(tr("已复制文件").to_owned());
+                self.notice = Some(tr(if file { "已复制文件" } else { "已复制路径" }).to_owned());
             }
             Err(message) => {
                 self.notice = None;
