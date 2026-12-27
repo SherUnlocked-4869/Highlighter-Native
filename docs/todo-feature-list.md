@@ -87,8 +87,10 @@
 | 4 | 自定义提前提醒、多个时间点 | 固定时刻、相对截止时间、单条编辑和移除、延后与通知合并 |
 | 5 | 桌面小窗透明度、贴边收起 | 五档透明度，四边收起，悬停展开，保留本机设置 |
 | 6 | 任务依赖关系图 | 查看当前任务链或全部关联，查找节点、平移、缩放、修改前置和跳回详情 |
+| 7 | [Markdown / CSV 导入](todo/validation.md#todo-files-20261227) | 离线读取本地文件，查看源行提示、勾选和修改草稿，补前置、统一选清单后整批创建或撤销 |
+| 8 | [AI 提取待办](todo/validation.md#todo-analysis-20261227) | 只发送勾选文字和本地日期时间、星期，核对原文和可编辑的关联任务后再创建 |
 
-第 8 项「AI 提取待办」已纳入 [Setup 0.9.4.6](progress.md#todo-analysis-setup-20261227)，见[转入、编辑与复验说明](todo/validation.md#todo-analysis-20261227)和[内置提示词](../apps/host/src/ai/todo_prompt.txt)。第 7 项 Markdown / CSV 导入和第 9 项趋势统计仍待开发。现有粘贴转入、回顾与导出保持可用。
+第 8 项已纳入 [Setup 0.9.4.6](progress.md#todo-analysis-setup-20261227)，见[内置提示词](../apps/host/src/ai/todo_prompt.txt)。第 7 项仅在源码中实现，尚未制包。第 9 项趋势统计待开发。
 
 **暂缓**　插件市场、番茄钟和习惯打卡。先完善随手记录、梳理先后和按时完成的体验。
 
