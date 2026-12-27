@@ -1711,7 +1711,7 @@ impl Render for Page {
                     .child(self.picker.button(
                         "record-mic-device",
                         tr("麦克风设备").to_owned(),
-                        microphone_label.clone(),
+                        microphone_label,
                         184.,
                         true,
                         (!microphone_id.is_empty()).then(|| microphone_id.to_owned()),

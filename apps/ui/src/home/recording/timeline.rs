@@ -381,7 +381,7 @@ impl Page {
         let Some(p) = self.player.as_mut() else {
             return;
         };
-        let Some(bounds) = p.bar_bounds.borrow().clone() else {
+        let Some(bounds) = *p.bar_bounds.borrow() else {
             return;
         };
         let width = bounds.size.width.as_f32();

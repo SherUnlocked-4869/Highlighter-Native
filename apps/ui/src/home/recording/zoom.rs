@@ -212,7 +212,7 @@ impl Page {
                     if p.loading || p.image.is_none() {
                         return;
                     }
-                    let Some(b) = p.preview_bounds.borrow().clone() else {
+                    let Some(b) = *p.preview_bounds.borrow() else {
                         return;
                     };
                     let (w, h) = (b.size.width.as_f32(), b.size.height.as_f32());
