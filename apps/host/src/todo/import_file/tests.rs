@@ -3,8 +3,9 @@ use crate::todo::{Board, parse_time};
 
 #[test]
 fn quoted_records_use_physical_start_lines_and_batch_ids() {
-    let s = "\u{feff}标题,备注,截止时间\r\n整理报价,\"分列税费,保留\"\"含税价\"\"\r\n核对数量\",2030-05-15 12:00\r\n发给采购,等报价确认,\r\n";
-    let rows = parse(s, true).unwrap().rows;
+    let sample = include_str!("../../../../../tests/fixtures/todo-quote.csv");
+    let crlf = sample.replace("\r\n", "\n").replace('\n', "\r\n");
+    let rows = parse(&format!("\u{feff}{crlf}"), true).unwrap().rows;
     assert_eq!(rows.len(), 2);
     assert_eq!(rows[0].line, 2);
     assert_eq!(rows[1].line, 4);
