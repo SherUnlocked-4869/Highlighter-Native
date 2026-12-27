@@ -7,6 +7,8 @@ use std::{fs::File, io::Read, path::Path};
 pub(super) enum Operation {
     Prices,
     Export,
+    WriteExport,
+    Clear,
     Preview,
     Import,
 }
@@ -37,6 +39,14 @@ impl Jobs {
 
     pub fn invalidate(&mut self) {
         self.active = None;
+    }
+
+    pub fn confirm_export(&mut self, ticket: u64) -> bool {
+        if !self.current(ticket) || self.active != Some(Operation::Export) {
+            return false;
+        }
+        self.active = Some(Operation::WriteExport);
+        true
     }
 
     pub fn leave(&mut self) {
@@ -131,13 +141,31 @@ mod tests {
             Operation::Preview,
             Operation::Import,
             Operation::Prices,
+            Operation::Clear,
         ] {
             let ticket = jobs.begin(action).unwrap();
             jobs.leave();
-            let writing = matches!(action, Operation::Prices | Operation::Import);
+            let writing = matches!(
+                action,
+                Operation::Prices | Operation::Import | Operation::Clear
+            );
             assert_eq!(jobs.current(ticket), writing);
             assert_eq!(jobs.finish(ticket), writing);
         }
+    }
+
+    #[test]
+    fn confirmed_export_stays_busy_until_saved_or_store_switches() {
+        let mut jobs = Jobs::default();
+        let ticket = jobs.begin(Operation::Export).unwrap();
+        assert!(jobs.confirm_export(ticket));
+        jobs.leave();
+        assert!(jobs.begin(Operation::Clear).is_none());
+        jobs.invalidate();
+        let clear = jobs.begin(Operation::Clear).unwrap();
+        assert!(!jobs.confirm_export(ticket));
+        assert!(!jobs.finish(ticket));
+        assert!(jobs.finish(clear));
     }
 
     #[test]

@@ -69,9 +69,9 @@ fn title_to_filter(ext: &str) -> String {
 impl Usage {
     pub(super) fn transfer_status(&self, cx: &Context<Self>) -> Option<Div> {
         let caption = match self.jobs.active()? {
-            Operation::Prices => return None,
+            Operation::Prices | Operation::Clear => return None,
             Operation::Preview => "config.usage.dashboard.previewing",
-            Operation::Export => "config.usage.dashboard.exporting",
+            Operation::Export | Operation::WriteExport => "config.usage.dashboard.exporting",
             Operation::Import => "config.usage.dashboard.importing",
         };
         let mut row = div()
@@ -91,7 +91,7 @@ impl Usage {
     }
 
     pub(super) fn export_report(&mut self, w: &mut Window, cx: &mut Context<Self>, json: bool) {
-        if self.clearing || self.jobs.busy() {
+        if self.jobs.busy() {
             return;
         }
         let Some(store) = self.store.clone() else {
@@ -146,6 +146,9 @@ impl Usage {
         path: std::path::PathBuf,
         cx: &mut Context<Self>,
     ) {
+        if !self.jobs.confirm_export(ticket) {
+            return;
+        }
         let write = cx.background_spawn(async move {
             std::fs::write(&path, export.text.as_bytes()).map(|()| {
                 let name = path
@@ -175,7 +178,7 @@ impl Usage {
     }
 
     pub(super) fn pick_import(&mut self, w: &mut Window, cx: &mut Context<Self>) {
-        if self.clearing || self.jobs.busy() {
+        if self.jobs.busy() {
             return;
         }
         let Some(store) = self.store.clone() else {
@@ -228,10 +231,7 @@ impl Usage {
     }
 
     pub(super) fn confirm_import(&mut self, cx: &mut Context<Self>) {
-        if self.clearing
-            || self.jobs.busy()
-            || !self.import_preview.as_ref().is_some_and(|p| p.mergeable)
-        {
+        if self.jobs.busy() || !self.import_preview.as_ref().is_some_and(|p| p.mergeable) {
             return;
         }
         let Some(store) = self.store.clone() else {

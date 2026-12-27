@@ -196,7 +196,7 @@ impl Dashboard {
 
 impl Usage {
     pub(super) fn reload_queries(&mut self, cx: &mut Context<Self>) {
-        if !self.visible || self.clearing {
+        if !self.visible || self.jobs.active() == Some(jobs::Operation::Clear) {
             return;
         }
         self.trend_hover = None;

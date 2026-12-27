@@ -245,7 +245,7 @@ impl Usage {
             meta = meta.child(uf("config.usage.coverage.db-size", &[("size", size_label(self.db_size_bytes))]));
             meta = meta.child(uf("config.usage.coverage.timezone", &[("zone", husage::time::local_time_zone_label())]));
             if let Some(message) = &self.message && self.scanning { meta = meta.child(platform_win::locale::tr_error(message)); }
-            let available = !self.scanning && !self.clearing && !self.jobs.busy();
+            let available = !self.scanning && !self.jobs.busy();
             let clear = button("usage-clear", u("config.usage.clear"), false, available)
                 .when(available, |d| d.text_color(rgb(0xac4240))
                     .on_click(cx.listener(|this, _, w, cx| this.confirm_clear(w, cx))));
@@ -269,7 +269,7 @@ impl Usage {
         }
         let mut wrapper = card();
         if disabled {
-            let available = !self.scanning && !self.clearing && !self.jobs.busy() && self.store.is_some() && self.loaded;
+            let available = !self.scanning && !self.jobs.busy() && self.store.is_some() && self.loaded;
             let size = if self.loaded { uf("config.usage.coverage.db-size", &[("size", size_label(self.db_size_bytes))]) }
                 else { u("config.usage.state.loading") };
             let clear = button("usage-clear", u("config.usage.clear"), false, available)
@@ -296,7 +296,7 @@ impl Usage {
 
     fn confirm_clear(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         if self.scanning { self.message = Some("正在扫描，请稍后再清除".into()); cx.notify(); return; }
-        if self.clearing || self.jobs.busy() { return; }
+        if self.jobs.busy() { return; }
         let Some(store) = self.store.clone() else { return };
         let message = u("config.usage.clear-confirm");
         let clear_label = u("config.usage.clear");
@@ -315,23 +315,21 @@ impl Usage {
 
     pub(super) fn clear_all(&mut self, cx: &mut Context<Self>) {
         let Some(store) = self.store.clone() else { return; };
-        if self.clearing || self.scanning || self.jobs.busy() { return; }
-        self.clearing = true;
+        if self.scanning { return; }
+        let Some(ticket) = self.jobs.begin(Operation::Clear) else { return };
         self.forget_page();
         self.import_preview = None;
         self.import_text = None;
         self.message = None;
-        let clear = cx.background_spawn(async move { (store.clear_usage(), store) });
+        let clear = cx.background_spawn(async move { store.clear_usage() });
         cx.spawn(async move |this, cx| {
-            let (result, store) = clear.await;
+            let result = clear.await;
             let _ = this.update(cx, |this, cx| {
-                this.clearing = false;
-                if this.store.as_ref().is_some_and(|s| s.dir() == store.dir()) {
-                    this.message = Some(match result {
-                        Ok(()) => u("config.usage.clear-done"),
-                        Err(error) => platform_win::tr_format!("{}：{}", "{}: {}", "{}：{}", u("config.usage.clear-failed"), platform_win::locale::tr_error(error.message())),
-                    });
-                }
+                if !this.jobs.finish(ticket) { return; }
+                this.message = Some(match result {
+                    Ok(()) => u("config.usage.clear-done"),
+                    Err(error) => platform_win::tr_format!("{}：{}", "{}: {}", "{}：{}", u("config.usage.clear-failed"), platform_win::locale::tr_error(error.message())),
+                });
                 this.reload_queries(cx);
             });
         }).detach();
@@ -399,7 +397,7 @@ impl Usage {
         let auto_label = u("config.usage.dashboard.auto");
         let auto_caption = format!("{}  {}", auto_label, Self::interval_label(self.auto_interval_ms));
         let mut right = div().flex().flex_wrap().items_center().gap(px(6.)).min_w_0();
-        let transfer = self.loaded && !self.clearing && !self.jobs.busy();
+        let transfer = self.loaded && !self.jobs.busy();
         right = right.child(search::mark(self.hit.as_ref(), &["导出 CSV"], button("usage-export-csv", u("config.usage.dashboard.export-csv"), false, transfer)).when(transfer, |d| d.on_click(cx.listener(|this, _, w, cx| this.export_report(w, cx, false)))));
         right = right.child(search::mark(self.hit.as_ref(), &["导出 JSON"], button("usage-export-json", u("config.usage.dashboard.export-json"), false, transfer)).when(transfer, |d| d.on_click(cx.listener(|this, _, w, cx| this.export_report(w, cx, true)))));
         right = right.child(search::mark(self.hit.as_ref(), &["导入 JSON"], button("usage-import", u("config.usage.dashboard.import"), false, transfer)).when(transfer, |d| d.on_click(cx.listener(|this, _, w, cx| this.pick_import(w, cx)))));
@@ -1034,7 +1032,7 @@ impl Usage {
     }
 
     fn open_price_form(&mut self, index: Option<usize>, model: Option<String>, w: &mut Window, cx: &mut Context<Self>) {
-        if self.jobs.busy() || self.clearing { return; }
+        if self.jobs.busy() { return; }
         self.pricing_open = true;
         self.price_receipt.clear();
         self.price_save_error = None;
@@ -1055,7 +1053,7 @@ impl Usage {
     }
 
     fn cancel_price_form(&mut self, cx: &mut Context<Self>) {
-        if self.jobs.busy() || self.clearing { return; }
+        if self.jobs.busy() { return; }
         self.price_save_error = None;
         self.price_editing = None;
         self.price_origin = None;
@@ -1072,7 +1070,7 @@ impl Usage {
     }
 
     fn save_price_form(&mut self, w: &mut Window, cx: &mut Context<Self>) {
-        if self.jobs.busy() || self.clearing { return; }
+        if self.jobs.busy() { return; }
         let Some(editing) = self.price_editing else { return; };
         if let Some(original) = &self.price_origin && self.prices.get(editing) != Some(original) {
             self.price_save_error = Some(Self::price_conflict());
@@ -1149,7 +1147,7 @@ impl Usage {
     }
 
     fn commit_prices(&mut self, next: Vec<husage::PriceVersion>, cx: &mut Context<Self>) {
-        if self.jobs.busy() || self.clearing { return; }
+        if self.jobs.busy() { return; }
         self.price_receipt.clear();
         self.price_save_error = None;
         let deleted = next.len() < self.prices.len();
@@ -1210,13 +1208,13 @@ impl Usage {
     }
 
     fn delete_price(&mut self, index: usize, cx: &mut Context<Self>) {
-        if self.jobs.busy() || self.clearing { return; }
+        if self.jobs.busy() { return; }
         let mut next = self.prices.clone();
         if index < next.len() { next.remove(index); self.commit_prices(next, cx); }
     }
 
     fn pricing_card(&mut self, w: &Window, cx: &mut Context<Self>) -> Div {
-        let available = !self.clearing && !self.jobs.busy();
+        let available = !self.jobs.busy();
         let mut wrapper = card();
         let header = div().id("usage-pricing-toggle").role(Role::Button).tab_index(0).cursor_pointer()
             .flex().flex_wrap().min_h(px(32.)).items_center().justify_between().gap(px(8.))
@@ -1306,7 +1304,7 @@ impl Usage {
                 .child(div().text_size(px(11.5)).text_color(ink()).child(summary));
             if preview.duplicate { panel = panel.child(div().text_size(px(11.5)).text_color(rgb(0xc17e21)).child(u("config.usage.dashboard.import-duplicate"))); }
             else if !preview.mergeable { panel = panel.child(div().text_size(px(11.5)).text_color(rgb(0xb42318)).child(u("config.usage.dashboard.import-overlap"))); }
-            let available = !self.jobs.busy() && !self.clearing;
+            let available = !self.jobs.busy();
             let mut actions = div().flex().gap(px(6.)).items_center();
             if preview.mergeable {
                 actions = actions.child(button("usage-import-confirm", u("config.usage.dashboard.import-confirm"), true, available)

@@ -156,7 +156,6 @@ pub(super) struct Usage {
     folded_prices: motion::Fold,
     queries: queries::Queue,
     jobs: jobs::Jobs,
-    clearing: bool,
     snapshot_error: Option<String>,
     hourly_generation: u64,
     sources: Vec<SourceStatus>,
@@ -242,7 +241,7 @@ impl Usage {
             price_save_error: None,
             jobs: Default::default(),
             folded_sources: Default::default(), folded_prices: Default::default(),
-            modal: None, trail: Default::default(), queries: Default::default(), clearing: false, snapshot_error: None, hourly_generation: 0, sources: Vec::new(), last_scan_at: None, db_size_bytes: 0,
+            modal: None, trail: Default::default(), queries: Default::default(), snapshot_error: None, hourly_generation: 0, sources: Vec::new(), last_scan_at: None, db_size_bytes: 0,
             models: Vec::new(), projects: Vec::new(), sources_open: false, pricing_open: false,
             scroll: gpui::ScrollHandle::new(), hit: None, prices: Vec::new(), snapshots: Vec::new(), import_text: None,
             import_preview: None, import_error: None, price_editing: None,
@@ -346,6 +345,12 @@ impl Usage {
         if self.visible && enabled == self.enabled && !root_changed && self.load_error.is_none() { return; }
         if root_changed || enabled != self.enabled {
             self.jobs.invalidate();
+            self.stop_auto();
+            self.scan_generation = self.scan_generation.wrapping_add(1);
+            self.scan_task = None;
+            self.scanning = false;
+            self.scan_progress = None;
+            self.last_auto_request = None;
             self.message = None;
             self.price_save_error = None;
             self.price_errors.clear();
@@ -357,7 +362,6 @@ impl Usage {
             self.forget_page();
         }
         if root_changed {
-            self.last_auto_request = None;
             self.model_filter = None;
             self.project_filter = None;
             self.project_label.clear();
@@ -417,7 +421,7 @@ impl Usage {
     }
 
     fn request_scan(&mut self, w: &mut Window, cx: &mut Context<Self>) {
-        if self.scanning || self.clearing || !self.enabled || !self.visible { return; }
+        if self.scanning || self.jobs.active() == Some(jobs::Operation::Clear) || !self.enabled || !self.visible { return; }
         let Some(store) = self.store.clone() else {
             self.message = Some(husage::StoreError::Io.message().to_owned());
             cx.notify();
