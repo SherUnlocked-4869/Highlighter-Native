@@ -114,15 +114,76 @@ fn only_explicit_web_addresses_can_be_opened_and_contact_contents_start_hidden()
     }
     for s in [
         "WiFi:T:WPA;S:demo;;",
+        "\u{feff}WiFi:T:WPA;S:demo;;",
+        " \u{feff}\r\n\u{feff}begin:vcard\nFN:demo",
         "MECARD:N:demo;",
         "BEGIN:VCARD",
         "otpauth://demo",
     ] {
-        assert!(code(s).sensitive && code(s).link.is_none());
+        let record = code(s);
+        assert!(record.sensitive && record.link.is_none());
+        assert_eq!(record.text, s);
     }
     assert_eq!(
         code("https://example.com").link.as_deref(),
         Some("https://example.com/")
     );
     assert!(QrCode::from_text("content\0".into(), [1, 2, 3, 4]).is_none());
+}
+
+#[test]
+fn every_thumbnail_covers_the_sensitive_position_without_modifying_the_decoder() {
+    let mut poster = scan(&[(A, false), (B, false)], 12);
+    let secret = poster.codes.remove(1);
+    let gray = poster.gray.as_ref().unwrap().clone();
+    let original = poster.overview.clone();
+    let [x0, y0, x1, y1] = poster.projected(secret.bounds);
+    poster.add(QrCode::from_text("\u{feff}BEGIN:VCARD".into(), secret.bounds).unwrap());
+    assert_ne!(original, poster.overview);
+    assert!(Arc::ptr_eq(&gray, poster.gray.as_ref().unwrap()));
+    for selected in 0..=1 {
+        let (width, _, pixels) = poster.location(selected).unwrap();
+        let at = |x: usize, y: usize| {
+            let i = (y * width as usize + x) * 4;
+            &pixels[i..i + 4]
+        };
+        // The active outline is separate from the opaque interior.
+        for y in y0 + 2..=y1 - 2 {
+            for x in x0 + 2..=x1 - 2 {
+                assert_eq!(at(x, y), at(x0 + 2, y0 + 2));
+                assert_eq!(at(x, y)[3], 255);
+            }
+        }
+    }
+    let [l, t, r, b] = poster.projected(poster.codes[0].bounds);
+    let i = (poster.size.0 * ((t + b) / 2) + (l + r) / 2) * 4;
+    assert_eq!(&poster.overview[i..i + 4], &original[i..i + 4]);
+}
+
+#[test]
+fn enhanced_conflicts_mask_both_offsets_and_keep_the_unmodified_previous_snapshot() {
+    let mut poster = scan(&[(A, false)], 6);
+    let prior = poster.clone();
+    let first = poster.codes[0].bounds;
+    let shifted = [first[0] + 10, first[1], first[2] + 10, first[3]];
+    poster.add(QrCode::from_text("different".into(), shifted).unwrap());
+    assert!(poster.codes[0].conflict);
+    assert!(!prior.codes[0].conflict);
+    assert!(!Arc::ptr_eq(&poster.overview, &prior.overview));
+    for bounds in [first, shifted] {
+        let [x0, y0, x1, y1] = poster.projected(bounds);
+        for y in y0..=y1 {
+            for x in x0..=x1 {
+                let i = (y * poster.size.0 + x) * 4;
+                assert_eq!(&poster.overview[i..i + 4], [160, 148, 135, 255]);
+            }
+        }
+    }
+    poster.mask_position([0, 0, poster.width, poster.height]);
+    assert!(
+        poster
+            .overview
+            .chunks_exact(4)
+            .all(|pixel| pixel == [160, 148, 135, 255])
+    );
 }

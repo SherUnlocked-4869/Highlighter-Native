@@ -118,7 +118,7 @@ impl ResultView {
     }
 
     fn key(&mut self, event: &KeyDownEvent, w: &mut Window, cx: &mut Context<Self>) {
-        if self.choice_key(event, cx) {
+        if self.choice_key(event, w, cx) {
             cx.stop_propagation();
             return;
         }
@@ -188,7 +188,9 @@ impl Render for ResultView {
     fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = crate::palette::Palette::current(w);
         let waiting = self.waiting.visible(self.loading, cx);
-        let summary = if self.loading {
+        let summary = if let Some(warning) = self.choice_warning() {
+            warning
+        } else if self.loading {
             "正在扫描二维码…"
         } else if self.choosing() {
             pick(
@@ -277,14 +279,21 @@ impl Render for ResultView {
                         pick("重选位置", "Pick again", "重選位置"),
                         false,
                     )
-                    .on_click(cx.listener(|this, _, _, cx| this.clear_choice(cx))),
+                    .on_click(cx.listener(|this, _, w, cx| {
+                        this.position_focus(w, cx);
+                        this.clear_choice(cx);
+                    })),
                 );
             }
             if let Some(link) = self.link.clone() {
-                actions = actions.child(
-                    control("qr-link", "打开链接", false)
-                        .on_click(move |_, _, cx| cx.open_url(&link)),
-                );
+                actions = actions.child(control("qr-link", "打开链接", false).on_click(
+                    cx.listener(move |this, _, _, cx| {
+                        // A late enhanced pass can invalidate this link.
+                        if this.link.as_ref() == Some(&link) {
+                            cx.open_url(&link);
+                        }
+                    }),
+                ));
             }
             body = body
                 .child(

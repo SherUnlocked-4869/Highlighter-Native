@@ -23,7 +23,9 @@ pub struct QrCode {
 
 fn is_private(text: &str) -> bool {
     let prefix: String = text
-        .trim_start()
+        // UTF-8 vCards can include one or more BOMs. Only strip them for
+        // classification. A confirmed copy must preserve the original value.
+        .trim_start_matches(|c: char| c == '\u{feff}' || c.is_whitespace())
         .chars()
         .take(24)
         .map(|c| c.to_ascii_uppercase())
@@ -194,6 +196,11 @@ impl QrScan {
     }
 
     fn add(&mut self, code: QrCode) {
+        // Scrub the preview itself, not only the text label or the active
+        // tile. Other positions on the same poster must be safe to inspect.
+        if code.sensitive {
+            self.mask_position(code.bounds);
+        }
         if let Some(old) = self
             .codes
             .iter_mut()
@@ -201,8 +208,15 @@ impl QrScan {
         {
             if old.text != code.text {
                 old.conflict = true;
+                old.sensitive |= code.sensitive;
                 old.link = None;
                 old.text.clear();
+                let bounds = old.bounds;
+                // The two detections may be offset. Cover both rectangles.
+                self.mask_position(bounds);
+                if !code.sensitive && code.bounds != bounds {
+                    self.mask_position(code.bounds);
+                }
             }
         } else if self.codes.len() < LIMIT {
             self.codes.push(code);
@@ -288,17 +302,36 @@ impl QrScan {
         !cancel.load(Ordering::Acquire)
     }
 
-    /// Mark the chosen position on the whole crop. The caller never needs
-    /// the original pixel buffer in the result view.
-    pub fn location(&self, index: usize) -> Option<(u32, u32, Vec<u8>)> {
-        let [x, y, r, b] = self.codes.get(index)?.bounds;
+    /// Inclusive overview coordinates, with room for the position outline.
+    fn projected(&self, [x, y, r, b]: Bounds) -> [usize; 4] {
         let (w, h) = self.size;
-        let mut pixels = (*self.overview).clone();
         let map = |n: u32, src: u32, view: usize| (n as usize * view / src as usize).min(view - 1);
         let x0 = map(x, self.width, w).saturating_sub(2);
         let y0 = map(y, self.height, h).saturating_sub(2);
         let x1 = (map(r, self.width, w) + 2).min(w - 1);
         let y1 = (map(b, self.height, h) + 2).min(h - 1);
+        [x0, y0, x1, y1]
+    }
+
+    fn mask_position(&mut self, bounds: Bounds) {
+        let [x0, y0, x1, y1] = self.projected(bounds);
+        let (w, _) = self.size;
+        // Replacing the overview cannot affect the grayscale decode buffer,
+        // and an enhanced pass cannot mutate an earlier result in the UI.
+        let data = Arc::make_mut(&mut self.overview);
+        for y in y0..=y1 {
+            for pixel in data[4 * (w * y + x0)..4 * (w * y + x1 + 1)].chunks_exact_mut(4) {
+                pixel.copy_from_slice(&[160, 148, 135, 255]);
+            }
+        }
+    }
+
+    /// Mark the chosen position on the whole crop. The caller never needs
+    /// the original pixel buffer in the result view.
+    pub fn location(&self, index: usize) -> Option<(u32, u32, Vec<u8>)> {
+        let [x0, y0, x1, y1] = self.projected(self.codes.get(index)?.bounds);
+        let (w, h) = self.size;
+        let mut pixels = (*self.overview).clone();
         for (i, pixel) in pixels.chunks_exact_mut(4).enumerate() {
             let (u, v) = (i % w, i / w);
             if !(x0..=x1).contains(&u) || !(y0..=y1).contains(&v) {
