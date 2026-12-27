@@ -170,20 +170,26 @@ impl Review {
             .when(all > 0, |v| v.child(summary))
             .when(flagged > 0 && self.edit.is_none(), |v| {
                 let owner = owner.clone();
+                let title = tr_format!(
+                    "待复核 {flagged} · 下一处",
+                    "Review {flagged} · Next",
+                    "待複核 {flagged} · 下一處"
+                );
                 v.child(
                     div()
                         .id("review-next-audit")
+                        .debug_selector(|| "review-next-audit".into())
                         .role(Role::Button)
+                        .aria_label(title.clone())
+                        .tab_index(0)
                         .text_color(palette.danger)
                         .underline()
                         .cursor_pointer()
-                        .child(tr_format!(
-                            "待复核 {flagged} · 下一处",
-                            "Review {flagged} · Next",
-                            "待複核 {flagged} · 下一處"
-                        ))
+                        .child(title)
                         .on_click(move |_, w, cx| {
-                            let _ = owner.update(cx, |this, cx| this.act(id, Op::NextAudit, w, cx));
+                            let _ = owner.update(cx, |this, cx| {
+                                this.act(this.active, Op::NextAudit, w, cx);
+                            });
                         }),
                 )
             })
@@ -508,22 +514,35 @@ impl Review {
                     .child(div().min_w_0().child(hint))
                     .when(flagged && self.edit.is_none(), |v| {
                         let owner = owner.clone();
+                        let press = owner.clone();
+                        let dismiss = platform_win::locale::pick("忽略本次", "Dismiss", "忽略本次");
                         v.child(
                             div()
                                 .id(("ignore-audit", id))
+                                .debug_selector(move || format!("ignore-audit-{id}"))
                                 .role(Role::Button)
+                                .aria_label(tr_format!(
+                                    "忽略本次 · 第 {} 段",
+                                    "Dismiss · paragraph {}",
+                                    "忽略本次 · 第 {} 段",
+                                    i + 1
+                                ))
+                                .tab_index(0)
                                 .text_color(p.accent)
                                 .underline()
                                 .cursor_pointer()
-                                .child(platform_win::locale::pick(
-                                    "忽略本次",
-                                    "Dismiss",
-                                    "忽略本次",
-                                ))
-                                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                                .on_click(move |_, w, cx| {
+                                .child(dismiss)
+                                .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                                    let _ = press.update(cx, |this, _| this.checks.press(id));
+                                    cx.stop_propagation();
+                                })
+                                .on_click(move |event, w, cx| {
                                     let _ = owner.update(cx, |this, cx| {
-                                        this.act(id, Op::IgnoreAudit, w, cx)
+                                        if this.checks.release(id)
+                                            || matches!(event, gpui::ClickEvent::Keyboard(_))
+                                        {
+                                            this.act(id, Op::IgnoreAudit, w, cx);
+                                        }
                                     });
                                 }),
                         )

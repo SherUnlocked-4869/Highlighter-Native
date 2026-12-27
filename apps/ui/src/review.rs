@@ -14,6 +14,8 @@ use windows_sys::Win32::{
 };
 mod audit;
 mod batch;
+#[cfg(all(test, todo_view_tests))]
+mod fixture;
 pub(crate) mod image_translation;
 mod layout;
 mod picture;

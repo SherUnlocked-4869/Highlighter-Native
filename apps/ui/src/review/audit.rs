@@ -7,6 +7,7 @@ use std::collections::HashSet;
 #[derive(Default)]
 pub(super) struct Checks {
     ignored: HashSet<usize>,
+    pressed: Option<usize>,
 }
 
 fn result(row: &Row) -> Option<&Audit> {
@@ -28,12 +29,25 @@ impl Checks {
         }
     }
 
+    // A reply can replace a finding between pointer down and up, even
+    // when the paragraph ID, button bounds and count remain unchanged.
+    pub fn press(&mut self, id: usize) {
+        self.pressed = Some(id);
+    }
+
+    pub fn release(&mut self, id: usize) -> bool {
+        self.pressed.take() == Some(id)
+    }
+
     pub fn changed(&mut self, id: usize) {
+        if self.pressed == Some(id) {
+            self.pressed = None;
+        }
         self.ignored.remove(&id);
     }
 
     pub fn refresh(&mut self, previous: &[Row], current: &[Row]) {
-        self.ignored.retain(|&id| {
+        let same_finding = |&id: &usize| {
             let Some(before) = previous.iter().find(|r| r.id == id) else {
                 return false;
             };
@@ -45,7 +59,9 @@ impl Checks {
                 && before.source == after.source
                 && before.translation == after.translation
                 && before.edited == after.edited
-        });
+        };
+        self.pressed = self.pressed.filter(same_finding);
+        self.ignored.retain(same_finding);
     }
 
     pub fn next(&self, items: &[Row], active: usize) -> Option<usize> {
@@ -122,6 +138,28 @@ mod tests {
             more: false,
         });
         row
+    }
+
+    #[test]
+    fn ignore_press_tracks_the_finding_through_batch_and_individual_replies() {
+        let old = [issue(14), issue(3)];
+        let mut current = [issue(3), issue(14)];
+        let mut checks = Checks::default();
+        checks.press(14);
+        checks.changed(3);
+        checks.refresh(&old, &current);
+        assert!(checks.release(14));
+        assert!(!checks.release(14));
+        checks.press(14);
+        checks.changed(14);
+        assert!(!checks.release(14));
+        checks.press(14);
+        current[1].translation.push('!');
+        checks.refresh(&old, &current);
+        assert!(!checks.release(14));
+        checks.press(14);
+        checks.refresh(&old, &current[..1]);
+        assert!(!checks.release(14));
     }
 
     #[test]
