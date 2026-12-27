@@ -6,7 +6,7 @@
 [CmdletBinding()]
 param(
     [switch]$AllowFetch,
-    [ValidateSet('Todo', 'Recording', 'QR', 'All')]
+    [ValidateSet('Todo', 'Recording', 'QR', 'Search', 'Clipboard', 'Gallery', 'Review', 'All')]
     [string]$Suite = 'Todo'
 )
 
@@ -29,7 +29,7 @@ $shared = $shared.Replace('license-file = "LICENSE"', 'license-file = "../LICENS
 $shared = $shared -replace '(?m)^embed-resource = .+$', ''
 $package = $package.Replace('name = "highlighter-native"', 'name = "todo-view-tests"')
 $package = $package.Replace('gpui.workspace = true', 'gpui = { workspace = true, features = ["test-support"] }')
-$package = $package.Replace('path = "../host"', 'path = "../apps/host"')
+$package = $package.Replace('path = "../host"', 'path = "../apps/host", features = ["ui-test-fixtures"]')
 $package = $package.Replace('build = "../windows-icon.rs"', 'build = "view-tests.rs"')
 $package = $package.Replace('embed-resource.workspace = true', '')
 $manifest = @"
@@ -59,6 +59,10 @@ try {
     $filters = @()
     if ($Suite -in 'Todo', 'All') { $filters += 'todo::fixture::' }
     if ($Suite -in 'QR', 'All') { $filters += 'qr::fixture::' }
+    if ($Suite -in 'Search', 'All') { $filters += 'local_search::fixture::' }
+    if ($Suite -in 'Clipboard', 'All') { $filters += 'clipboard::fixture::' }
+    if ($Suite -in 'Gallery', 'All') { $filters += 'home::shots::fixture::' }
+    if ($Suite -in 'Review', 'All') { $filters += 'review::fixture::' }
     if ($Suite -in 'Recording', 'All') {
         $filters += 'home::recording::fixture::'
         $ffmpeg = (Get-Command ffmpeg.exe -CommandType Application -ErrorAction Stop | Select-Object -First 1).Source

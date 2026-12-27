@@ -42,7 +42,15 @@ impl Palette {
     }
 
     pub(super) fn load(w: &Window) -> Self {
+        #[cfg(not(all(test, todo_view_tests)))]
         let settings = Appearance::load();
+        #[cfg(all(test, todo_view_tests))]
+        let settings = Appearance {
+            theme: 1,
+            accent: 0x155fb0,
+            radius: 13,
+            compact: false,
+        };
         home::apply_input_theme(settings, w);
         let palette = Self::from_appearance(settings, w);
         CURRENT.set(Some(palette));

@@ -59,6 +59,12 @@ pub struct Sheet {
 }
 
 impl Sheet {
+    /// TestPlatform exercises the actual cell layout without reading a library.
+    #[cfg(feature = "ui-test-fixtures")]
+    pub fn synthetic(items: Vec<Item>, columns: usize, labelled: bool) -> Result<Self, Problem> {
+        Self::layout(items, columns, labelled)
+    }
+
     pub fn size(&self) -> (u32, u32) {
         (self.width as u32, self.height as u32)
     }

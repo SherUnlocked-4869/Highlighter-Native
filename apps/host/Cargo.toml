@@ -8,6 +8,7 @@ license-file.workspace = true
 
 [features]
 session-probe = []
+ui-test-fixtures = []
 selection-timing = ["platform-win/selection-timing"]
 
 [build-dependencies]

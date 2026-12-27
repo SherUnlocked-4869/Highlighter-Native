@@ -160,6 +160,35 @@ pub struct Item {
     pub ocr_scope: Option<OcrScope>,
 }
 impl Item {
+    /// Isolated view tests only. An embedded null prevents opening any path
+    /// relative to this folder, even if a test accidentally starts a reader.
+    #[cfg(feature = "ui-test-fixtures")]
+    pub fn synthetic(id: &str, width: u32, height: u32) -> Self {
+        assert!(!id.is_empty() && !id.contains(['\\', '/', ':', '\0']));
+        Self {
+            folder: Arc::new(Folder {
+                path: PathBuf::from("synthetic\0gallery"),
+                prefix: "test".into(),
+            }),
+            id: id.into(),
+            file: Identity::default(),
+            thumbnail_token: 0,
+            ocr_token: 0,
+            damaged: false,
+            replaced: false,
+            version: 1,
+            previous: Arc::default(),
+            source: Source::Region,
+            width,
+            height,
+            date: "2030-05-14 09:00".into(),
+            bytes: 0,
+            tags: Vec::new(),
+            ocr: Ocr::Missing,
+            ocr_scope: None,
+        }
+    }
+
     pub fn id(&self) -> &str {
         &self.id
     }

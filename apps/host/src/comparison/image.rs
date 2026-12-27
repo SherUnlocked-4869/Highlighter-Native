@@ -118,6 +118,19 @@ unsafe impl Send for Image {}
 unsafe impl Sync for Image {}
 
 impl Image {
+    /// TestPlatform only. Use an anonymous zero-filled frame, never the
+    /// clipboard, desktop or a real review session.
+    #[cfg(feature = "ui-test-fixtures")]
+    pub fn synthetic(width: u32, height: u32) -> io::Result<Self> {
+        use std::os::windows::io::IntoRawHandle;
+        let frame = create(width, height, |_, _| Ok(()))?;
+        Self::open(ImageRef {
+            handle: frame.into_raw_handle() as usize,
+            width,
+            height,
+        })
+    }
+
     pub fn open(r: ImageRef) -> io::Result<Self> {
         if (r.handle as isize) <= 0 || r.handle & 3 != 0 {
             return Err(invalid());
