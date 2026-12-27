@@ -2,6 +2,7 @@
 use super::*;
 use gallery::{PDF_LIMIT, PDF_VOLUME};
 use platform_win::tr_format;
+mod width;
 const GROUP: usize = 6;
 
 struct Page {
@@ -13,6 +14,8 @@ pub(super) struct Review {
     start: usize,
     images: HashMap<u64, Tile>,
     loading: Option<gpui::Task<()>>,
+    offer_width: bool,
+    width: Option<width::State>,
 }
 
 #[derive(Clone, Copy)]
@@ -53,6 +56,9 @@ impl Review {
     }
 
     fn release(&mut self, cx: &mut App) {
+        if let Some(state) = self.width.take() {
+            state.release(cx);
+        }
         self.loading = None;
         for (_, image) in self.images.drain() {
             cx.drop_image(image, None);
@@ -86,7 +92,7 @@ impl Gallery {
         self.busy = true;
         w.focus(&self.focus, cx);
         cx.spawn(async move |this, cx| {
-            let pages = cx
+            let pages: Vec<Page> = cx
                 .background_spawn(async move {
                     items
                         .into_iter()
@@ -100,6 +106,8 @@ impl Gallery {
             let _ = this.update(cx, |this, cx| {
                 this.busy = false;
                 this.pdf = Some(Review {
+                    offer_width: pages.len() == 1 && gallery::WidthPages::eligible(&pages[0].item),
+                    width: None,
                     pages,
                     start: 0,
                     images: Default::default(),
@@ -243,6 +251,9 @@ impl Gallery {
 
     pub(super) fn pdf_panel(&self, cx: &Context<Self>) -> Div {
         let review = self.pdf.as_ref().unwrap();
+        if let Some(state) = &review.width {
+            return self.pages_panel(state, cx);
+        }
         let n = review.pages.len();
         let missing = review.pages.iter().filter(|p| !p.available).count();
         let group = review.start / GROUP + 1;
@@ -341,6 +352,9 @@ impl Gallery {
                         ))
                     }),
             )
+            .when(review.offer_width && review.pages[0].available, |d| {
+                d.child(self.pages_offer(&review.pages[0].item, cx))
+            })
             .child(note(if volumes > 1 {
                 "超过 50 页将分卷，文件名会追加 -01、-02 等序号。分卷不会覆盖已有文件。"
             } else {

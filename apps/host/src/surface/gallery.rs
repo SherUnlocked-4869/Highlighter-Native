@@ -433,6 +433,8 @@ pub fn listing(force: bool) -> Result<Listing, &'static str> {
 
 mod pdf_batch;
 pub use pdf_batch::{export_pdf, PdfFailure, PDF_LIMIT, PDF_VOLUME};
+mod pagination;
+pub use pagination::WidthPages;
 
 static WRITER: Mutex<()> = Mutex::new(());
 static PENDING: Mutex<Vec<(usize, JoinHandle<()>)>> = Mutex::new(Vec::new());

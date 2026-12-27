@@ -126,6 +126,35 @@ pub(super) fn encode(image: &Snapshot, out: impl Write + Seek) -> io::Result<()>
     doc.finish().map(|_| ())
 }
 
+/// A single vertical capture has a common physical width throughout. A
+/// short first segment must never force landscape or shrink later pages.
+pub(in crate::surface) fn paginated(
+    item: &gallery::Item,
+    ends: &[u32],
+    out: impl Write + Seek,
+) -> io::Result<usize> {
+    let mut doc = Document::new(out)?;
+    doc.paper = Some((595.28, 841.89));
+    let mut rows = item.rgb_input()?;
+    let mut start = 0;
+    for &end in ends {
+        if end <= start || end > item.height
+            || u64::from(end - start) * 59528 > u64::from(item.width) * 84189
+        {
+            return Err(io::ErrorKind::InvalidData.into());
+        }
+        doc.page(item.width, end - start, false, |encoder| {
+            for _ in start..end {
+                encoder.write_all(rows.next()?)?;
+            }
+            Ok(())
+        })?;
+        start = end;
+    }
+    rows.finish()?;
+    doc.finish()
+}
+
 pub(in crate::surface) fn history(
     items: &[gallery::Item],
     failed_page: &mut Option<usize>,
