@@ -6,7 +6,7 @@
 [CmdletBinding()]
 param(
     [switch]$AllowFetch,
-    [ValidateSet('Todo', 'Recording', 'QR', 'Search', 'Clipboard', 'Gallery', 'Inspection', 'Review', 'Shortcuts', 'All')]
+    [ValidateSet('Todo', 'Recording', 'QR', 'Search', 'Clipboard', 'Gallery', 'Inspection', 'Review', 'Shortcuts', 'Controls', 'All')]
     [string]$Suite = 'Todo'
 )
 
@@ -68,6 +68,7 @@ try {
     }
     if ($Suite -in 'Review', 'All') { $filters += 'review::fixture::' }
     if ($Suite -in 'Shortcuts', 'All') { $filters += 'home::recorder::diagnostics::fixture::' }
+    if ($Suite -in 'Controls', 'All') { $filters += 'home::controls::fixture::' }
     if ($Suite -in 'Recording', 'All') {
         $filters += 'home::recording::fixture::'
         $ffmpeg = (Get-Command ffmpeg.exe -CommandType Application -ErrorAction Stop | Select-Object -First 1).Source

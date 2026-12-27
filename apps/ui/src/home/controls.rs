@@ -1,5 +1,7 @@
 //! Shared controls for the main window and its embedded pages.
 use super::*;
+#[cfg(all(test, todo_view_tests))]
+mod fixture;
 mod slider;
 pub(super) use slider::RangeSlider;
 
