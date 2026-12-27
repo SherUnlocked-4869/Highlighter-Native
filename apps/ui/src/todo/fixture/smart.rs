@@ -85,4 +85,32 @@ fn smart_conditions_can_be_set_in_a_compact_dialog() {
         assert_eq!(p.rows.ids.len(), 3);
         assert!(p.board.smart_lists[0].rules[0].exclude);
     });
+    cx.simulate_resize(size(px(800.), px(450.)));
+    cx.run_until_parked();
+    let area = cx.debug_bounds("todo-task-area").unwrap();
+    let mut edge = area.left();
+    for label in [
+        "今日完成",
+        "只看星标",
+        "近 7 天（含逾期）",
+        "编辑智能清单",
+        "撤销上次操作",
+    ] {
+        let rect = cx.debug_bounds(label).unwrap();
+        assert!(
+            rect.left() >= edge - px(1.)
+                && rect.size.width >= px(25.)
+                && rect.right() <= area.right() + px(1.),
+            "{label} {rect:?} {area:?}"
+        );
+        edge = rect.right();
+    }
+    click(cx, "只看星标");
+    cx.update(|_, cx| assert!(page.read(cx).rows.ids.is_empty()));
+    click(cx, "清除筛选");
+    cx.update(|_, cx| {
+        let p = page.read(cx);
+        assert!(p.smart.is_some() && !p.filter.star);
+        assert_eq!(p.rows.ids.len(), 3);
+    });
 }

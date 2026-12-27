@@ -32,6 +32,18 @@ fn query_controls_stay_in_the_workbench_and_open_two_months_without_reflow() {
         set_month(&page, cx);
         let area = cx.debug_bounds("todo-task-area").unwrap();
         let fields = cx.debug_bounds("todo-query-fields").unwrap();
+        let mut edge = cx.debug_bounds("今日完成").unwrap().right();
+        for label in ["只看星标", "近 7 天（含逾期）"] {
+            let b = cx.debug_bounds(label).unwrap();
+            assert!(
+                b.left() >= edge
+                    && b.top() >= area.bottom()
+                    && b.right() <= area.right() + px(1.)
+                    && b.bottom() <= px(height),
+                "{width} {label} {b:?} {area:?}"
+            );
+            edge = b.right();
+        }
         for selector in [
             "query-keyword",
             "标签",
@@ -76,6 +88,72 @@ fn query_controls_stay_in_the_workbench_and_open_two_months_without_reflow() {
             assert!(p.filter.due_range.is_none() && p.menu.is_none());
         });
     }
+}
+
+#[test]
+fn quick_filters_keep_overdue_and_six_more_days_and_round_trip_together() {
+    fixture();
+    let today = day(now());
+    {
+        let mut b = Board::default();
+        let list = b.add_list("时间边界", 1).unwrap();
+        for (title, due, star) in [
+            ("上周", Some((today - 8) * 1440), true),
+            ("今日", Some(today * 1440), false),
+            ("第七天", Some((today + 7) * 1440 - 1), true),
+            ("第八天", Some((today + 7) * 1440), true),
+            ("无截止", None, true),
+        ] {
+            b.add(Task {
+                title: title.into(),
+                due,
+                star,
+                list,
+                ..Default::default()
+            })
+            .unwrap();
+        }
+        *LOCAL.lock().unwrap() = b;
+    }
+    let mut app = TestAppContext::single();
+    let (page, cx) = panel(&mut app, Surface::Main);
+    cx.simulate_resize(size(px(1000.), px(830.)));
+    let ids = |cx: &mut VisualTestContext| {
+        let mut ids = cx.update(|_, cx| page.read(cx).rows.ids.clone());
+        ids.sort_unstable();
+        ids
+    };
+    click(cx, "近 7 天（含逾期）");
+    assert_eq!(ids(cx), [2, 3, 4]);
+    click(cx, "只看星标");
+    assert_eq!(ids(cx), [2, 4]);
+    click(cx, "近 7 天（含逾期）");
+    assert_eq!(ids(cx), [2, 4, 5, 6]);
+    click(cx, "只看星标");
+    assert_eq!(ids(cx).len(), 5);
+    click(cx, "时间边界");
+    click(cx, "近 7 天（含逾期）");
+    click(cx, "只看星标");
+    click(cx, "更多操作");
+    click(cx, "保存当前筛选");
+    cx.simulate_input("近期星标");
+    click(cx, "保存");
+    click(cx, "清除筛选");
+    assert_eq!(ids(cx).len(), 5);
+    cx.update(|_, cx| assert_eq!(page.read(cx).filter.list, Some(1)));
+    click(cx, "更多操作");
+    click(cx, "常用筛选");
+    click(cx, "近期星标");
+    assert_eq!(ids(cx), [2, 4]);
+    click(cx, "日历");
+    assert_eq!(ids(cx), [2, 4]);
+    click(cx, "列表");
+    click(cx, "取消星标");
+    assert_eq!(ids(cx).len(), 1);
+    click(cx, "撤销上次操作");
+    assert_eq!(ids(cx), [2, 4]);
+    click(cx, "清除筛选");
+    assert_eq!(ids(cx).len(), 5);
 }
 
 #[test]

@@ -207,7 +207,7 @@ impl Page {
             )
     }
 
-    fn status(&self, l: Layout, cx: &Context<Self>) -> Div {
+    fn status(&self, l: Layout, width: f32, cx: &Context<Self>) -> Div {
         let footer = row()
             .flex_none()
             .py(px(if l.dense { 3. } else { 6. }))
@@ -230,10 +230,7 @@ impl Page {
                     ),
             )
             .child(fill())
-            .when(self.filter.star, |d| d.child(muted(tr("星标"))))
-            .when(self.filter.week, |d| {
-                d.child(muted(tr("近 7 天（含逾期）")))
-            })
+            .child(self.quick_filters(width, cx))
             .when_some(
                 self.smart
                     .and_then(|id| self.board.smart_lists.iter().find(|s| s.id == id)),
@@ -305,15 +302,16 @@ impl Page {
             };
         }
         let rail = self.rail_width(l);
+        let width = l.width - if rail > 0. { rail + 12. } else { 0. };
         let content = column()
             .flex_1()
             .h_full()
-            .child(self.queries(l.width - if rail > 0. { rail + 12. } else { 0. }, cx))
+            .child(self.queries(width, cx))
             .when(self.agenda.open, |d| {
                 d.child(self.agenda_bar(l, cx).mt(px(6.)))
             })
             .child(area)
-            .child(self.status(l, cx));
+            .child(self.status(l, width, cx));
         column().size_full().child(self.header(l, cx)).child(
             row()
                 .flex_1()

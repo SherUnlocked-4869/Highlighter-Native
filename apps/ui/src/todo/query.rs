@@ -33,8 +33,8 @@ pub(super) struct Query {
 }
 
 impl Page {
-    // The list is navigation context. Only the fields above the tasks
-    // (including star/week from a legacy saved query) are cleared here.
+    // The selected list is navigation context. Clear both the four text/date
+    // conditions and the two live switches without losing the current list.
     pub(super) fn has_query(&self) -> bool {
         let f = &self.filter;
         !f.query.is_empty()
@@ -59,6 +59,57 @@ impl Page {
         } else if self.smart.is_some() {
             self.reset_filters(w, cx);
         }
+        w.focus(&self.focus, cx);
+    }
+
+    pub(super) fn quick_filters(&self, width: f32, cx: &Context<Self>) -> Div {
+        let short = width < if self.smart.is_some() { 660. } else { 510. };
+        let c = colors();
+        let toggle = |id: &'static str, label: &'static str, compact: &'static str, active| {
+            let full = tr(label);
+            check_button(id, if short { compact } else { label }, active)
+                .h(px(27.))
+                .px(px(5.))
+                .gap(px(4.))
+                .flex_none()
+                .aria_label(full)
+                .debug_selector(|| label.into())
+                .when(active, |d| {
+                    d.bg(rgb(c.selected)).text_color(rgb(c.selected_ink))
+                })
+                .when(short, |d| {
+                    d.tooltip(move |_, cx| cx.new(|_| crate::panel_chrome::Hint(full)).into())
+                })
+        };
+        row()
+            .flex_none()
+            .gap(px(3.))
+            .child(
+                toggle("query-star", "只看星标", "星标", self.filter.star).on_click(cx.listener(
+                    |this, _, w, cx| {
+                        this.filter.star ^= true;
+                        this.refresh_query(w, cx);
+                    },
+                )),
+            )
+            .child(
+                toggle(
+                    "query-week",
+                    "近 7 天（含逾期）",
+                    "7 天及逾期",
+                    self.filter.week,
+                )
+                .on_click(cx.listener(|this, _, w, cx| {
+                    this.filter.week ^= true;
+                    this.refresh_query(w, cx);
+                })),
+            )
+    }
+
+    fn refresh_query(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        self.menu = None;
+        self.rows.folded.clear();
+        self.refresh(false, cx);
         w.focus(&self.focus, cx);
     }
 
@@ -210,9 +261,7 @@ impl Page {
             RangeField::Created => self.filter.created_range = value,
         }
         self.query.start = None;
-        self.menu = None;
-        self.refresh(false, cx);
-        w.focus(&self.focus, cx);
+        self.refresh_query(w, cx);
     }
 
     fn pick_range(

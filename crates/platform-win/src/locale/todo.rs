@@ -331,6 +331,7 @@ pub(super) fn lookup(key: &str) -> Option<(&'static str, &'static str)> {
         "排序" => ("Sort", "排序"),
         "只看星标" => ("Starred only", "只看星號"),
         "近 7 天（含逾期）" => ("Next 7 days + overdue", "近 7 天（含逾期）"),
+        "7 天及逾期" => ("7d + overdue", "7 天及逾期"),
         "按清单筛选" => ("Filter by list", "依清單篩選"),
         "常用筛选" => ("Saved filters", "常用篩選"),
         "保存当前筛选" => ("Save filter", "儲存目前篩選"),
