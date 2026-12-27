@@ -55,6 +55,14 @@ fn volume_key(volume: u32) -> &'static str {
     }
 }
 struct AnalysisCancel(Arc<AtomicBool>);
+impl AnalysisCancel {
+    // Read the user's cancellation decision while the guard is still alive.
+    // A late result must not consume the newer job's cancellation guard.
+    fn take_cancelled(slot: &mut Option<Self>, token: &Arc<AtomicBool>) -> Option<bool> {
+        let guard = slot.take_if(|guard| Arc::ptr_eq(&guard.0, token))?;
+        Some(guard.0.load(Ordering::Acquire))
+    }
+}
 impl Drop for AnalysisCancel {
     fn drop(&mut self) {
         self.0.store(true, Ordering::Release);
@@ -1079,15 +1087,10 @@ impl Page {
                 let Some(p) = this.player.as_mut().filter(|p| p.target.id == id) else {
                     return;
                 };
-                if !p
-                    .idle_cancel
-                    .as_ref()
-                    .is_some_and(|c| Arc::ptr_eq(&c.0, &cancel))
-                {
+                let Some(cancelled) = AnalysisCancel::take_cancelled(&mut p.idle_cancel, &cancel)
+                else {
                     return;
-                }
-                let cancelled = cancel.load(Ordering::Acquire);
-                p.idle_cancel = None;
+                };
                 p.idle_task = None;
                 if cancelled {
                     p.idle_note = Some("已取消分析".into());

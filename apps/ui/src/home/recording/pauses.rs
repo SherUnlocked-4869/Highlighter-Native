@@ -130,17 +130,15 @@ impl Page {
                 })
                 .await;
             let _ = this.update(cx, |this, cx| {
-                let Some(p) = this.player.as_mut().filter(|p| {
-                    p.target == target
-                        && p.idle_cancel
-                            .as_ref()
-                            .is_some_and(|c| Arc::ptr_eq(&c.0, &cancel))
-                }) else {
+                let Some(p) = this.player.as_mut().filter(|p| p.target == target) else {
                     return;
                 };
-                p.idle_cancel = None;
+                let Some(cancelled) = AnalysisCancel::take_cancelled(&mut p.idle_cancel, &cancel)
+                else {
+                    return;
+                };
                 p.idle_task = None;
-                if cancel.load(Ordering::Acquire) {
+                if cancelled {
                     p.idle_note = Some("已取消分析".into());
                 } else if before != input(p) || !ready(p) || this.status.active() {
                     p.idle_note = Some(changed().into());
@@ -231,16 +229,15 @@ impl Page {
                 .background_spawn(async move { source.hold_if_current(&path) })
                 .await;
             let _ = this.update(cx, |this, cx| {
-                let Some(p) = this.player.as_mut().filter(|p| {
-                    p.idle_cancel
-                        .as_ref()
-                        .is_some_and(|c| Arc::ptr_eq(&c.0, &token))
-                }) else {
+                let Some(p) = this.player.as_mut() else {
                     return;
                 };
-                p.idle_cancel = None;
+                let Some(cancelled) = AnalysisCancel::take_cancelled(&mut p.idle_cancel, &token)
+                else {
+                    return;
+                };
                 p.idle_task = None;
-                if token.load(Ordering::Acquire) {
+                if cancelled {
                     p.idle_note = Some("已取消分析".into());
                 } else if let Err(reason) = &guard {
                     p.idle_note = Some((*reason).into());
@@ -420,6 +417,24 @@ impl Page {
                     )),
                 ),
         )
+    }
+}
+
+#[test]
+fn cancelled_is_captured_before_guard_cleanup_and_stale_jobs_leave_the_slot_intact() {
+    for cancelled in [false, true] {
+        let current = Arc::new(AtomicBool::new(false));
+        let stale = Arc::new(AtomicBool::new(false));
+        let mut slot = Some(AnalysisCancel(current.clone()));
+        assert_eq!(AnalysisCancel::take_cancelled(&mut slot, &stale), None);
+        assert!(slot.is_some() && !current.load(Ordering::Acquire));
+        current.store(cancelled, Ordering::Release);
+        assert_eq!(
+            AnalysisCancel::take_cancelled(&mut slot, &current),
+            Some(cancelled)
+        );
+        assert!(slot.is_none() && current.load(Ordering::Acquire));
+        assert_eq!(AnalysisCancel::take_cancelled(&mut slot, &current), None);
     }
 }
 
