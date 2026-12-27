@@ -120,8 +120,14 @@ impl Board {
             }
         }
         for t in &self.tasks {
+            // Only an active task with unmet dependencies or a future start
+            // can change readiness. Inactive rows never receive unlocks.
+            let started = t.start.is_none_or(|s| s <= at);
+            if !t.active() || (t.deps.is_empty() && started) {
+                continue;
+            }
             let row = rows.get_mut(&t.id).unwrap();
-            row.ready &= row.blocks == 0 && t.start.is_none_or(|s| s <= at);
+            row.ready = row.blocks == 0 && started;
             if !row.ready {
                 row.unlocks = 0;
             }
@@ -725,6 +731,26 @@ mod tests {
         assert!(b.waiting(3, 1438).contains("23:59"));
         assert!(!b.waiting(3, 1439).contains("23:59"));
         assert_eq!(b.blocked_by(3), vec![1]);
+    }
+
+    #[test]
+    fn independent_parents_keep_unlocks_only_after_their_start_and_while_active() {
+        let mut board = Board::default();
+        board.tasks.push(Task { id: 2, deps: vec![1], ..Default::default() });
+        board.tasks.push(Task { id: 1, start: Some(10), ..Default::default() });
+        let early = board.statuses(9);
+        assert!(!early[&1].ready && early[&1].unlocks == 0 && !early[&2].ready);
+        let due = board.statuses(10);
+        assert!(due[&1].ready && due[&1].unlocks == 1 && !due[&2].ready);
+        board.tasks[1].done = Some(11);
+        let done = board.statuses(11);
+        assert_eq!(done[&1], TaskStatus::default());
+        assert!(done[&2].ready);
+        board.tasks[1].done = None;
+        board.tasks[1].trash = Some(12);
+        let trash = board.statuses(12);
+        assert_eq!(trash[&1], TaskStatus::default());
+        assert!(trash[&2].ready);
     }
 
     #[test]
