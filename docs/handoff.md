@@ -4,15 +4,21 @@
 
 ## 新会话从这里接手
 
-<a id="github-first-three-20261227"></a>
-**2026-12-27 · GitHub 调研前三批 28 项均已接入本地源码，尚未制包。** 先提交[总计划与分项设计](github-exploration-20261227/development-plan.md)，再并行开发。产品源码截至 `35b2aa438585`。已覆盖表格保值、识字和二维码，搜索文件篮和 JSON 原文，剪贴板比较、待办时间和翻译核对，截图分页、拼图、取色与测距，以及录屏联合停顿和两种时间视图等。主窗 Ctrl+K 可搜索相关入口。[28 项使用与复验](github-exploration-20261227/validation.md) · [离线样本](github-exploration-20261227/samples.html) · [合并检查](progress.md#github-first-three-20261227)
+<a id="latest-build"></a>
+<a id="setup-0949"></a>
+**2026-12-27 18:58 · 0.9.4.9 已制包，用户自行安装。** [Windows x64 安装包](../dist/history/0.9.4-20261227.1856.00009/Highlighter-Native-Setup-0.9.4-x64.exe) · [SHA-256](../dist/history/0.9.4-20261227.1856.00009/Highlighter-Native-Setup-0.9.4-x64.exe.sha256) · [构建清单](../dist/history/0.9.4-20261227.1856.00009/build.json)。构建号 **`20261227.1856.00009`**，制包源码 `573ef868f0f8`。未签名，可手选安装目录。包含下方 28 项和原清单「已完成」分组。[制包与升级模拟](progress.md#github-setup-20261227)
 
-**交付范围**　最近归档安装包仍为 [0.9.4.8](#latest-build)，不含本轮及下方原清单「已完成」分组。Debug 和 Release 的库及二进制测试各通过 1,215 项，GPUI 模拟交互 145 项、FFmpeg 合成音视频 8 项通过。未启动产品或实机验收。优先记录用户实际安装的构建号和反馈，后续按明确交付要求制包，不自行安装。
+升级前先保存标注、白板、长图和草稿，结束录制。安装向导会请求已运行的 Native 退出。请在「设置 → 关于与更新」确认完整构建号。尚未安装、启动产品或进行实机验收。FFmpeg 和 Everything 仍需另行提供。
+
+<a id="github-first-three-20261227"></a>
+**2026-12-27 · GitHub 调研前三批 28 项已纳入 0.9.4.9。** 先提交[总计划与分项设计](github-exploration-20261227/development-plan.md)，再并行开发。产品源码截至 `35b2aa438585`。已覆盖表格保值、识字和二维码，搜索文件篮和 JSON 原文，剪贴板比较、待办时间和翻译核对，截图分页、拼图、取色与测距，以及录屏联合停顿和两种时间视图等。主窗 Ctrl+K 可搜索相关入口。[28 项使用与复验](github-exploration-20261227/validation.md) · [离线样本](github-exploration-20261227/samples.html) · [合并检查](progress.md#github-first-three-20261227)
+
+**离线验证**　Debug 和 Release 的库及二进制测试各通过 1,215 项，GPUI 模拟交互 145 项、FFmpeg 合成音视频 8 项通过。以上为制包前的源码验证。优先记录用户实际安装的构建号和反馈。
 
 <a id="todo-list-completions-20261227"></a>
-**2026-12-27 · 待办原清单新增「已完成」分组，尚未制包。** 用户反馈勾选后在原清单找不到任务。0.9.4.8 之后的源码在列表底部按完成时间显示记录，可收起、定位、查看详情和重新打开。侧栏「已完成」和底栏「今日完成」仍可用。[待办交接](todo/handoff.md#list-completions) · [开发与验证](progress.md#todo-list-completions-20261227) · [待实机复验](todo/validation.md#todo-list-completions-20261227)
+**2026-12-27 · 待办原清单新增「已完成」分组，已纳入 0.9.4.9。** 用户反馈勾选后在原清单找不到任务。0.9.4.8 之后的源码在列表底部按完成时间显示记录，可收起、定位、查看详情和重新打开。侧栏「已完成」和底栏「今日完成」仍可用。[待办交接](todo/handoff.md#list-completions) · [开发与验证](progress.md#todo-list-completions-20261227) · [待实机复验](todo/validation.md#todo-list-completions-20261227)
 
-<a id="latest-build"></a>
+<a id="setup-0948"></a>
 <a id="todo-transfer-feedback-20261227"></a>
 **2026-12-27 14:41 · 0.9.4.8 待办转入修复版已制包，用户自行安装。** [Windows x64 安装包](../dist/history/0.9.4-20261227.1437.00008/Highlighter-Native-Setup-0.9.4-x64.exe) · [SHA-256](../dist/history/0.9.4-20261227.1437.00008/Highlighter-Native-Setup-0.9.4-x64.exe.sha256) · [构建清单](../dist/history/0.9.4-20261227.1437.00008/build.json)。构建号 **`20261227.1437.00008`**，源码 `86f641d91a7b`。未签名，可手选安装目录。[制包核验](progress.md#todo-transfer-setup-20261227)
 
@@ -679,7 +685,7 @@
 
 ## 后续优先级
 
-**12 月 27 日调研和开发。** [161 个 GitHub 项目与 55 项建议](github-exploration-20261227/README.md) · [离线筛选](github-exploration-20261227/index.html) · [六个交互示例](github-exploration-20261227/lab.html) · [隔离复核](github-exploration-20261227/evidence.md)。调研基线 `6a56739`，开发基线 `1e6a316`。[前三批 28 项](#github-first-three-20261227)已有源码与离线验证。第四、五批仍是研究建议。新反馈先核对实际构建，不把旧包与未制包源码混在一起。
+**12 月 27 日调研和开发。** [161 个 GitHub 项目与 55 项建议](github-exploration-20261227/README.md) · [离线筛选](github-exploration-20261227/index.html) · [六个交互示例](github-exploration-20261227/lab.html) · [隔离复核](github-exploration-20261227/evidence.md)。调研基线 `6a56739`，开发基线 `1e6a316`。[前三批 28 项](#github-first-three-20261227)已纳入 [0.9.4.9](#setup-0949)。第四、五批仍是研究建议。新反馈先核对实测构建号。
 
 **先看[五批 21 项的源码进度](experience-20261226/development-plan.md#status)和[未确认项](experience-20261226/validation.md)，最近安装包以[交付记录](#latest-build)的完整构建号为准。** [12 月 25 日计划](experience-20261225/development-plan.md)与[12 月 24 日计划](experience-20261224/development-plan.md#status)保留作历史对照。 历史构建 `20261220.1313.00005` 含首屏高清缓存优先加载、高清缩略图持久化与同步清理、截图历史预览优化、首次复制前的划词修复和 A 至 D 四批改动。先读 [AGENTS.md](../AGENTS.md)，查看 `git status --short --branch` 和 `git log -5 --oneline`，保留已有改动。按用户最新指令和实际安装的构建优先处理新反馈。
 

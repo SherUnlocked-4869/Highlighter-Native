@@ -12,7 +12,9 @@ Windows 11 x64 桌面应用，使用 Rust、GPUI 和 Win32 重写 Highlighter。
 
 从截图历史点「编辑」，新增标注后按 Ctrl+S 保存。再编辑时可选中这些标注。旧图已合成的笔迹不能拆开。含遮挡、马赛克或越界文字的修订只保留合成图，原图及旧版本仍可能含敏感内容。分享图片请用复制、另存或批量导出。
 
-**本次新增**　待办清单支持托盘快记、识字转入、前置任务、桌面小窗与到点提醒。见[使用与验收示例](docs/todo/validation.md)。
+**0.9.4.9 已制包**　包含[前三批 28 项改进](docs/github-exploration-20261227/validation.md)和[原清单的「已完成」分组](docs/todo/validation.md#todo-list-completions-20261227)。可在主窗按 Ctrl+K 搜索「文件篮」「按宽分页」「比较文本」等入口。[构建校验](docs/progress.md#github-setup-20261227) · [离线复验样本](docs/github-exploration-20261227/samples.html)
+
+**待办清单**　支持托盘快记、识字转入、前置任务、桌面小窗与到点提醒。见[使用与验收示例](docs/todo/validation.md)。
 
 **近期改进**　截图历史选两张即可对比，长截图暂停后可撤回上一段。剪贴板可按时间和来源筛选，托盘可按应用暂停自动划词。表格识别可框选复制，录屏标记可整理成 Markdown 与配图。
 

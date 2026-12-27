@@ -95,7 +95,7 @@
 
 **[Setup 0.9.4.8](progress.md#todo-transfer-setup-20261227) 已制包，待实机复验**　转入窗口也使用悬浮清单。AI 区分可做与截止，遇到明确停服时段且模型返回空清单时可提供本机建议。手动、AI、文件草稿都能逐项勾选和搜索前置。第 09 项恢复星标和含逾期的近七天开关。「今日完成」直达当天完成明细。[开发记录](progress.md#todo-transfer-feedback-20261227)
 
-**[原清单的「已完成」分组](todo/validation.md#todo-list-completions-20261227) 已实现，尚未制包**　勾选后仍可在原清单下方查看、搜索和重新打开任务。长清单可从完成提示直接定位。保留侧栏「已完成」和底栏「今日完成」。[开发记录](progress.md#todo-list-completions-20261227)
+**[原清单的「已完成」分组](todo/validation.md#todo-list-completions-20261227) 已纳入 [Setup 0.9.4.9](progress.md#github-setup-20261227)**　勾选后仍可在原清单下方查看、搜索和重新打开任务。长清单可从完成提示直接定位。保留侧栏「已完成」和底栏「今日完成」。[开发记录](progress.md#todo-list-completions-20261227) · [时间、重复与截图关联](todo/validation.md#task-review-20261227)
 
 **暂缓**　插件市场、番茄钟和习惯打卡。先完善随手记录、梳理先后和按时完成的体验。
 

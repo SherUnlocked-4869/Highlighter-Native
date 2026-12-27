@@ -1,5 +1,16 @@
 # 开发进度 · Windows 11 x64
 
+<a id="github-setup-20261227"></a>
+## 2026-12-27 18:58 · 0.9.4.9 调研前三批及原清单「已完成」分组
+
+[Windows x64 安装包](../dist/history/0.9.4-20261227.1856.00009/Highlighter-Native-Setup-0.9.4-x64.exe) · [SHA-256](../dist/history/0.9.4-20261227.1856.00009/Highlighter-Native-Setup-0.9.4-x64.exe.sha256) · [构建清单](../dist/history/0.9.4-20261227.1856.00009/build.json)。构建号 `20261227.1856.00009`，制包源码 `573ef868f0f8`，输入状态 `clean`。共 38,057,172 字节，SHA-256 为 `c2576bbac1f3f283404641485041e7c2249b04b5efa06edad44bb4498db8acdc`。
+
+- **范围**　包括[前三批 28 项](#github-first-three-20261227)与[原清单「已完成」分组](#todo-list-completions-20261227)。保留手选安装目录。制包前核对并保留 [0.9.4.8](#todo-transfer-setup-20261227) 下载件、历史归档及校验文件。
+- **构建**　`tools/setup/test-build-info.ps1` 通过。`tools/setup/build.ps1 -VerifyPayload` 锁定依赖离线构建，17 项文件哈希一致。7-Zip 完整性测试通过，安装器、主窗、宿主的文件版本和构建标识一致。常规下载件与归档大小、SHA-256 及校验文件分别相同。
+- **独立复核**　另行解包，5 个 x64 程序与 Release 输出逐字节相同。核对图标、使用说明、LICENSE、GPUI 许可、3 个 OCR 模型和 ONNX Runtime 及其声明。重新生成的第三方声明与包内相同，覆盖 294 个第三方 Rust 包、214 份去重文本。电量读取器源码 ZIP 的 142 个文件均与输入相符。抽查 17 个新入口的程序字符串与使用说明，未启动产品。
+- **升级模拟**　`tools/setup/test-host-exit.py` 的 29 个场景全部通过。另以旧包宿主的 0.9.4.8 版本资源代替测试版本号，复查录制中、未知零响应、待办草稿、多类草稿、写入未完成和同意退出 6 个场景，均通过。只运行隔离的测试进程，旧宿主仅供读取版本。
+- **待用户确认**　未签名，未安装、启动产品、推送或进行实机验收。升级前保存工作并结束录制。安装后可用[离线样本](github-exploration-20261227/samples.html)、[逐项清单](github-exploration-20261227/validation.md)和[原清单复验](todo/validation.md#todo-list-completions-20261227)核对功能。FFmpeg 与 Everything 不随包提供。
+
 <a id="github-first-three-20261227"></a>
 ## 2026-12-27 · GitHub 调研前三批 28 项
 
@@ -12,7 +23,7 @@
 
 **验证**　产品源码 `35b2aa438585`。全目标编译检查与 Release 构建通过。Debug 1,215 通过、35 默认忽略，Release 1,215 通过、38 默认忽略，失败均为 0。另测 GPUI 145 项和 Release 合成音视频 8 项，均通过。启动产品的两组集成测试只编译。Clippy 162 条不同警告均未定位到增改行。新增 68 个 Rust 文件格式检查通过，40 个既有文件仍有格式差异。详见[范围、可选测试与限制](github-exploration-20261227/validation.md#合并验证)。
 
-**交付**　未改版本、制包、安装、启动产品、访问设备、调用真实模型或推送。最近[安装包 0.9.4.8](#todo-transfer-setup-20261227)早于本轮和下方的原清单改动。已补[操作说明](tools-guide.txt)与[离线实机复验样本](github-exploration-20261227/samples.html)。新构建的真实输入、性能与界面效果均待确认。
+**交付**　实现后已纳入 [0.9.4.9](#github-setup-20261227)。未访问设备或调用真实模型。已补[操作说明](tools-guide.txt)与[离线实机复验样本](github-exploration-20261227/samples.html)。新构建的真实输入、性能与界面效果均待确认。
 
 <a id="todo-list-completions-20261227"></a>
 ## 2026-12-27 · 原清单保留已完成任务
@@ -25,7 +36,7 @@
 
 **离线验证**　合成数据通过 [GPUI TestPlatform](../tools/test-todo-ui.ps1) 88 项。锁定依赖的工作区 `cargo test --workspace --lib --bins` 通过 1,051 项，失败 0 项，忽略 33 项。其中 `todo::` 单元测试通过 146 项。工作区全部目标的 `cargo check` 和 `cargo clippy --no-deps` 退出成功，166 条警告的主定位均在本次改动文件之外。11 个 Rust 文件通过 Rustfmt，`git diff --check` 通过。
 
-**交付状态**　0.9.4.8 之后的本地源码，未制包、安装、启动产品或做实机验收。[待办交接](todo/handoff.md#list-completions) · [待用户复验](todo/validation.md#todo-list-completions-20261227)
+**交付状态**　已纳入 [0.9.4.9](#github-setup-20261227)，安装和实机复验由用户完成。[待办交接](todo/handoff.md#list-completions) · [待用户复验](todo/validation.md#todo-list-completions-20261227)
 
 <a id="todo-transfer-setup-20261227"></a>
 ## 2026-12-27 14:41 · 0.9.4.8 待办转入修复版
