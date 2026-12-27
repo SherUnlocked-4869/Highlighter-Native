@@ -152,6 +152,80 @@ fn empty_ai_list_uses_only_checked_notice_text_for_uncommitted_local_suggestions
 }
 
 #[test]
+fn a_short_window_can_keep_only_the_restart_check_and_revisit_the_source() {
+    let mut app = TestAppContext::single();
+    let notice = "演示机房维护，今天17:00至明天12:00，测试服务不可用";
+    let (_, cx) = open(&mut app, notice);
+    cx.simulate_resize(size(px(436.), px(360.)));
+    click(cx, "AI 分析");
+    let body = cx.debug_bounds("conversion-body").unwrap();
+    for label in [
+        "local-notice-drafts",
+        "选择第 1 项",
+        "选择第 2 项",
+        "ai-title",
+    ] {
+        let b = cx.debug_bounds(label).unwrap();
+        assert!(body.contains(&b.center()), "{label} {body:?} {b:?}");
+    }
+    click(cx, "选择第 1 项");
+    click(cx, "核对原文");
+    click(cx, "返回清单");
+    assert!(cx.debug_bounds("local-notice-drafts").is_some());
+    assert_eq!(&*SENT.lock().unwrap(), &[notice]);
+    click(cx, "创建 1 项");
+    let b = load().unwrap();
+    assert_eq!(b.tasks.len(), 4);
+    assert_eq!(
+        b.tasks[0].start,
+        parse_time("2030-05-15 12:00", false).unwrap()
+    );
+    assert!(b.tasks[0].due.is_none() && b.tasks[0].remind.is_none());
+}
+
+#[test]
+fn deselecting_a_prerequisite_does_not_delete_a_link_or_lose_edits() {
+    let mut app = TestAppContext::single();
+    let (_, cx) = open(&mut app, "先确认，然后通知采购");
+    click(cx, "AI 分析");
+    input_text(cx, "ai-title", "先确认");
+    click(cx, "选择第 1 项");
+    click(cx, "创建 2 项");
+    assert!(cx.debug_bounds("conversion-error").is_some());
+    assert_eq!(load().unwrap().tasks.len(), 3);
+    click(cx, "选择第 1 项");
+    click(cx, "选择第 3 项");
+    click(cx, "删除第 3 项");
+    click(cx, "新增待办");
+    assert!(cx.debug_bounds("创建 3 项").is_some());
+    click(cx, "选择第 3 项");
+    click(cx, "创建 2 项");
+    let b = load().unwrap();
+    assert_eq!(b.tasks.len(), 5);
+    assert_eq!(b.tasks[0].title, "先确认");
+    assert_eq!(b.tasks[1].deps, [b.tasks[0].id]);
+}
+
+#[test]
+fn manual_draft_selection_is_independent_of_checked_source_lines() {
+    let mut app = TestAppContext::single();
+    let (_, cx) = open(&mut app, "未选原文\n核对附件\n另行处理");
+    click(cx, "选择第 1 行");
+    click(cx, "逐行拆分");
+    click(cx, "手动整理");
+    click(cx, "选择第 2 项");
+    click(cx, "选择第 1 项");
+    click(cx, "创建 0 项");
+    assert_eq!(load().unwrap().tasks.len(), 3);
+    click(cx, "选择第 1 项");
+    click(cx, "创建 1 项");
+    assert!(SENT.lock().unwrap().is_empty());
+    let b = load().unwrap();
+    assert_eq!(b.tasks.len(), 4);
+    assert_eq!(b.tasks[0].title, "核对附件");
+}
+
+#[test]
 fn a_blank_result_never_replaces_prior_edits_or_converts_unrelated_text() {
     let mut app = TestAppContext::single();
     let (_, cx) = open(&mut app, "演示机房已巡检完毕");

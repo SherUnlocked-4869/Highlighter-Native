@@ -14,7 +14,6 @@ pub(super) struct Origin {
 struct FileReview {
     notice: String,
     origins: HashMap<u64, Origin>,
-    excluded: HashSet<u64>,
 }
 
 pub(super) struct Review {
@@ -27,6 +26,9 @@ pub(super) struct Review {
     pub scroll: UniformListScrollHandle,
     pub links: Option<Vec<u64>>,
     pub notice: Option<String>,
+    // Draft IDs are stable across title edits and row deletion. Checking a
+    // result is independent of which source lines were sent for analysis.
+    excluded: HashSet<u64>,
     file: Option<FileReview>,
 }
 
@@ -61,6 +63,7 @@ impl Review {
             scroll: UniformListScrollHandle::new(),
             links: None,
             notice: None,
+            excluded: HashSet::new(),
             file: None,
         };
         review.load(0, w, cx);
@@ -75,13 +78,13 @@ impl Review {
         let mut file = FileReview {
             notice: preview.notice,
             origins: HashMap::with_capacity(preview.rows.len()),
-            excluded: HashSet::new(),
         };
+        let mut excluded = HashSet::new();
         let mut tasks = Vec::with_capacity(preview.rows.len());
         for row in preview.rows {
             let id = row.task.id;
             if !row.checked {
-                file.excluded.insert(id);
+                excluded.insert(id);
             }
             file.origins.insert(
                 id,
@@ -94,6 +97,7 @@ impl Review {
         }
         let mut review = Self::new(tasks, w, cx);
         review.file = Some(file);
+        review.excluded = excluded;
         review
     }
 
@@ -129,13 +133,11 @@ impl Review {
     }
 
     pub fn checked(&self, id: u64) -> bool {
-        self.file
-            .as_ref()
-            .is_none_or(|file| !file.excluded.contains(&id))
+        !self.excluded.contains(&id)
     }
 
     pub fn selected_count(&self) -> usize {
-        self.board.tasks.len() - self.file.as_ref().map_or(0, |file| file.excluded.len())
+        self.board.tasks.len() - self.excluded.len()
     }
 
     pub fn selected_tasks(&self) -> Result<Vec<Task>, String> {
@@ -272,11 +274,8 @@ impl Import {
                 let Some(i) = rows.iter().position(|r| r.id == id) else {
                     return;
                 };
-                if matches!(edit, RowEdit::Check(_))
-                    && let Some(file) = review.file.as_mut()
-                    && !file.excluded.remove(&id)
-                {
-                    file.excluded.insert(id);
+                if matches!(edit, RowEdit::Check(_)) && !review.excluded.remove(&id) {
+                    review.excluded.insert(id);
                 }
                 i
             }
@@ -298,8 +297,8 @@ impl Import {
                     return;
                 };
                 rows.remove(i);
+                review.excluded.remove(&id);
                 if let Some(file) = review.file.as_mut() {
-                    file.excluded.remove(&id);
                     file.origins.remove(&id);
                 }
                 let mut n = 0;

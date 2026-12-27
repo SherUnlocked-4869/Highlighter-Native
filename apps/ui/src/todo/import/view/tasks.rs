@@ -190,40 +190,36 @@ impl Import {
         let label = platform_win::tr_format!("编辑第 {} 项", "Edit task {}", "編輯第 {} 項", i + 1);
         let delete =
             platform_win::tr_format!("删除第 {} 项", "Delete task {}", "刪除第 {} 項", i + 1);
+        let select =
+            platform_win::tr_format!("选择第 {} 项", "Select task {}", "選擇第 {} 項", i + 1);
         row()
             .w_full()
             .h(px(51.))
             .gap(px(3.))
             .pr(px(3.))
             .when(active, |d| d.bg(rgb(c.selected)))
-            .when(review.is_file(), |d| {
-                let label = platform_win::tr_format!(
-                    "选择第 {} 项",
-                    "Select task {}",
-                    "選擇第 {} 項",
-                    i + 1
-                );
-                d.child(
-                    tap(("file-check", id), label)
-                        .flex_none()
-                        .px_0()
-                        .w(px(28.))
-                        .justify_center()
-                        .aria_toggled(if checked {
-                            Toggled::True
-                        } else {
-                            Toggled::False
-                        })
-                        .child(glyph(
-                            if checked { "\u{e73a}" } else { "\u{e739}" },
-                            15.,
-                            rgb(if checked { c.link } else { c.secondary }),
-                        ))
-                        .on_click(cx.listener(move |this, _, w, cx| {
+            .child(
+                tap(("draft-check", id), select)
+                    .flex_none()
+                    .px_0()
+                    .w(px(28.))
+                    .justify_center()
+                    .aria_toggled(if checked {
+                        Toggled::True
+                    } else {
+                        Toggled::False
+                    })
+                    .child(glyph(
+                        if checked { "\u{e73a}" } else { "\u{e739}" },
+                        15.,
+                        rgb(if checked { c.link } else { c.secondary }),
+                    ))
+                    .on_click(
+                        cx.listener(move |this, _, w, cx| {
                             this.edit_task(RowEdit::Check(id), w, cx)
-                        })),
-                )
-            })
+                        }),
+                    ),
+            )
             .child(
                 tap(("ai-row", id), label)
                     .flex_1()
@@ -313,9 +309,9 @@ impl Import {
         card()
             .flex_none()
             .h(px((len.min(fit.review_rows) * 51 + 2) as f32))
-            // Keep wheel momentum inside a long file preview. Otherwise a
+            // Keep wheel momentum inside a long preview. Otherwise a
             // fling to the last row can also scroll the list off the form.
-            .when(review.is_file() && len > fit.review_rows, |d| {
+            .when(len > fit.review_rows, |d| {
                 d.on_scroll(|_, _, cx| cx.stop_propagation())
             })
             .child(list)
@@ -431,8 +427,8 @@ impl Import {
             return body.child(self.link_editor(r, cx));
         }
         let n = r.board.tasks.len();
-        let summary = if r.is_file() {
-            let checked = r.selected_count();
+        let checked = r.selected_count();
+        let summary = if r.is_file() || checked != n {
             platform_win::tr_format!(
                 "已选 {checked} / {n} 项",
                 "{checked} of {n} selected",
