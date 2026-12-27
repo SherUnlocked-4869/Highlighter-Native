@@ -307,6 +307,72 @@ pub(super) fn terms(key: &str) -> String {
     }
 }
 
+// Contextual tools live inside a page, an editor or a second window. Match
+// a whole phrase on its existing entry point only. Putting these in the route
+// aliases would match every control on that page, even for "file" or "JSON".
+fn feature_terms(route: Route, anchor: Anchor, tokens: &[&str]) -> &'static str {
+    let phrases: &[&'static str] = match (route, anchor) {
+        (Route(6, 0), Anchor::Page) => &[
+            "拼图", "拼成一张", "截图拼图", "拼圖", "拼成一張", "contact sheet", "combine images",
+            "image collage", "相关待办", "相關待辦", "linked tasks", "图例", "图例追踪", "圖例",
+            "圖例追蹤", "按颜色看", "按顏色看", "灰度预览", "灰階預覽", "legend", "chart legend",
+            "inspect colors", "grayscale preview",
+        ],
+        (Route(6, 0), Anchor::Field("导出 PDF")) => &[
+            "按宽分页", "按寬分頁", "长图分页", "長圖分頁", "长图 pdf", "长图pdf",
+            "fit width across pages", "multipage pdf",
+        ],
+        (Route(6, 0), Anchor::Field("识别图中文字")) => &[
+            "识字复查", "识别范围", "辨識範圍", "文字截断", "文字截斷", "ocr review", "ocr scope",
+            "recognition scope",
+        ],
+        (Route(10, 0), Anchor::Field("打开本地搜索")) => &[
+            "文件篮", "文件籃", "暂存列表", "暂存文件", "暫存檔案", "file basket", "staged files",
+            "附件重名", "文件重名", "检查名称", "檢查名稱", "试填名称", "試填名稱",
+            "duplicate filenames", "check names", "filename check", "json 预览", "json预览",
+            "json 預覽", "json預覽", "json preview", "预览内查找", "在预览中查找",
+            "在預覽中尋找", "find in preview",
+        ],
+        (Route(11, 0), Anchor::Field("整理图文步骤")) => &[
+            "标记间隔", "標記間隔", "章节时间", "章節時間", "复制章节时间", "複製章節時間",
+            "marker interval", "marker intervals", "chapter times", "chapter timestamps",
+        ],
+        (Route(11, 0), Anchor::Field("分析空闲片段")) => &[
+            "停顿分析", "停頓分析", "空闲检测", "空閒片段", "idle segments", "detect pauses",
+            "只找无声且静止", "只找無聲且靜止", "试听切口", "試聽切口", "silent and still", "preview cut",
+        ],
+        (Route(TODO_PAGE, 0), Anchor::Page) => &[
+            "重复试算", "重複試算", "刷新试算", "下次重复", "repeat preview", "next occurrence",
+            "核对时间", "核對時間", "时间依据", "時間依據", "check time", "time evidence",
+        ],
+        (Route(2, 0), Anchor::Field("打开剪贴板历史")) => &[
+            "比较文本", "比較文字", "文本对比", "显示空白", "compare text", "text diff",
+            "换成本地时间", "換成本地時間", "时间换算", "unix 时间戳", "unix时间戳",
+            "convert to local time", "unix timestamp",
+        ],
+        (Route(0, SHORTCUTS_TAB), Anchor::Page) => &[
+            "快捷键冲突", "快捷键诊断", "快速鍵衝突", "shortcut issues", "hotkey conflicts",
+        ],
+        (_, Anchor::Command(CAPTURE)) => &[
+            "量间距", "量間距", "像素距离", "颜色对比度", "比較兩點", "比较两点",
+            "measure distance", "pixel distance", "color contrast",
+        ],
+        (_, Anchor::Command(REGION_TABLE)) => &[
+            "行列跟读", "行欄跟讀", "表格跟读", "合并核对", "合并单元格", "查本列空值重号",
+            "查本欄空值重號", "merged cells", "check unique", "row highlight", "table crosshair",
+        ],
+        (_, Anchor::Command(REGION_QR)) => &[
+            "同图多码", "多码识别", "多碼辨識", "多个二维码", "multiple qr codes",
+        ],
+        _ => return "",
+    };
+    // Prefer "chart legend" to its independently useful suffix "legend".
+    phrases.iter().copied()
+        .filter(|phrase| phrase.split_ascii_whitespace().all(|part| tokens.contains(&part)))
+        .max_by_key(|phrase| phrase.len())
+        .unwrap_or("")
+}
+
 // Whole tokens only, bound to catalog entries. No fuzzy initials on paths,
 // user content or localized strings, and no expansion of individual letters.
 fn initials(anchor: Anchor, name: &str) -> &'static str {
@@ -407,7 +473,8 @@ impl Home {
                 };
                 format!("{} {group} {} {}", terms(section), terms(route.label()), route.aliases().to_lowercase())
             });
-            let sources = [caption.as_str(), description.as_str(), path.as_str()];
+            let feature = feature_terms(route, anchor, &tokens);
+            let sources = [caption.as_str(), description.as_str(), path.as_str(), feature];
             let aliases = initials(anchor, name);
             let mut abbreviation = false;
             let score: Option<usize> = tokens.iter().map(|token| {
@@ -752,6 +819,69 @@ mod tests {
         keys[i] = 42;
         labels[i] = "Ctrl+Shift+F7".into();
         Home::search_catalog(&query.to_lowercase(), &keys, &labels)
+    }
+
+    #[test]
+    fn contextual_features_locate_their_existing_page_or_control() {
+        let gallery = Route(6, 0);
+        let recording = Route(11, 0);
+        let local = Route(10, 0);
+        for (route, anchor, queries) in [
+            (gallery, Anchor::Page, &[
+                "拼图", "截图历史 拼图", "拼成一張", "相关待办", "图例", "图例追踪",
+                "contact sheet", "linked tasks", "chart legend", "按颜色看", "inspect colors",
+            ][..]),
+            (gallery, Anchor::Field("导出 PDF"), &["按宽分页", "长图 PDF", "fit width across pages"]),
+            (gallery, Anchor::Field("识别图中文字"), &["识字复查", "OCR scope"]),
+            (local, Anchor::Field("打开本地搜索"), &[
+                "文件篮", "附件重名", "JSON 预览", "JSON预览", "本地搜索 JSON 预览", "预览内查找",
+                "file basket", "duplicate filenames", "JSON preview", "find in preview",
+            ]),
+            (recording, Anchor::Field("整理图文步骤"), &[
+                "标记间隔", "章节时间", "复制章节时间", "marker intervals", "chapter times",
+            ]),
+            (recording, Anchor::Field("分析空闲片段"), &[
+                "空闲片段", "停顿分析", "idle segments", "试听切口", "只找无声且静止", "silent and still",
+            ]),
+            (Route(TODO_PAGE, 0), Anchor::Page, &[
+                "重复试算", "核对时间", "時間依據", "repeat preview", "time evidence",
+            ]),
+            (Route(2, 0), Anchor::Field("打开剪贴板历史"), &[
+                "比较文本", "换成本地时间", "Unix 时间戳", "text diff", "convert to local time",
+            ]),
+            (Route(0, SHORTCUTS_TAB), Anchor::Page, &["快捷键冲突", "shortcut issues"]),
+        ] {
+            for &query in queries {
+                let rows = hits(query);
+                assert!(rows.first().is_some_and(|h| h.route == route && h.anchor == anchor),
+                    "{query}: {:?}", rows.first().map(|h| h.caption));
+                assert!(rows[0].action().is_none() && rows[0].alternate().is_none(), "{query}");
+            }
+        }
+    }
+
+    #[test]
+    fn feature_aliases_keep_short_queries_and_quick_action_routes_stable() {
+        for (query, target) in [
+            ("JSON", "导出 JSON"), ("文件", "文件命名模板"), ("预览", "预览备份"),
+            ("间隔", "自动刷新"), ("快捷键", "快捷键"), ("录屏", "录屏"),
+        ] {
+            assert_eq!(hits(query).first().map(|h| h.target()), Some(target), "{query}");
+        }
+        for query in ["file", "preview", "json", "预览", "basket", "附件"] {
+            assert_eq!(feature_terms(Route(10, 0), Anchor::Field("打开本地搜索"), &[query]), "");
+        }
+        for (query, command) in [
+            ("量间距", CAPTURE), ("color contrast", CAPTURE),
+            ("行列跟读", REGION_TABLE), ("merged cells", REGION_TABLE), ("查本列空值重号", REGION_TABLE),
+            ("多个二维码", REGION_QR), ("multiple QR codes", REGION_QR),
+        ] {
+            let rows = hits(query);
+            assert!(rows.first().is_some_and(|h| h.route == Route(0, 0)
+                && h.anchor == Anchor::Command(command) && h.action() == Some("定位")), "{query}");
+            assert_eq!(rows.len(), 1, "{query}");
+        }
+        assert!(hits("截图历史 附件重名").is_empty());
     }
 
     #[test]
