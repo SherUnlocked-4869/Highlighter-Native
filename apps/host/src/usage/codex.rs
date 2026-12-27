@@ -1446,7 +1446,7 @@ fn is_compressed(path: &Path) -> bool {
 // limit + 1 bytes, including concatenated frames. A partial last line
 // remains visible to the parser but is never used as an append cursor.
 fn feed_log(scan: &mut Checkpoint, reader: impl Read, limit: usize) -> io::Result<(usize, bool)> {
-    let mut input = BufReader::with_capacity(64 * 1024, reader.take(limit as u64 + 1));
+    let mut input = BufReader::with_capacity(limit.clamp(1, 64 * 1024), reader.take(limit as u64 + 1));
     let mut line = Vec::new();
     let mut bytes = 0;
     let mut terminated = false;
@@ -1577,7 +1577,7 @@ pub(crate) fn continue_file(
     state: &Value,
     previous_buckets: &[Bucket],
 ) -> Option<(ParsedFile, Value, u64)> {
-    let (bytes, new_offset) = super::scan::read_tail(path, offset, MAX_LOG_BYTES)?;
+    let (file, expected) = super::scan::open_tail(path, offset, MAX_LOG_BYTES)?;
     let mut scan = Checkpoint::deserialize(state).ok()?;
     for bucket in previous_buckets {
         if bucket.source == Source::Codex {
@@ -1588,7 +1588,9 @@ pub(crate) fn continue_file(
         }
     }
     scan.detail.restore_indexes();
-    scan.feed(&bytes);
+    let (consumed, terminated) = feed_log(&mut scan, file, expected).ok()?;
+    if !terminated || consumed != expected { return None; }
+    let new_offset = offset + consumed as u64;
     scan.partial |= new_offset > DETAIL_FILE_LIMIT as u64;
     let state = serde_json::to_value(&scan).ok()?;
     Some((scan.finish(), state, new_offset))

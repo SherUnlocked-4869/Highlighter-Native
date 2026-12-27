@@ -203,7 +203,7 @@ impl Parser {
     // A long line consumes one sequence number even when it spans several
     // reads. Only keep a single record, including for concatenated zstd frames.
     fn feed(&mut self, reader: impl Read, limit: usize, record_limit: usize) -> io::Result<Option<u64>> {
-        let mut input = BufReader::with_capacity(64 * 1024, reader.take(limit as u64));
+        let mut input = BufReader::with_capacity(limit.clamp(1, 64 * 1024), reader.take(limit as u64));
         let mut line = Vec::new();
         let mut skipping = false;
         let mut terminated = false;
@@ -420,13 +420,14 @@ fn parse_with_limits(path: &Path, raw_limit: usize, text_limit: usize) -> io::Re
 /// Continue a plain DSH JSONL log after the previously consumed prefix. The
 /// sequence cursor skips repeated seq records; None falls back to a full parse.
 pub(crate) fn continue_file(path: &Path, offset: u64, state: &Value) -> Option<(ParsedFile, Value, u64)> {
-    let (tail, new_offset) = super::scan::read_tail(path, offset, MAX_LOG_BYTES)?;
+    let (file, expected) = super::scan::open_tail(path, offset, MAX_LOG_BYTES)?;
     let mut parser = Parser::deserialize(state).ok()?;
     parser.incremental = true;
-    parser.feed(&tail[..], tail.len(), MAX_RECORD_BYTES).ok()??;
+    let consumed = parser.feed(file, expected, MAX_RECORD_BYTES).ok()??;
+    if consumed != expected as u64 { return None; }
     let next = serde_json::to_value(&parser).ok()?;
     let parsed = parser.finish();
-    Some((parsed, next, new_offset))
+    Some((parsed, next, offset + consumed))
 }
 
 pub fn parse_file(path: &Path) -> Result<ParsedFile, String> {

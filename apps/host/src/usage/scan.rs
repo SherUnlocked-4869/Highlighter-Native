@@ -32,21 +32,16 @@ pub(crate) struct ParsedSource {
     pub offset: Option<u64>,
 }
 
-/// Only resume a complete JSONL append. A short read, concurrent append or
-/// partial final line must fall back to the source's full-file parser.
-pub(super) fn read_tail(path: &Path, offset: u64, limit: usize) -> Option<(Vec<u8>, u64)> {
-    let meta = fs::metadata(path).ok()?;
+/// Stat and read the same handle. The parser must consume exactly this
+/// many bytes, ending at a newline, or the scan falls back to a full parse.
+pub(super) fn open_tail(path: &Path, offset: u64, limit: usize) -> Option<(fs::File, usize)> {
+    let mut file = fs::File::open(path).ok()?;
+    let meta = file.metadata().ok()?;
     if !meta.is_file() || meta.len() <= offset || meta.len() > limit as u64 {
         return None;
     }
-    let mut file = fs::File::open(path).ok()?;
     file.seek(SeekFrom::Start(offset)).ok()?;
-    let mut bytes = Vec::new();
-    file.take(meta.len() - offset + 1).read_to_end(&mut bytes).ok()?;
-    if bytes.last() != Some(&b'\n') || offset.checked_add(bytes.len() as u64)? != meta.len() {
-        return None;
-    }
-    Some((bytes, meta.len()))
+    Some((file, (meta.len() - offset) as usize))
 }
 
 #[derive(Clone, Debug)]
@@ -613,6 +608,29 @@ mod tests {
                 "last_token_usage": { "input_tokens": last.0, "cached_input_tokens": last.1, "cache_creation_input_tokens": 0, "output_tokens": last.2, "reasoning_output_tokens": last.3, "total_tokens": last.4 }
             } }
         })
+    }
+
+    #[test]
+    fn both_append_readers_reject_short_or_unterminated_tails_and_count_multiline_bytes() {
+        let root = temp_root();
+        let path = root.join("fixture.jsonl");
+        let prefix = b"{}\n";
+        fs::write(&path, prefix).unwrap();
+        let first = codex::parse_for_scan(&path).unwrap();
+        let second = dsh::parse_for_scan(&path).unwrap();
+        let offset = prefix.len() as u64;
+        for tail in ["", "{}", "{}\n{}", "{}\r\n\n{}\n"] {
+            let full = [prefix.as_slice(), tail.as_bytes()].concat();
+            fs::write(&path, &full).unwrap();
+            let expected = tail.ends_with('\n').then_some(full.len() as u64);
+            let codex = codex::continue_file(&path, offset, first.state.as_ref().unwrap(), &[]);
+            let dsh = dsh::continue_file(&path, offset, second.state.as_ref().unwrap());
+            assert_eq!(codex.map(|v| v.2), expected);
+            assert_eq!(dsh.map(|v| v.2), expected);
+        }
+        assert!(open_tail(&path, 0, 2).is_none());
+        assert!(open_tail(&path, u64::MAX, 64).is_none());
+        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
