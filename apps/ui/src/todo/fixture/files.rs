@@ -279,6 +279,64 @@ fn repaired_title_and_exclusions_survive_a_concurrent_edit_until_explicit_retry(
 }
 
 #[test]
+fn a_large_review_searches_prerequisites_by_visible_number_and_title_without_losing_links() {
+    let mut app = TestAppContext::single();
+    let (page, cx) = open(&mut app);
+    let before = load().unwrap();
+    let mut rows: String = (1..500).map(|i| format!("- [ ] 任务 {i}\n")).collect();
+    rows.push_str("- [ ] Last 合成末项\n");
+    let preview = model::import_file::parse(&rows, false).unwrap();
+    cx.update(|w, cx| page.update(cx, |p, cx| p.open_file_import(preview, w, cx)));
+    click(cx, "添加关系");
+    cx.simulate_resize(size(px(680.), px(450.)));
+    cx.run_until_parked();
+    let body = cx.debug_bounds("conversion-body").unwrap();
+    let choices = cx.debug_bounds("draft-links").unwrap();
+    assert!(
+        body.contains(&choices.origin)
+            && body.contains(&choices.bottom_right())
+            && choices.size.height >= px(32.),
+        "{body:?} {choices:?}"
+    );
+    assert!(cx.debug_bounds("1 · 任务 1").is_none());
+    assert!(cx.debug_bounds("500 · Last 合成末项").is_none());
+    cx.simulate_event(gpui::ScrollEvent {
+        position: choices.center(),
+        delta: gpui::ScrollDelta::Pixels(gpui::point(px(0.), px(-30000.))),
+        ..Default::default()
+    });
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("500 · Last 合成末项").is_some());
+    cx.simulate_input("没有这种标题");
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("draft-link-empty").is_some());
+    cx.simulate_keystrokes("ctrl-a");
+    cx.simulate_input("last");
+    click(cx, "500 · Last 合成末项");
+    click(cx, "draft-link-search");
+    cx.simulate_keystrokes("ctrl-a");
+    cx.simulate_input("299");
+    click(cx, "299 · 任务 299");
+    click(cx, "确定");
+    cx.simulate_resize(size(px(1280.), px(860.)));
+    click(cx, "添加关系");
+    assert!(cx.debug_bounds("2 · 任务 2").is_some());
+    cx.simulate_input("500");
+    click(cx, "500 · Last 合成末项");
+    cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
+    assert_eq!(load().unwrap(), before);
+    click(cx, "创建 500 项");
+    let b = load().unwrap();
+    assert_eq!(b.tasks.len(), before.tasks.len() + 500);
+    assert_eq!(b.tasks[0].deps, [b.tasks[499].id, b.tasks[298].id]);
+    click(cx, "撤销");
+    let undone = load().unwrap();
+    assert_eq!(undone.tasks, before.tasks);
+    assert!(undone.high_water >= b.high_water);
+}
+
+#[test]
 fn narrow_review_reaches_the_last_checkbox_and_cancels_without_writing() {
     let mut app = TestAppContext::single();
     let (page, cx) = open(&mut app);

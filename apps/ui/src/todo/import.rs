@@ -232,6 +232,12 @@ impl Import {
             picker.focus(w, cx);
         } else if let Some(trigger) = self.resume_list.take() {
             w.focus(&trigger, cx);
+        } else if let Some(links) = self.analysis.active().and_then(|r| r.links.as_ref()) {
+            if let Some(search) = &links.search {
+                w.focus(&search.focus_handle(cx), cx);
+            } else {
+                w.focus(&self.close_focus, cx);
+            }
         } else {
             let input = self.analysis.active().map_or(&self.editor, |r| &r.title);
             w.focus(&input.focus_handle(cx), cx);
@@ -271,7 +277,10 @@ impl Import {
             || self.list_picker.is_open()
             || self.analysis.active().map_or_else(
                 || editing(&self.editor),
-                |r| editing(&r.title) || editing(&r.notes),
+                |r| match &r.links {
+                    Some(links) => links.search.as_ref().is_some_and(editing),
+                    None => editing(&r.title) || editing(&r.notes),
+                },
             )
     }
 

@@ -544,8 +544,10 @@ impl Render for Import {
                     .debug_selector(|| "conversion-body".into())
                     .min_h_0()
                     .flex_1()
-                    .overflow_y_scroll()
-                    .track_scroll(&self.body_scroll)
+                    .when(linking, |d| d.flex().flex_col().overflow_hidden())
+                    .when(!linking, |d| {
+                        d.overflow_y_scroll().track_scroll(&self.body_scroll)
+                    })
                     .child(self.body(fit, cx)),
             )
             .child(line())

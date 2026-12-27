@@ -247,6 +247,7 @@ pub(super) fn lookup(key: &str) -> Option<(&'static str, &'static str)> {
         "解除关系并删除此项" => ("Unlink and delete", "解除關係並刪除此項"),
         "永久删除任务？" => ("Delete this task permanently?", "永久刪除任務？"),
         "选择前置任务" => ("Choose prerequisites", "選擇前置任務"),
+        "按序号或标题查找" => ("Search by row number or title", "依序號或標題尋找"),
         "保存关系" => ("Save links", "儲存關係"),
         "子步骤" => ("Checklist", "子步驟"),
         "新增子步骤" => ("Add step", "新增子步驟"),

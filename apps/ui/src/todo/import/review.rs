@@ -16,6 +16,16 @@ struct FileReview {
     origins: HashMap<u64, Origin>,
 }
 
+/// The original links are restored on cancel. A search only changes the
+/// visible row indices, never the selection or the stable draft IDs.
+pub(super) struct Links {
+    saved: Vec<u64>,
+    pub search: Option<Input>,
+    pub scroll: UniformListScrollHandle,
+    pub candidates: Vec<usize>,
+    query: String,
+}
+
 pub(super) struct Review {
     pub board: Board,
     pub show_start: bool,
@@ -24,7 +34,7 @@ pub(super) struct Review {
     pub title: Input,
     pub notes: Input,
     pub scroll: UniformListScrollHandle,
-    pub links: Option<Vec<u64>>,
+    pub links: Option<Links>,
     pub notice: Option<String>,
     // Draft IDs are stable across title edits and row deletion. Checking a
     // result is independent of which source lines were sent for analysis.
@@ -341,12 +351,58 @@ impl Import {
             return;
         };
         review.flush(cx);
-        review.links = review.current().map(|r| r.deps.clone());
+        let Some(row) = review.current() else {
+            return;
+        };
+        let saved = row.deps.clone();
+        let candidates: Vec<_> = (0..review.board.tasks.len())
+            .filter(|&i| i != review.index)
+            .collect();
+        let search = (candidates.len() >= 10).then(|| {
+            let search = field("搜索其他任务", "按序号或标题查找", 1, w, cx);
+            cx.observe(&search, |this, field, cx| {
+                let Some(review) = this.analysis.active_mut() else {
+                    return;
+                };
+                let Some(links) = &mut review.links else {
+                    return;
+                };
+                if links.search.as_ref() != Some(&field) || field.read(cx).composing() {
+                    return;
+                }
+                let query = field.read(cx).query().trim().to_lowercase();
+                if query == links.query {
+                    return;
+                }
+                let number = query.parse::<usize>().ok();
+                links.candidates.clear();
+                links
+                    .candidates
+                    .extend(review.board.tasks.iter().enumerate().filter_map(|(i, t)| {
+                        (i != review.index
+                            && (query.is_empty()
+                                || number == Some(i + 1)
+                                || t.title.to_lowercase().contains(&query)))
+                        .then_some(i)
+                    }));
+                links.query = query;
+                links.scroll.scroll_to_item(0, ScrollStrategy::Top);
+                cx.notify();
+            })
+            .detach();
+            search
+        });
+        review.links = Some(Links {
+            saved,
+            search,
+            candidates,
+            scroll: UniformListScrollHandle::new(),
+            query: String::new(),
+        });
         self.error = None;
         self.list_picker.close();
         self.body_scroll.set_offset(gpui::point(px(0.), px(0.)));
-        w.focus(&self.close_focus, cx);
-        cx.notify();
+        self.focus(w, cx);
     }
 
     pub(super) fn toggle_link(&mut self, pre: u64, cx: &mut Context<Self>) {
@@ -370,11 +426,11 @@ impl Import {
         let Some(review) = self.analysis.active_mut() else {
             return;
         };
-        if let Some(saved) = review.links.take()
+        if let Some(links) = review.links.take()
             && !apply
             && let Some(t) = review.current_mut()
         {
-            t.deps = saved;
+            t.deps = links.saved;
         }
         self.error = None;
         self.focus(w, cx);

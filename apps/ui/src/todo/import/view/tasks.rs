@@ -317,42 +317,92 @@ impl Import {
             .child(list)
     }
 
-    fn link_editor(&self, r: &Review, cx: &Context<Self>) -> Div {
-        let Some(current) = r.current() else {
+    fn link_choice(&self, index: usize, cx: &Context<Self>) -> Div {
+        let Some(r) = self.analysis.active() else {
+            return div();
+        };
+        let Some(&i) = r.links.as_ref().and_then(|l| l.candidates.get(index)) else {
+            return div();
+        };
+        let Some(t) = r.board.tasks.get(i) else {
+            return div();
+        };
+        let id = t.id;
+        let mut caption = format!("{} · {}", i + 1, r.caption(t));
+        if !r.checked(id) {
+            caption.push_str(pick(" · 未勾选", " · Not selected", " · 未勾選"));
+        }
+        let active = r.current().is_some_and(|t| t.deps.contains(&id));
+        div().h(px(32.)).child(
+            choice(("draft-link", id), caption, active)
+                .h_full()
+                .aria_toggled(if active {
+                    Toggled::True
+                } else {
+                    Toggled::False
+                })
+                .on_click(cx.listener(move |this, _, _, cx| this.toggle_link(id, cx))),
+        )
+    }
+
+    fn link_editor(&self, r: &Review, fit: Fit, cx: &Context<Self>) -> Div {
+        let (Some(current), Some(links)) = (r.current(), &r.links) else {
             return div();
         };
         let title = r.caption(current);
         let count = current.deps.len();
         let mut body = column()
-            .gap(px(8.))
-            .child(bold(tr("选择前置任务")))
-            .child(text(title))
-            .child(muted(platform_win::tr_format!(
-                "已选 {count} 项 · 全部完成后才可开始",
-                "{count} selected · Finish all prerequisites before starting",
-                "已選 {count} 項 · 全部完成後才可開始"
-            )));
+            .flex_1()
+            .gap(px(if fit.short { 4. } else { 8. }))
+            .py(px(if fit.short { 4. } else { 9. }))
+            .px(fit.padding())
+            .child(
+                row()
+                    .flex_none()
+                    .gap(px(8.))
+                    .child(bold(tr("选择前置任务")).flex_none())
+                    .child(text(title).flex_1()),
+            )
+            .child(
+                muted(platform_win::tr_format!(
+                    "已选 {count} 项 · 全部完成后才可开始",
+                    "{count} selected · Finish all prerequisites before starting",
+                    "已選 {count} 項 · 全部完成後才可開始"
+                ))
+                .flex_none(),
+            );
         if r.board.tasks.len() == 1 {
             return body.child(muted(tr("新增其他待办后即可添加关系。")));
         }
-        for (i, t) in r
-            .board
-            .tasks
-            .iter()
-            .enumerate()
-            .filter(|(_, t)| t.id != current.id)
-        {
-            let id = t.id;
-            let mut caption = format!("{} · {}", i + 1, r.caption(t));
-            if !r.checked(id) {
-                caption.push_str(pick(" · 未勾选", " · Not selected", " · 未勾選"));
-            }
+        if let Some(search) = &links.search {
             body = body.child(
-                choice(("draft-link", id), caption, current.deps.contains(&id))
-                    .on_click(cx.listener(move |this, _, _, cx| this.toggle_link(id, cx))),
+                div()
+                    .flex_none()
+                    .debug_selector(|| "draft-link-search".into())
+                    .child(search.clone()),
             );
         }
-        body
+        let n = links.candidates.len();
+        if n == 0 {
+            return body
+                .child(muted(tr("没有匹配的任务")).debug_selector(|| "draft-link-empty".into()));
+        }
+        let weak = cx.weak_entity();
+        let list = gpui::uniform_list("draft-links", n, move |range, _, cx| {
+            weak.update(cx, |this, cx| {
+                range.map(|i| this.link_choice(i, cx)).collect::<Vec<_>>()
+            })
+            .unwrap_or_default()
+        })
+        .track_scroll(&links.scroll)
+        .size_full();
+        body.child(
+            div()
+                .flex_1()
+                .min_h_0()
+                .debug_selector(|| "draft-links".into())
+                .child(list),
+        )
     }
 
     fn task_fields(&self, r: &Review, t: &Task, fit: Fit, cx: &Context<Self>) -> Div {
@@ -424,7 +474,7 @@ impl Import {
             .py(px(9.))
             .px(fit.padding());
         if r.links.is_some() {
-            return body.child(self.link_editor(r, cx));
+            return self.link_editor(r, fit, cx);
         }
         let n = r.board.tasks.len();
         let checked = r.selected_count();
