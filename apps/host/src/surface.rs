@@ -5,13 +5,20 @@ mod capture_probe;
 pub(crate) fn paint_sample(name: &str, width: i32, height: i32, paint: impl FnOnce(HDC)) {
     // No window, desktop capture or clipboard. An explicit opt-in writes the
     // test bitmap to a new file under the repository's scratch directory.
-    let area = Area { x: 0, y: 0, w: width, h: height };
+    let area = Area {
+        x: 0,
+        y: 0,
+        w: width,
+        h: height,
+    };
     let mut target = Canvas::allocate_dib(area, BitmapSource::Fill(255)).unwrap();
     target.selection = area;
     paint(target.dc);
     if let Ok(folder) = std::env::var("HIGHLIGHTER_TEST_RENDER_DIR") {
         assert!(folder.starts_with(".tmp-") && !folder.contains(['/', '\\', ':']));
-        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..").join(folder);
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../..")
+            .join(folder);
         let file = std::fs::File::create_new(path.join(format!("{name}.png"))).unwrap();
         let snapshot = dib::Snapshot::render(&target).unwrap();
         save::encode_png(&snapshot, std::io::BufWriter::new(file)).unwrap();

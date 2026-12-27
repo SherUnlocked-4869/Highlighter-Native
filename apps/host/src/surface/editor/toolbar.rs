@@ -841,7 +841,9 @@ impl Canvas {
         let tool = if self.editor.sampling.is_some() {
             Tool::Select
         } else {
-            self.editor.current().map_or(self.editor.tool, |item| item.tool)
+            self.editor
+                .current()
+                .map_or(self.editor.tool, |item| item.tool)
         };
         let dpi = self.toolbar_dpi();
         let key = (

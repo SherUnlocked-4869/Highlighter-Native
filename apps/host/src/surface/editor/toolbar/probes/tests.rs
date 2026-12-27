@@ -87,6 +87,58 @@ fn readings_follow_the_sample_without_chasing_the_buttons() {
 }
 
 #[test]
+fn readings_stay_clear_of_buttons_across_the_bitmap() {
+    for (w, h, dpi) in [
+        (640, 480, 96),
+        (1280, 720, 192),
+        (1366, 768, 120),
+        (1080, 1920, 144),
+        (3840, 2160, 144),
+    ] {
+        let mut c = canvas(w, h, dpi);
+        for (simple, private) in [(true, false), (true, true), (false, false), (false, true)] {
+            c.editor.simple_toolbar = simple;
+            c.editor.skip_history = private;
+            for action in [Action::Sample, Action::Compare, Action::Measure] {
+                c.switch_probe(action);
+                let dock = c.probe_panel().unwrap();
+                let bar = c.strip().outer;
+                let [toggle, hint] = c.history_bounds();
+                let obstacles = [Some(bar), Some(dock.area), toggle, hint];
+                let positions = |edge: i32| (0..=12).map(move |i| i * (edge - 1) / 12);
+                for x in positions(w) {
+                    for y in positions(h).chain([
+                        bar.y - 1,
+                        bar.y + bar.h,
+                        dock.area.y - 1,
+                        dock.area.y + dock.area.h,
+                    ]) {
+                        let p = (x, y);
+                        if !(0..h).contains(&y)
+                            || obstacles.into_iter().flatten().any(|r| inside(r, p))
+                        {
+                            continue;
+                        }
+                        let s = c.editor.sampling.as_mut().unwrap();
+                        let a = ((x + w / 2) % w, (y + h / 2) % h);
+                        s.first = (action != Action::Sample).then_some((a, 0));
+                        s.current = Some((p, 0xffffff));
+                        let r = c.readout(Some(&dock)).unwrap().area;
+                        assert!(r.x >= 0 && r.y >= 0 && r.x + r.w <= w && r.y + r.h <= h);
+                        assert!(!inside(r, p));
+                        assert!(
+                            !obstacles.into_iter().flatten().any(|o| overlaps(o, r)),
+                            "{w}x{h} at {dpi} dpi, {p:?}, {r:?}, {obstacles:?}"
+                        );
+                    }
+                }
+                assert!(c.editor.escape());
+            }
+        }
+    }
+}
+
+#[test]
 fn avoid_both_endpoints_and_the_measurement_segment() {
     let mut c = canvas(1366, 768, 120);
     c.switch_probe(Action::Measure);

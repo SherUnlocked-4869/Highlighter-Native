@@ -159,9 +159,6 @@ impl Canvas {
                 let dx = (a.x - x).max(x - a.x - w);
                 let dy = (a.y - y).max(y - a.y - h);
                 let detour = (dx.max(dy) - gap).max(0);
-                if detour > h {
-                    return;
-                }
                 let padded = Area {
                     x: a.x - margin,
                     y: a.y - margin,
@@ -170,6 +167,9 @@ impl Canvas {
                 };
                 let score = (
                     obstacles.into_iter().flatten().any(|o| overlaps(a, o)),
+                    // If a wrapped strip blocks the entire edge, prefer the
+                    // nearest clear space across it to drawing under a button.
+                    (detour - h).max(0),
                     first.is_some_and(|p| contains(a, p, 7)),
                     distance && first.is_some_and(|p| crosses(a, p, at)),
                     detour > 0,
@@ -223,7 +223,7 @@ impl Canvas {
             if !zoom
                 || pick
                     .as_ref()
-                    .is_some_and(|(s, _)| !s.0 && !s.1 && !s.2 && !s.3)
+                    .is_some_and(|(s, _)| matches!(s, (false, 0, false, false, false, ..)))
             {
                 break;
             }
