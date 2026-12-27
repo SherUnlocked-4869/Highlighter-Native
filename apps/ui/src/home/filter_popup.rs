@@ -371,9 +371,8 @@ impl Picker {
         let session = self.menu.clone();
         let restore = trigger.clone();
         let old = selected.clone();
-        let choose_id = id.clone();
         let choose = cx.listener(move |parent, key: &Key, w, cx| {
-            if !session.borrow().as_ref().is_some_and(|m| m.id == choose_id) {
+            if !session.borrow().as_ref().is_some_and(|m| m.id == id) {
                 return;
             }
             session.borrow_mut().take();
