@@ -7,7 +7,7 @@ use super::types::{Bucket, PriceVersion, Source, SourceState, SourceStatus, Tota
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::fs;
-use std::io::Write;
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
@@ -269,14 +269,23 @@ fn safe_dir(path: &Path) -> Result<(), StoreError> {
 }
 
 fn read_limited(path: &Path, max: u64) -> Result<Option<Vec<u8>>, StoreError> {
-    match fs::metadata(path) {
-        Ok(meta) => {
-            if meta.len() > max { return Err(StoreError::TooLarge); }
-            fs::read(path).map(Some).map_err(Into::into)
-        }
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
-        Err(e) => Err(e.into()),
-    }
+    let file = match fs::File::open(path) {
+        Ok(file) => file,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(e.into()),
+    };
+    let size = file.metadata()?.len();
+    read_payload(file, size, max).map(Some)
+}
+
+fn read_payload(input: impl Read, size: u64, max: u64) -> Result<Vec<u8>, StoreError> {
+    if size > max { return Err(StoreError::TooLarge); }
+    // The file may grow after the metadata read. Probe one byte beyond the
+    // budget on the same handle before decoding it or rotating a backup.
+    let mut bytes = Vec::with_capacity(size as usize + 1);
+    input.take(max + 1).read_to_end(&mut bytes)?;
+    if bytes.len() as u64 > max { return Err(StoreError::TooLarge); }
+    Ok(bytes)
 }
 
 fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), StoreError> {
@@ -486,6 +495,17 @@ mod tests {
                 assert_eq!((file.buckets.len(), file.sessions.len(), file.activities.len()), (2, 2, 2));
             }
         }
+    }
+
+    #[test]
+    fn ledger_and_snapshot_reads_bound_growth_after_stat() {
+        let mut input = std::io::repeat(1).take(128);
+        assert_eq!(read_payload(&mut input, 17, 16), Err(StoreError::TooLarge));
+        assert_eq!(input.limit(), 128);
+        assert_eq!(read_payload(&mut input, 3, 16), Err(StoreError::TooLarge));
+        assert_eq!(input.limit(), 128 - 17);
+        assert_eq!(read_payload(&b"xxxx"[..], 1, 4).unwrap(), b"xxxx");
+        assert_eq!(read_payload(&b"x"[..], 4, 4).unwrap(), b"x");
     }
 
     #[test]
