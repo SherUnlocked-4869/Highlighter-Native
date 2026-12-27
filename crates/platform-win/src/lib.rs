@@ -6,12 +6,14 @@ pub mod battery;
 mod clipboard;
 pub mod draft;
 pub mod locale;
+mod memory_bitmap;
 pub mod paste;
 pub mod selection;
 pub mod session;
 pub mod toolbar_text;
 mod transitions;
 pub use clipboard::{ClipboardPolicy, clipboard_unchanged};
+pub use memory_bitmap::MemoryBitmap;
 pub use transitions::Opening;
 
 use std::ptr::null_mut;

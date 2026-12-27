@@ -30,9 +30,7 @@ pub fn coverage(pixels: &[u32], stride: usize, scale: usize, x: usize, y: usize)
 /// A reusable white-on-black mask. It owns a separate DC so drawing a
 /// label cannot disturb an editor tile's viewport, clip or selected bitmap.
 pub struct Mask {
-    dc: HDC,
-    bitmap: HBITMAP,
-    previous: HGDIOBJ,
+    bitmap: crate::MemoryBitmap,
     bits: *mut u32,
     width: i32,
     height: i32,
@@ -46,59 +44,16 @@ pub struct Glyphs<'a> {
     height: i32,
 }
 
-impl Drop for Mask {
-    fn drop(&mut self) {
-        unsafe {
-            SelectObject(self.dc, self.previous);
-            DeleteObject(self.bitmap);
-            DeleteDC(self.dc);
-        }
-    }
-}
-
 impl Mask {
     pub fn new(width: i32, height: i32) -> Option<Self> {
         if width <= 0 || height <= 0 || i64::from(width) * i64::from(height) > 8 * 1024 * 1024 {
             return None;
         }
-        let info = BITMAPINFO {
-            bmiHeader: BITMAPINFOHEADER {
-                biSize: size_of::<BITMAPINFOHEADER>() as _,
-                biWidth: width,
-                biHeight: -height,
-                biPlanes: 1,
-                biBitCount: 32,
-                ..Default::default()
-            },
-            ..Default::default()
-        };
         unsafe {
-            let dc = CreateCompatibleDC(null_mut());
-            if dc.is_null() {
-                return None;
-            }
-            let mut bits = null_mut();
-            let bitmap = CreateDIBSection(dc, &info, DIB_RGB_COLORS, &mut bits, null_mut(), 0);
-            if bitmap.is_null() {
-                DeleteDC(dc);
-                return None;
-            }
-            let previous = SelectObject(dc, bitmap);
-            if previous.is_null() {
-                DeleteObject(bitmap);
-                DeleteDC(dc);
-                return None;
-            }
-            let mask = Self {
-                dc,
-                bitmap,
-                previous,
-                bits: bits.cast(),
-                width,
-                height,
-            };
-            if bits.is_null()
-                || SetBkMode(dc, TRANSPARENT as _) == 0
+            let (bitmap, bits) = crate::MemoryBitmap::dib32(null_mut(), width, height)?;
+            let dc = bitmap.dc();
+            let mask = Self { bitmap, bits, width, height };
+            if SetBkMode(dc, TRANSPARENT as _) == 0
                 || SetTextColor(dc, 0xffffff) == CLR_INVALID
             {
                 return None;
@@ -133,13 +88,14 @@ impl Mask {
         let count = i32::try_from(text.len()).ok()?;
         let flags = (flags | DT_NOPREFIX) & !(DT_MODIFYSTRING | DT_NOCLIP | DT_CALCRECT);
         unsafe {
-            let old = SelectObject(self.dc, font);
+            let dc = self.bitmap.dc();
+            let old = SelectObject(dc, font);
             if old.is_null() {
                 return None;
             }
-            let ok = PatBlt(self.dc, 0, 0, width, height, BLACKNESS) != 0
-                && DrawTextW(self.dc, text.as_ptr(), count, &mut rect, flags) != 0;
-            SelectObject(self.dc, old);
+            let ok = PatBlt(dc, 0, 0, width, height, BLACKNESS) != 0
+                && DrawTextW(dc, text.as_ptr(), count, &mut rect, flags) != 0;
+            SelectObject(dc, old);
             if GdiFlush() == 0 || !ok {
                 return None;
             }
@@ -196,7 +152,7 @@ impl Glyphs<'_> {
                 rect.top,
                 w,
                 h,
-                self.mask.dc,
+                self.mask.bitmap.dc(),
                 0,
                 0,
                 w,
