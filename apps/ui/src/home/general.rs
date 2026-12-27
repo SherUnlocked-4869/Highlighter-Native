@@ -141,7 +141,7 @@ pub(super) struct General {
     log: bool,
     reduce_motion: bool,
     modules: [bool; 3],
-    tracks: [Rc<Cell<Bounds<gpui::Pixels>>>; 2],
+    tracks: [controls::RangeSlider; 2],
     dragging: Option<Slider>,
     skin: skin::Skin,
     style: style::Style,
@@ -163,7 +163,10 @@ impl General {
             log: prefs::enabled(prefs::LOG),
             reduce_motion: prefs::enabled(prefs::REDUCE_MOTION),
             modules: MODULES.map(|(key, _, _)| prefs::enabled(key)),
-            tracks: Default::default(),
+            tracks: [
+                controls::RangeSlider::new("圆角", 0, 20),
+                controls::RangeSlider::new("皮肤透明度", 0, 100),
+            ],
             dragging: None,
             skin: skin::Skin::new(w, cx),
             style: style::Style::new(w, cx),
@@ -304,27 +307,32 @@ impl Home {
                 .on_click(cx.listener(move |this, _, w, cx| this.preference(id, !on, w, cx))),
         )
     }
+    fn preview_style_value(&mut self, id: Slider, value: u32) {
+        match id {
+            Slider::Radius => self.general.appearance.radius = value,
+            Slider::Opacity => self.general.skin.opacity = value,
+        }
+    }
     fn drag_style(&mut self, id: Slider, x: gpui::Pixels, cx: &mut Context<Self>) {
-        let bounds = self.general.tracks[id as usize].get();
-        if bounds.size.width > px(0.) {
-            let ratio = ((x - bounds.left()) / bounds.size.width).clamp(0., 1.);
-            match id {
-                Slider::Radius => self.general.appearance.radius = (ratio * 20.).round() as u32,
-                Slider::Opacity => self.general.skin.opacity = (ratio * 100.).round() as u32,
-            }
+        if let Some(value) = self.general.tracks[id as usize].value_at(x) {
+            self.preview_style_value(id, value);
             cx.notify();
         }
     }
     pub(super) fn save_style_slider(&mut self, w: &mut Window, cx: &mut Context<Self>) {
-        match self.general.dragging.take() {
-            None => return,
-            Some(Slider::Radius) => {
+        if let Some(id) = self.general.dragging.take() {
+            self.save_style_value(id, w, cx);
+        }
+    }
+    fn save_style_value(&mut self, id: Slider, w: &mut Window, cx: &mut Context<Self>) {
+        match id {
+            Slider::Radius => {
                 if !prefs::set_radius(self.general.appearance.radius) {
                     self.general.appearance = Appearance::load();
                     self.message = Some("无法保存圆角");
                 }
             }
-            Some(Slider::Opacity) => {
+            Slider::Opacity => {
                 if !prefs::skin::set_opacity(self.general.skin.opacity) {
                     self.general.skin.opacity = prefs::skin::opacity();
                     self.message = Some("无法保存皮肤透明度");
@@ -335,20 +343,23 @@ impl Home {
         cx.notify();
     }
     fn style_slider(&self, id: Slider, cx: &Context<Self>) -> Stateful<Div> {
-        let track = self.general.tracks[id as usize].clone();
-        let (label, ratio) = match id {
-            Slider::Radius => ("圆角", self.general.appearance.radius as f32 / 20.),
-            Slider::Opacity => ("皮肤透明度", self.general.skin.opacity as f32 / 100.),
+        let value = match id {
+            Slider::Radius => self.general.appearance.radius,
+            Slider::Opacity => self.general.skin.opacity,
         };
-        div()
-            .id(("style-slider", id as usize))
-            .aria_label(tr(label))
+        self.general.tracks[id as usize]
+            .view(
+                ("style-slider", id as usize),
+                value,
+                true,
+                cx.listener(move |this, &next, w, cx| {
+                    if this.general.dragging.is_none() {
+                        this.preview_style_value(id, next);
+                        this.save_style_value(id, w, cx);
+                    }
+                }),
+            )
             .w(px(148.))
-            .h(px(32.))
-            .px(px(8.))
-            .flex()
-            .items_center()
-            .cursor_pointer()
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(move |this, e: &gpui::MouseDownEvent, _, cx| {
@@ -369,38 +380,6 @@ impl Home {
             .on_mouse_up_out(
                 MouseButton::Left,
                 cx.listener(|this, _, w, cx| this.save_style_slider(w, cx)),
-            )
-            .child(
-                div()
-                    .relative()
-                    .w_full()
-                    .h(px(4.))
-                    .rounded_full()
-                    .bg(rgb(0xd8e4f2))
-                    .child(
-                        gpui::canvas(move |bounds, _, _| track.set(bounds), |_, _, _, _| {})
-                            .absolute()
-                            .size_full(),
-                    )
-                    .child(
-                        div()
-                            .absolute()
-                            .left_0()
-                            .h_full()
-                            .w(gpui::relative(ratio))
-                            .rounded_full()
-                            .bg(rgb(0x155fb0)),
-                    )
-                    .child(
-                        div()
-                            .absolute()
-                            .left(gpui::relative(ratio))
-                            .ml(px(-7.))
-                            .top(px(-5.))
-                            .size(px(14.))
-                            .rounded_full()
-                            .bg(rgb(0x155fb0)),
-                    ),
             )
     }
 

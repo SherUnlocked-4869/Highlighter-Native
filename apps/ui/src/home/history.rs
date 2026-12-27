@@ -1,7 +1,6 @@
 use platform_win::locale::tr;
 use super::*;
 use gpui::{Pixels, relative};
-use std::cell::Cell;
 
 const DELAYS: [&str; 3] = ["立即", "1 分钟", "5 分钟"];
 const BUDGETS: [(&str, &str, i32, i32); 3] = [
@@ -20,7 +19,7 @@ pub(super) struct Controls {
     saved_storage: ClipboardStorage,
     saved_limit: usize,
     pending: Option<(clipboard::ReplyWindow, gpui::Task<()>)>,
-    rail: Rc<Cell<Bounds<Pixels>>>,
+    rail: controls::RangeSlider,
     dragging: bool,
 }
 impl Controls {
@@ -89,7 +88,7 @@ impl Controls {
             saved_storage: storage,
             saved_limit: limits.ordinary,
             pending: None,
-            rail: Rc::default(),
+            rail: controls::RangeSlider::new("降低数量上限预览", 100, 5000),
             dragging: false,
         }))
     }
@@ -359,15 +358,12 @@ impl Home {
     }
     fn drag_limit(&mut self, x: Pixels, w: &mut Window, cx: &mut Context<Self>) {
         let Some(clips) = &self.clips else { return };
-        let rail = clips.rail.get();
-        if rail.size.width <= px(0.) {
-            return;
+        if let Some(value) = clips.rail.value_at(x) {
+            self.set_limit(value, w, cx);
         }
-        let t = ((x - rail.left()) / rail.size.width).clamp(0., 1.);
-        self.set_limit(100 + (4900. * t).round() as i32, w, cx);
     }
-    fn set_limit(&mut self, n: i32, w: &mut Window, cx: &mut Context<Self>) {
-        let text = n.clamp(100, 5000).to_string();
+    fn set_limit(&mut self, value: u32, w: &mut Window, cx: &mut Context<Self>) {
+        let text = value.to_string();
         let Some(clips) = &self.clips else { return };
         clips.limit.update(cx, |field, cx| {
             if field.query() != text && !field.composing() {
@@ -385,8 +381,6 @@ impl Home {
             .parse::<usize>()
             .unwrap_or(100)
             .clamp(100, 5000);
-        let ratio = (value - 100) as f32 / 4900.;
-        let rail = clips.rail.clone();
         let amount = ordinary.saturating_sub(value);
         let effect = if amount == 0 {
             tr("不会淘汰普通记录").to_string()
@@ -407,42 +401,23 @@ impl Home {
                             .child(note("预计值，并发复制与保留天数也会影响最终数量。")),
                     )
                     .child(
-                        div()
-                            .id("limit-slider")
+                        clips.rail
+                            .view(
+                                "limit-slider",
+                                value as u32,
+                                available,
+                                cx.listener(|this, &next, w, cx| this.set_limit(next, w, cx)),
+                            )
                             .flex_1()
-                            .h(px(32.))
-                            .flex()
-                            .items_center()
-                            .px(px(8.))
-                            .when(!available, |d| d.opacity(0.45))
                             .when(available, |d| {
-                                d.cursor_pointer()
-                                    .tab_index(0)
-                                    .aria_label(tr("降低数量上限预览"))
-                                    .on_key_down(cx.listener(
-                                        move |this, e: &gpui::KeyDownEvent, w, cx| {
-                                            let n = value as i32;
-                                            let next = match e.keystroke.key.as_str() {
-                                                "left" | "down" => n - 1,
-                                                "right" | "up" => n + 1,
-                                                "home" => 100,
-                                                "end" => 5000,
-                                                "pageup" => n + 490,
-                                                "pagedown" => n - 490,
-                                                _ => return,
-                                            };
-                                            this.set_limit(next, w, cx);
-                                            cx.stop_propagation();
-                                        },
-                                    ))
-                                    .on_mouse_down(
-                                        MouseButton::Left,
-                                        cx.listener(|this, e: &gpui::MouseDownEvent, w, cx| {
-                                            let Some(clips) = &mut this.clips else { return };
-                                            clips.dragging = true;
-                                            this.drag_limit(e.position.x, w, cx);
-                                        }),
-                                    )
+                                d.on_mouse_down(
+                                    MouseButton::Left,
+                                    cx.listener(|this, e: &gpui::MouseDownEvent, w, cx| {
+                                        let Some(clips) = &mut this.clips else { return };
+                                        clips.dragging = true;
+                                        this.drag_limit(e.position.x, w, cx);
+                                    }),
+                                )
                                     .on_mouse_move(cx.listener(
                                         |this, e: &gpui::MouseMoveEvent, w, cx| {
                                             if this.clips.as_ref().is_some_and(|c| c.dragging)
@@ -464,42 +439,7 @@ impl Home {
                                             if let Some(c) = &mut this.clips { c.dragging = false }
                                         }),
                                     )
-                            })
-                            .child(
-                                div()
-                                    .relative()
-                                    .w_full()
-                                    .h(px(4.))
-                                    .rounded_full()
-                                    .bg(rgb(0xd8e4f2))
-                                    .child(
-                                        gpui::canvas(
-                                            move |bounds, _, _| rail.set(bounds),
-                                            |_, _, _, _| {},
-                                        )
-                                        .absolute()
-                                        .size_full(),
-                                    )
-                                    .child(
-                                        div()
-                                            .absolute()
-                                            .left_0()
-                                            .h_full()
-                                            .w(relative(ratio))
-                                            .rounded_full()
-                                            .bg(rgb(0x155fb0)),
-                                    )
-                                    .child(
-                                        div()
-                                            .absolute()
-                                            .left(relative(ratio))
-                                            .ml(px(-7.))
-                                            .top(px(-5.))
-                                            .size(px(14.))
-                                            .rounded_full()
-                                            .bg(rgb(0x155fb0)),
-                                    ),
-                            ),
+                            }),
                     ),
             )
             .child(note(if available {

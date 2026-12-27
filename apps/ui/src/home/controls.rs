@@ -1,5 +1,7 @@
-//! Shared presentation for page headings, related choices and disclosures.
+//! Shared controls for the main window and its embedded pages.
 use super::*;
+mod slider;
+pub(super) use slider::RangeSlider;
 
 pub(super) fn page_heading(text: &'static str, width: f32) -> Div {
     div()
