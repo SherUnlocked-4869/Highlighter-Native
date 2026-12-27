@@ -119,15 +119,10 @@ impl UsageData {
         out
     }
 
-    /// Rebuild the canonical ledger for one source from its cached files.
-    pub fn rebuild_source_buckets(&mut self, source: Source) {
-        self.rebuild_buckets(Some(source));
-    }
-
-    fn rebuild_buckets(&mut self, only: Option<Source>) {
+    /// Rebuild the canonical ledger in hour, source and model order.
+    fn rebuild_buckets(&mut self) {
         let mut merged: BTreeMap<(i64, Source, &str), Bucket> = BTreeMap::new();
         for (&source, cache) in &self.cache {
-            if only.is_some_and(|s| s != source) { continue; }
             for bucket in cache.files.values().flat_map(|file| &file.buckets) {
                 if bucket.source != source { continue; }
                 merged.entry((bucket.hour_start, source, &bucket.model))
@@ -140,13 +135,7 @@ impl UsageData {
                     .or_insert_with(|| bucket.clone());
             }
         }
-        if let Some(source) = only {
-            self.buckets.retain(|b| b.source != source);
-            self.buckets.extend(merged.into_values());
-            self.buckets.sort_by(|a, b| (a.hour_start, a.source, &a.model).cmp(&(b.hour_start, b.source, &b.model)));
-        } else {
-            self.buckets = merged.into_values().collect();
-        }
+        self.buckets = merged.into_values().collect();
     }
 
     /// Enforce the 24-month retention boundary on cached contributions and the
@@ -160,12 +149,12 @@ impl UsageData {
                 file.activities.retain(|r| r.hour_start >= cutoff);
             }
         }
-        self.rebuild_buckets(None);
+        self.rebuild_buckets();
         self.rebuild_details();
     }
 
     /// Rebuild the detail index from the cached per-file detail rows.
-    pub fn rebuild_details(&mut self) {
+    pub(super) fn rebuild_details(&mut self) {
         let mut sessions: Vec<SessionBucket> = Vec::new();
         let mut activities: Vec<ActivityRow> = Vec::new();
         let mut status: BTreeMap<Source, DetailStatus> = BTreeMap::new();

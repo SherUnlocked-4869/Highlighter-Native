@@ -69,9 +69,9 @@ fn generated(n: usize, dense: bool) -> UsageData {
     for source in UsageSource::ALL {
         data.sources
             .insert(source, SourceStatus::new(SourceState::Ok));
-        data.rebuild_source_buckets(source);
     }
-    data.rebuild_details();
+    // Build both indexes through the production scan path, keeping every fixture row.
+    data.prune_before(i64::MIN);
     data
 }
 
