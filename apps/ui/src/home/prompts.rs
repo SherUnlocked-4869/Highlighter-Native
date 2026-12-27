@@ -294,7 +294,7 @@ impl Home {
                         .flex_basis(px(288.))
                         .min_h(px(96.))
                         .border_1()
-                        .rounded_md()
+                        .rounded(general::edge(6.))
                         .overflow_hidden()
                         .border_color(rgb(0xd7e1ec))
                         .child(field.clone()),

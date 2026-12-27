@@ -27,7 +27,7 @@ fn chip(text: String, color: u32, bg: u32) -> Div {
     note(text)
         .text_size(px(11.))
         .text_color(rgb(color))
-        .rounded_md()
+        .rounded(general::edge(6.))
         .px(px(6.))
         .py(px(2.))
         .bg(rgb(bg))

@@ -189,7 +189,7 @@ fn numeric(name: &'static str, min: i32, max: i32, field: &Entity<input::TextInp
             .max_w(px(220.))
             .min_w_0()
             .border_1()
-            .rounded_md()
+            .rounded(general::edge(6.))
             .border_color(rgb(0xd7e1ec))
             .overflow_hidden()
             .capture_key_down(move |event: &gpui::KeyDownEvent, w, cx| {
@@ -534,7 +534,7 @@ impl Home {
             .border_t_1()
             .border_color(rgb(0xe0e6ee))
             .pt(px(8.))
-            .child(self.spot("清空普通记录", div().p(px(2.)).rounded_md().child(
+            .child(self.spot("清空普通记录", div().p(px(2.)).rounded(general::edge(6.)).child(
                 action_button("clear-ordinary", tr("清空普通记录").into(), false, clearable)
                     .when(clearable, |d| {
                         d.text_color(rgb(0xb42318)).hover(|s| s.bg(rgb(0xffedea))).on_click(
@@ -542,7 +542,7 @@ impl Home {
                         )
                     }),
             )))
-            .child(self.spot("清空全部记录（含置顶）", div().p(px(2.)).rounded_md().child(
+            .child(self.spot("清空全部记录（含置顶）", div().p(px(2.)).rounded(general::edge(6.)).child(
                 action_button("clear-all", tr("清空全部记录（含置顶）").into(), false, clearable)
                     .when(clearable, |d| {
                         d.text_color(rgb(0xb42318)).hover(|s| s.bg(rgb(0xffedea)))
@@ -614,7 +614,7 @@ impl Home {
                 .child(field_label("排除应用", &clips.excluded)
                     .child(note("每行填写小写 .exe 文件名，例如 keepass.exe。同名程序一起排除，来源无法识别时跳过。")))
                 .child(div().flex_1().min_w_0().border_1().border_color(rgb(0xd7e1ec))
-                    .rounded_md().overflow_hidden().child(clips.excluded.clone())),
+                    .rounded(general::edge(6.)).overflow_hidden().child(clips.excluded.clone())),
         );
         let limits = card()
             .child(self.spot("普通记录数量上限", numeric("普通记录数量上限", 100, 5000, &clips.limit)))
@@ -669,7 +669,7 @@ fn tile(label: &'static str, value: String, info: String) -> Div {
         .flex()
         .flex_col()
         .gap(px(4.))
-        .rounded_lg()
+        .rounded(general::radius())
         .p_3()
         .bg(rgb(0xffffff))
         .border_1()

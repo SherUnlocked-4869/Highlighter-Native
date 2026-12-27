@@ -969,7 +969,7 @@ impl Home {
         for job in [Job::Create, Job::Inspect, Job::Restore] {
             let disabled = !idle || (job == Job::Restore && state.interrupted.is_some());
             actions = actions.child(
-                self.spot(job.label(), div()).rounded_md().child(
+                self.spot(job.label(), div()).rounded(general::edge(6.)).child(
                     action_button(
                         ("backup-job", job as usize),
                         tr(job.label()).into(),
@@ -1022,7 +1022,7 @@ impl Home {
             let mut actions = div().flex().flex_wrap().gap(px(8.));
             for (job, which) in [(Job::Export, Location::Export), (Job::Import, Location::Import)] {
                 actions = actions.child(
-                    self.spot(job.label(), div()).rounded_md().child(
+                    self.spot(job.label(), div()).rounded(general::edge(6.)).child(
                         action_button(("archive-job", job as usize), tr(job.label()).into(), job == Job::Export, idle)
                             .when(idle, |d| d.on_click(cx.listener(move |home, _, w, cx| {
                                 home.backup_picker(which, w, cx);
@@ -1036,7 +1036,7 @@ impl Home {
                     .child(note("单文件始终使用当前 Windows 账户加密。可再设密码，忘记后无法恢复。导入后先预览。导入文件时会区分 .hnbackup 与原版备份 ZIP（原版 .hlbackup.zip 暂不解密）。"))
                     .child(self.spot("备份密码", div()).w_full().flex().flex_wrap().gap(px(8.)).items_center()
                         .child(tr("备份密码"))
-                        .child(div().flex_1().min_w(px(132.)).px_2().rounded_md()
+                        .child(div().flex_1().min_w(px(132.)).px_2().rounded(general::edge(6.))
                             .border_1().border_color(rgb(0xd7e1ec)).bg(rgb(0xffffff))
                             .child(field.clone()))
                         .child(toggle)

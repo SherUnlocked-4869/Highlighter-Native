@@ -181,7 +181,7 @@ impl Home {
             .w(gpui::relative(0.45))
             .px(px(5.))
             .border_1()
-            .rounded_md()
+            .rounded(general::edge(6.))
             .border_color(rgb(if folder.error.is_some() {
                 0xc95753
             } else {

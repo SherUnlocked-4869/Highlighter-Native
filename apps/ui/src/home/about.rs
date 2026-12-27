@@ -373,7 +373,7 @@ impl Render for Page {
                                 .max_w(px(420.))
                                 .min_w_0()
                                 .h(px(32.))
-                                .rounded_md()
+                                .rounded(general::edge(6.))
                                 .border_1()
                                 .border_color(rgb(0xd7e1ec))
                                 .bg(rgb(0xffffff))

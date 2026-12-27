@@ -2,6 +2,7 @@
 //! Only the trigger takes part in layout. Its first child's prepainted bounds
 //! include the page's scroll offset and are already in logical window pixels.
 use super::{general::rgb, input};
+use crate::panel_chrome::Tooltip;
 use gpui::{
     App, Bounds, ClickEvent, Context, Div, Entity, FocusHandle, Focusable,
     MouseButton, Pixels, Role, ScrollStrategy, SharedString, Stateful, Subscription, UniformListScrollHandle,
@@ -459,7 +460,7 @@ impl Picker {
         if !expanded {
             if icon_only || estimate(&caption) > width - 38. {
                 let caption = if icon_only { format!("{label} · {caption}") } else { caption };
-                button = button.tooltip(move |_, cx| cx.new(|_| Hint(caption.clone())).into());
+                button = button.tooltip(move |_, cx| cx.new(|_| Tooltip(caption.clone().into())).into());
             }
             if self.last.borrow().as_ref() == Some(&id) && self.menu.borrow().is_none() {
                 button = button.children(self.trail.exit(false, 70., rgb(0xffffff)));
@@ -672,7 +673,7 @@ impl Picker {
                         .when(!current, |d| d.hover(|v| v.bg(rgb(0xe2e9f2))))
                         .when(estimate(&title) > f32::from(width) - 54., |v| {
                             let hint = title.clone();
-                            v.tooltip(move |_, cx| cx.new(|_| Hint(hint.clone())).into())
+                            v.tooltip(move |_, cx| cx.new(|_| Tooltip(hint.clone().into())).into())
                         })
                         .on_mouse_down(MouseButton::Left, |_, w, _| w.prevent_default())
                         .on_click(move |_, w, cx| {
@@ -769,14 +770,4 @@ pub(super) fn sort_indicator(ascending: bool) -> Div {
 
 fn estimate(label: &str) -> f32 {
     label.chars().take(48).map(|c| if c.is_ascii() { 8. } else { 13. }).sum()
-}
-
-struct Hint(String);
-
-impl Render for Hint {
-    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        div().max_w(px(360.)).px(px(10.)).py(px(6.)).rounded(super::general::edge(7.)).shadow_md()
-            .bg(rgb(0xffffff)).text_color(rgb(0x152d47)).text_size(px(12.))
-            .child(self.0.clone())
-    }
 }

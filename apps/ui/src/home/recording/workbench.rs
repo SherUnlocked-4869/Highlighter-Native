@@ -50,7 +50,7 @@ fn card(id: &'static str, index: usize, name: String, selected: bool) -> Statefu
 fn badge(label: &'static str) -> Div {
     note(label)
         .flex_none()
-        .rounded_md()
+        .rounded(general::edge(6.))
         .px(px(6.))
         .py(px(2.))
         .bg(gpui::rgb(general::colors().selected))
@@ -395,7 +395,7 @@ impl Page {
             .h(px(118.))
             .w_full()
             .bg(rgb(0x101820))
-            .rounded_md()
+            .rounded(general::edge(6.))
             .flex()
             .items_center()
             .justify_center()

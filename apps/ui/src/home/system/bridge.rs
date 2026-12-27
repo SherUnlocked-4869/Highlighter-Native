@@ -267,7 +267,7 @@ impl Home {
                 div()
                     .min_w_0()
                     .px_2()
-                    .rounded_md()
+                    .rounded(general::edge(6.))
                     .border_1()
                     .border_color(rgb(0xd7e1ec))
                     .bg(rgb(0xffffff))

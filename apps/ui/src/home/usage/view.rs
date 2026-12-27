@@ -139,7 +139,7 @@ impl Usage {
     pub(super) fn loading_page(&mut self, w: &mut Window, cx: &mut Context<Self>, show_wait: bool) -> Div {
         let offset = (-self.scroll.offset().y).max(px(0.));
         div().w_full().flex().flex_col().gap(px(10.)).child(self.toolbar(w, cx))
-            .child(div().mt(offset).flex().items_center().justify_center().min_h(px(180.)).rounded(px(12.)).border_1().border_color(line()).bg(rgb(0xffffff))
+            .child(div().mt(offset).flex().items_center().justify_center().min_h(px(180.)).rounded(general::edge(12.)).border_1().border_color(line()).bg(rgb(0xffffff))
                 .when(!show_wait, |d| d.opacity(0.))
                 .text_size(px(12.5)).text_color(muted()).child(u("config.usage.state.loading")))
     }
@@ -166,7 +166,7 @@ impl Usage {
             _ => return None,
         };
         let mut banner = div().flex().items_center().justify_between().gap(px(12.)).flex_wrap().p(px(12.))
-            .rounded(px(12.)).border_1().border_color(line()).bg(rgb(0xf6f9fd))
+            .rounded(general::edge(12.)).border_1().border_color(line()).bg(rgb(0xf6f9fd))
             .child(div().flex_1().min_w(px(220.)).flex().flex_col().gap(px(2.))
                 .child(div().text_size(px(13.)).font_weight(gpui::FontWeight::SEMIBOLD).child(u(title)))
                 .child(div().text_size(px(12.)).text_color(muted()).child(u(body))));
@@ -422,7 +422,7 @@ impl Usage {
     fn custom_range_row(&self, _w: &mut Window, cx: &mut Context<Self>) -> Div {
         let field = |label_key: &'static str, field: Entity<input::TextInput>| {
             div().flex().items_center().gap(px(6.)).child(div().text_size(px(11.)).text_color(muted()).child(u(label_key)))
-                .child(div().w(px(120.)).h(px(28.)).rounded(px(6.)).border_1().border_color(line()).bg(rgb(0xffffff)).child(field))
+                .child(div().w(px(120.)).h(px(28.)).rounded(general::edge(6.)).border_1().border_color(line()).bg(rgb(0xffffff)).child(field))
         };
         let mut row = div().flex().flex_wrap().items_center().gap(px(8.))
             .child(field("config.usage.range.from", self.custom_from.clone()))
@@ -645,7 +645,7 @@ impl Usage {
             let ratio = if project_denom > 0 { (tokens as f32 / project_denom as f32).clamp(0.0, 1.0) } else { 0.0 };
             let selected = self.project_filter.as_deref() == Some(id.as_str());
             let name2 = name.clone();
-            let row = div().id(("usage-project-rank", i)).role(Role::Button).aria_label(name.clone()).tab_index(0).flex().items_center().gap(px(6.)).h(px(28.)).px(px(4.)).rounded(px(6.))
+            let row = div().id(("usage-project-rank", i)).role(Role::Button).aria_label(name.clone()).tab_index(0).flex().items_center().gap(px(6.)).h(px(28.)).px(px(4.)).rounded(general::edge(6.))
                 .cursor_pointer().when(selected, |d| d.bg(rgb(0xe8f1fb))).hover(|d| d.bg(rgb(0xf2f7ff)))
                 .child(div().flex_1().min_w_0().text_ellipsis().text_size(px(11.5)).child(name))
                 .child(div().w(px(66.)).h(px(6.)).rounded_full().bg(chart_empty()).child(div().h_full().rounded_full().bg(chart_accent()).w(gpui::relative(ratio))))
@@ -660,7 +660,7 @@ impl Usage {
             let ratio = if model_denom > 0 { (tokens as f32 / model_denom as f32).clamp(0.0, 1.0) } else { 0.0 };
             let selected = self.model_filter.as_deref() == Some(name.as_str());
             let name2 = name.clone();
-            let row = div().id(("usage-model-rank", i)).role(Role::Button).aria_label(name.clone()).tab_index(0).flex().items_center().gap(px(6.)).h(px(28.)).px(px(4.)).rounded(px(6.))
+            let row = div().id(("usage-model-rank", i)).role(Role::Button).aria_label(name.clone()).tab_index(0).flex().items_center().gap(px(6.)).h(px(28.)).px(px(4.)).rounded(general::edge(6.))
                 .cursor_pointer().when(selected, |d| d.bg(rgb(0xe8f1fb))).hover(|d| d.bg(rgb(0xf2f7ff)))
                 .child(div().flex_1().min_w_0().text_ellipsis().text_size(px(11.5)).child(name))
                 .child(div().w(px(66.)).h(px(6.)).rounded_full().bg(chart_empty()).child(div().h_full().rounded_full().bg(chart_accent()).w(gpui::relative(ratio))))
@@ -806,7 +806,7 @@ impl Usage {
         }
         head = head.child(sorts);
         let mut card_ = card().flex().flex_col().gap(px(8.)).child(head)
-            .child(div().h(px(30.)).rounded(px(8.)).border_1().border_color(line()).bg(rgb(0xffffff)).px(px(4.)).child(self.session_search.clone()));
+            .child(div().h(px(30.)).rounded(general::edge(8.)).border_1().border_color(line()).bg(rgb(0xffffff)).px(px(4.)).child(self.session_search.clone()));
         let mut list = div().flex().flex_col().gap(px(2.)).w_full();
         if rows.is_empty() { list = list.child(div().text_size(px(11.5)).text_color(muted()).p(px(4.)).child(u("config.usage.dashboard.no-session-detail"))); }
         for (i, row) in rows.iter().enumerate() {
@@ -824,7 +824,7 @@ impl Usage {
             ]);
             let detail = format!("{} · {} · {}", token_detail,
                 uf("config.usage.dashboard.record-count", &[("count", full(row.totals.conversation_count))]), duration_text(row.active_seconds));
-            let mut item = div().id(("usage-session-row", i)).flex().flex_col().gap(px(2.)).p(px(6.)).rounded(px(6.)).hover(|d| d.bg(rgb(0xf5f9fe)))
+            let mut item = div().id(("usage-session-row", i)).flex().flex_col().gap(px(2.)).p(px(6.)).rounded(general::edge(6.)).hover(|d| d.bg(rgb(0xf5f9fe)))
                 .child(div().flex().items_center().gap(px(8.)).child(div().flex_1().min_w_0().flex().flex_col().gap(px(1.))
                     .child(div().text_size(px(12.)).font_weight(gpui::FontWeight::SEMIBOLD).text_ellipsis().child(title))
                     .child(div().text_size(px(10.5)).text_color(muted()).text_ellipsis().child(meta)))
@@ -996,7 +996,7 @@ impl Usage {
     }
 
     fn price_input_cell(field: Entity<input::TextInput>, width: f32, invalid: bool) -> Div {
-        div().w(px(width)).h(px(28.)).rounded(px(6.)).border_1()
+        div().w(px(width)).h(px(28.)).rounded(general::edge(6.)).border_1()
             .border_color(if invalid { rgb(0xb42318) } else { line() })
             .bg(rgb(0xffffff)).child(field)
     }
@@ -1296,7 +1296,7 @@ impl Usage {
                 ("sources", sources), ("from", preview.from.clone()), ("to", preview.to.clone()),
                 ("rows", preview.days.to_string()), ("tokens", compact(preview.totals.total)),
             ]);
-            let mut panel = div().flex().flex_col().gap(px(4.)).p(px(8.)).rounded(px(8.)).border_1().border_color(line()).bg(rgb(0xf7fafd))
+            let mut panel = div().flex().flex_col().gap(px(4.)).p(px(8.)).rounded(general::edge(8.)).border_1().border_color(line()).bg(rgb(0xf7fafd))
                 .child(div().text_size(px(11.5)).text_color(ink()).child(summary));
             if preview.duplicate { panel = panel.child(div().text_size(px(11.5)).text_color(rgb(0xc17e21)).child(u("config.usage.dashboard.import-duplicate"))); }
             else if !preview.mergeable { panel = panel.child(div().text_size(px(11.5)).text_color(rgb(0xb42318)).child(u("config.usage.dashboard.import-overlap"))); }

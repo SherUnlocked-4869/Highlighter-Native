@@ -249,7 +249,7 @@ impl Page {
             .justify_center()
             .h(px((width * 0.42).clamp(186., 378.)))
             .bg(rgb(0x101317))
-            .rounded_lg()
+            .rounded(general::edge(8.))
             .overflow_hidden();
         if let Some(image) = &s.image {
             stage = stage.child(

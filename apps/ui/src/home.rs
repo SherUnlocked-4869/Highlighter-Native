@@ -1256,7 +1256,7 @@ impl Render for Home {
                             div().id("home-status").role(Role::Status)
                                 .mx(px(24.))
                                 .p_2()
-                                .rounded_md()
+                                .rounded(general::edge(6.))
                                 .bg(rgb(0xe3edf9))
                                 .child(platform_win::locale::tr_error(message)),
                         )
@@ -1304,7 +1304,9 @@ impl Render for Home {
                             .left((w.viewport_size().width - width) / 2.)
                             .w(width)
                             .p(px(6.))
-                            .rounded_md()
+                            .rounded(general::edge(10.))
+                            .border_1()
+                            .border_color(rgb(0xe0e6ee))
                             .shadow_lg()
                             .bg(rgb(0xffffff))
                             .when(self.hits.is_empty(), |v| {
@@ -1329,22 +1331,24 @@ impl Render for Home {
                                         .gap(px(8.))
                                         .h(px(34.))
                                         .px(px(10.))
-                                        .rounded_md()
+                                        .rounded(general::edge(6.))
                                         .cursor_pointer()
                                         .when(i == self.active, |v| v.bg(rgb(0xe0ecfa)).text_color(gpui::rgb(general::colors().selected_ink)))
                                         .when(i != self.active, |d| d.hover(|v| v.bg(rgb(0xe8f1fb))))
                                         .child(div().flex_1().min_w_0().text_ellipsis().child(tr(hit.caption)))
                                         .child(note(path).max_w(px(if hit.action().is_some() { 122. } else { 208. })).text_ellipsis()
                                             .when(i == self.active, |d| d.text_color(gpui::rgb(general::colors().selected_ink))))
-                                        .when_some(hit.action(), |d, label| d.child(note(label).flex_none()))
+                                        .when_some(hit.action(), |d, label| d.child(note(label).flex_none()
+                                            .when(i == self.active, |v| v.text_color(selected_text()))))
                                         .when_some(hit.alternate(), |d, other| {
                                             let action = tr(other.action().unwrap_or("改键"));
                                             d.child(div().id(("result-other", i))
                                                 .role(Role::Button)
                                                 .aria_label(format!("{action} · {} · Shift+Enter", tr(other.caption)))
-                                                .flex_none().px(px(7.)).py(px(3.)).rounded_md()
-                                                .text_size(px(12.)).text_color(gpui::rgb(general::colors().link))
-                                                .hover(|v| v.bg(rgb(0xd5e7fa)))
+                                                .flex_none().px(px(7.)).py(px(3.)).rounded(general::edge(6.))
+                                                .text_size(px(12.))
+                                                .text_color(if i == self.active { selected_text() } else { field_focus_color() })
+                                                .hover(|v| v.bg(gpui::rgb(general::colors().hover)).text_color(field_focus_color()))
                                                 .child(action)
                                                 .on_click(cx.listener(move |this, _, w, cx| {
                                                     cx.stop_propagation();
@@ -1386,9 +1390,9 @@ impl Render for Home {
                             div()
                                 .px_4()
                                 .py_2()
-                                .rounded_lg()
-                                .bg(rgb(0x24364b))
-                                .text_color(rgb(0xffffff))
+                                .rounded(general::edge(8.))
+                                .bg(gpui::rgb(general::colors().ink))
+                                .text_color(gpui::rgb(general::colors().surface))
                                 .child(platform_win::tr_format!("将在 {seconds} 秒后截图", "Capturing in {seconds} seconds", "將在 {seconds} 秒後截圖")),
                         ),
                 )

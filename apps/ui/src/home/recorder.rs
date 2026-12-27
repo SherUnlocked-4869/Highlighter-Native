@@ -3,22 +3,6 @@ use super::*;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::*;
 mod diagnostics;
 
-struct ShortcutHint(gpui::SharedString);
-impl Render for ShortcutHint {
-    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        div()
-            .max_w(px(320.))
-            .px(px(9.))
-            .py(px(5.))
-            .rounded_md()
-            .shadow_sm()
-            .bg(rgb(0x263440))
-            .text_color(rgb(0xffffff))
-            .text_size(px(12.))
-            .child(self.0.clone())
-    }
-}
-
 fn key_code(key: &str) -> Option<u16> {
     let bytes = key.as_bytes();
     if let [byte] = bytes
@@ -282,7 +266,7 @@ impl Home {
             .role(Role::Button)
             .track_focus(&self.key_focus[i])
             .aria_label(format!("{label} · {hint} · {}", tr("右键清除")))
-            .tooltip(move |_, cx| cx.new(|_| ShortcutHint(hint.clone())).into())
+            .tooltip(move |_, cx| cx.new(|_| crate::panel_chrome::Tooltip(hint.clone())).into())
             .flex_none()
             .flex()
             .items_center()
@@ -293,7 +277,7 @@ impl Home {
             .min_w(px(58.))
             .px(px(7.))
             .border_1()
-            .rounded_md()
+            .rounded(general::edge(6.))
             .text_size(px(11.5))
             .border_color(rgb(if conflict {
                 0xc95753

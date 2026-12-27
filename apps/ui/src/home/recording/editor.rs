@@ -288,7 +288,7 @@ impl Page {
                     .aria_label(format!("#{color:06X}"))
                     .aria_selected(color == selected)
                     .cursor_pointer()
-                    .rounded_md()
+                    .rounded(general::edge(6.))
                     .border_1()
                     .p(px(2.))
                     .border_color(rgb(if color == selected {
@@ -401,7 +401,7 @@ impl Page {
                         div()
                             .flex_1()
                             .min_w_0()
-                            .rounded_md()
+                            .rounded(general::edge(6.))
                             .border_1()
                             .border_color(rgb(0xd7e1ec))
                             .overflow_hidden()
@@ -590,7 +590,8 @@ impl Page {
                 .text_size(px(16.))
                 .font_weight(gpui::FontWeight::SEMIBOLD)
                 .child(p.name.clone())
-                .hover(|d| d.text_color(rgb(0x155fb0)))
+                .hover(|d| d.text_color(field_focus_color()))
+                .focus_visible(|d| d.text_color(field_focus_color()).underline())
                 .on_click(cx.listener(|this, _, w, cx| {
                     let Some(p) = &this.player else { return };
                     let f = input::field(cx, w, "项目名称", "项目名称", 0, p.name.clone());
@@ -754,7 +755,7 @@ impl Page {
             .w_full()
             .h(px((width * 0.41).clamp(180., 350.)))
             .bg(rgb(0x101317))
-            .rounded_lg()
+            .rounded(general::edge(8.))
             .overflow_hidden();
         if let Some(image) = &p.image {
             stage = stage.child(
@@ -798,9 +799,9 @@ impl Page {
                     .max_w_full()
                     .px(px(10.))
                     .py(px(4.))
-                    .rounded_md()
-                    .bg(rgb(0x000000).alpha(0.7))
-                    .text_color(rgb(0xffffff))
+                    .rounded(general::edge(6.))
+                    .bg(gpui::rgb(0x000000).alpha(0.7))
+                    .text_color(gpui::rgb(0xffffff))
                     .text_size(px(16.))
                     .child(a.text.clone()),
             );

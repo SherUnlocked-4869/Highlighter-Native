@@ -143,7 +143,7 @@ impl Home {
             .when(compact, |d| d.child(
                 div().id("open-nav").role(Role::Button).tab_index(0)
                     .aria_label(tr("菜单"))
-                    .cursor_pointer().rounded_md().p(px(7.)).child(icon("\u{e700}"))
+                    .cursor_pointer().rounded(general::edge(6.)).p(px(7.)).child(icon("\u{e700}"))
                     .hover(|v| v.bg(rgb(0xe0ecfa)).text_color(gpui::rgb(general::colors().selected_ink)))
                     .focus_visible(|v| v.border_1().border_color(rgb(INK)))
                     .on_click(cx.listener(|this, _, w, cx| {
@@ -162,7 +162,7 @@ impl Home {
             start.child(crate::window_frame::title_region().flex_1().h_full().flex().items_center()
                 .gap(px(9.)).text_size(px(16.)).font_weight(FontWeight::SEMIBOLD)
                 .child(div().size(px(26.)).flex_none().flex().items_center().justify_center()
-                    .rounded(px(7.)).bg(gpui::rgb(general::colors().primary))
+                    .rounded(general::edge(7.)).bg(gpui::rgb(general::colors().primary))
                     .child(icon("\u{e70f}").text_size(px(16.)).text_color(general::on_accent())))
                 .child("Highlighter"))
         };
@@ -179,7 +179,7 @@ impl Home {
                     .child(icon("\u{e721}").text_size(px(15.)))
                     .child(div().flex_1().min_w_0().child(self.search.clone()))
                     .child(note("Ctrl+K").flex_none().text_size(px(11.)).px(px(5.)).py(px(1.))
-                        .rounded(px(4.)).border_1().border_color(rgb(LINE)))
+                        .rounded(general::edge(4.)).border_1().border_color(rgb(LINE)))
             )
             .child(div().flex_1().flex().h_full()
                 .child(crate::window_frame::title_region().flex_1().h_full())

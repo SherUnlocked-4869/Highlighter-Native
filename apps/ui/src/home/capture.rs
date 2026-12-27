@@ -114,7 +114,7 @@ impl Home {
         let box_ = div()
             .min_w_0()
             .px_2()
-            .rounded_md()
+            .rounded(general::edge(6.))
             .border_1()
             .border_color(rgb(0xd7e1ec))
             .bg(rgb(0xffffff))
@@ -467,7 +467,7 @@ impl Home {
                     .flex()
                     .flex_col()
                     .gap_3()
-                    .rounded_lg()
+                    .rounded(general::radius())
                     .bg(rgb(0xffffff))
                     .shadow_lg()
                     .child(
@@ -479,13 +479,13 @@ impl Home {
                     .child(
                         div()
                             .px_2()
-                            .rounded_md()
+                            .rounded(general::edge(6.))
                             .border_1()
-                            .border_color(rgb(if self.delay_error { 0xbc4343 } else { 0x3683cc }))
+                            .border_color(if self.delay_error { gpui::rgb(general::colors().danger) } else { field_focus_color() })
                             .child(field.clone()),
                     )
                     .when(self.delay_error, |v| {
-                        v.child(note("请输入 0 到 65535 之间的整数").text_color(rgb(0xbc4343)))
+                        v.child(note("请输入 0 到 65535 之间的整数").text_color(gpui::rgb(general::colors().danger)))
                     })
                     .child(
                         div()

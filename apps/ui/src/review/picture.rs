@@ -92,7 +92,7 @@ impl Picture {
                 .h(px(26.))
                 .px(px(6.))
                 .min_w(px(26.))
-                .rounded(px(5.))
+                .rounded(palette.radius.min(px(5.)))
                 .flex_none()
                 .when(selected, |b| {
                     b.bg(palette.soft)

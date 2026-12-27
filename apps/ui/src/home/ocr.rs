@@ -209,7 +209,7 @@ impl Home {
             .items_center()
             .w(px(108.))
             .flex_none()
-            .rounded_md()
+            .rounded(general::edge(6.))
             .border_1()
             .border_color(rgb(0xd7e1ec))
             .bg(rgb(0xffffff))

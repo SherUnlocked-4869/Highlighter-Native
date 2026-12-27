@@ -278,21 +278,6 @@ fn meter(level: Level, state: State, compact: bool) -> Div {
         })
 }
 
-struct FullName(String);
-impl Render for FullName {
-    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        div()
-            .p_2()
-            .max_w(px(360.))
-            .rounded_md()
-            .shadow_sm()
-            .bg(rgb(0xffffff))
-            .text_color(rgb(0x152d47))
-            .text_size(px(12.))
-            .child(self.0.clone())
-    }
-}
-
 fn card(index: usize, reading: Reading<'_>, compact: bool) -> Div {
     let device = reading.device;
     let (kind, glyph) = label(device.kind);
@@ -309,7 +294,7 @@ fn card(index: usize, reading: Reading<'_>, compact: bool) -> Div {
         .text_size(px(if compact { 12. } else { 13. }))
         .line_height(px(18.))
         .child(name.clone())
-        .tooltip(move |_, cx| cx.new(|_| FullName(name.clone())).into());
+        .tooltip(move |_, cx| cx.new(|_| crate::panel_chrome::Tooltip(name.clone().into())).into());
     div()
         .flex_none()
         .w(px(if compact { 116. } else { 132. }))
@@ -333,9 +318,9 @@ fn card(index: usize, reading: Reading<'_>, compact: bool) -> Div {
                 .line_height(px(16.))
                 .tooltip(move |_,cx| {
                     let seconds = sample.elapsed().as_secs();
-                    cx.new(|_| FullName(platform_win::tr_format!(
+                    cx.new(|_| crate::panel_chrome::Tooltip(platform_win::tr_format!(
                         "上次成功读取距今 {seconds} 秒", "Last successful reading {seconds} s ago", "上次成功讀取距今 {seconds} 秒"
-                    ))).into()
+                    ).into())).into()
                 }))
         })
         .child(

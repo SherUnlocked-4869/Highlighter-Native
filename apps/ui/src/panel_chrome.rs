@@ -9,18 +9,33 @@ pub(super) const FIELD_HEIGHT: gpui::Pixels = px(34.);
 
 pub(super) struct Hint(pub(super) &'static str);
 impl Render for Hint {
-    fn render(&mut self, w: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        let p = Palette::current(w);
-        div()
-            .px(px(9.))
-            .py(px(5.))
-            .rounded_md()
-            .shadow_sm()
-            .bg(p.text)
-            .text_size(px(12.))
-            .text_color(p.surface)
-            .child(tr(self.0))
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        tooltip(tr(self.0).into())
     }
+}
+
+/// Dynamic captions have already been localized or contain user-supplied names.
+pub(super) struct Tooltip(pub(super) SharedString);
+impl Render for Tooltip {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        tooltip(self.0.clone())
+    }
+}
+
+fn tooltip(text: SharedString) -> Div {
+    // Use the host's applied snapshot. Loading a utility palette on hover
+    // would overwrite the main window's custom skin.
+    let t = home::general::colors();
+    div()
+        .max_w(px(360.))
+        .px(px(10.))
+        .py(px(6.))
+        .rounded(home::general::edge(6.))
+        .shadow_sm()
+        .bg(gpui::rgb(t.ink))
+        .text_size(px(12.))
+        .text_color(gpui::rgb(t.surface))
+        .child(text)
 }
 
 pub(super) fn title(p: Palette, title: &'static str, badge: impl Into<SharedString>) -> Div {

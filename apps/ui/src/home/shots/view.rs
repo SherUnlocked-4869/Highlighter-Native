@@ -716,7 +716,7 @@ impl Render for Gallery {
                     .flex_1()
                     .border_1()
                     .border_color(rgb(0xdce4ed))
-                    .rounded_md()
+                    .rounded(general::edge(6.))
                     .px_2()
                     .child(self.query.clone()),
             )
@@ -876,7 +876,7 @@ impl Render for Gallery {
                         .gap_2()
                         .px(px(14.))
                         .py(px(8.))
-                        .rounded_lg()
+                        .rounded(general::radius())
                         .bg(rgb(0xffffff))
                         .child(div().flex_1().child(note(label)))
                         .when(action, |bar| {

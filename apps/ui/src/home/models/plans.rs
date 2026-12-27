@@ -49,11 +49,11 @@ pub(super) fn get(id: &str) -> Option<&'static Plan> {
 pub(super) fn badge() -> Div {
     div()
         .flex_none()
-        .rounded_md()
+        .rounded(general::edge(6.))
         .px_2()
         .py_1()
-        .bg(rgb(0xe7f0ff))
-        .text_color(rgb(0x235ca6))
+        .bg(gpui::rgb(general::colors().selected))
+        .text_color(selected_text())
         .text_size(px(11.))
         .child("Coding Plan")
 }

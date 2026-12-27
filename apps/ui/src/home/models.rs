@@ -96,8 +96,8 @@ fn panel() -> Div {
     stack()
         .bg(rgb(0xffffff))
         .border_1()
-        .border_color(rgb(0xdce4ef))
-        .rounded_lg()
+        .border_color(rgb(0xe0e6ee))
+        .rounded(general::radius())
 }
 fn bold(text: impl Into<NoteText>) -> Div {
     div()
@@ -120,7 +120,7 @@ fn textbox(field: &Field) -> Div {
     div()
         .flex_1()
         .min_w_0()
-        .rounded_md()
+        .rounded(general::edge(6.))
         .border_1()
         .px(px(5.))
         .bg(rgb(0xffffff))
@@ -592,7 +592,7 @@ impl Models {
                             .aria_label(name.to_owned())
                             .aria_toggled(if i == j { Toggled::True } else { Toggled::False })
                             .cursor_pointer()
-                            .rounded_md()
+                            .rounded(general::edge(6.))
                             .py_2()
                             .px_2()
                             .gap(px(6.))
@@ -735,7 +735,7 @@ impl Render for Models {
                     )
                     .p_2()
                     .bg(rgb(0xe3edf9))
-                    .rounded_md(),
+                    .rounded(general::edge(6.)),
                 )
             })
             .children(self.trail.exit(self.dialog.is_some(), 90., rgb(0xffffff)))

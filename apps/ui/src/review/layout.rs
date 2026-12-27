@@ -99,7 +99,7 @@ impl Review {
             div()
                 .h(px(26.))
                 .px(px(10.))
-                .rounded(px(5.))
+                .rounded(palette.radius.min(px(5.)))
                 .flex()
                 .items_center()
                 .text_size(px(13.))

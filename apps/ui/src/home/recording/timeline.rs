@@ -551,7 +551,7 @@ impl Page {
                         .w(px(116.))
                         .border_1()
                         .border_color(rgb(0xacc8e4))
-                        .rounded_md()
+                        .rounded(general::edge(6.))
                         .overflow_hidden()
                         .child(f.clone()),
                 );
@@ -642,7 +642,7 @@ impl Page {
                             tr("原片"),
                             stamp(p.duration_ms)
                         ))
-                        .text_color(rgb(0x155fb0)),
+                        .text_color(field_focus_color()),
                     ),
             )
             .when(!p.markers.is_empty(), |column| {

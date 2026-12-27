@@ -419,7 +419,7 @@ impl Catalog {
             .overflow_y_scroll()
             .border_1()
             .border_color(rgb(0xd7e1ec))
-            .rounded_md();
+            .rounded(general::edge(6.));
         let mut count: usize = 0;
         let total = self.selected.len();
         let mut visible = Vec::new();

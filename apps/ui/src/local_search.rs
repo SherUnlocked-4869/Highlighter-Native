@@ -670,7 +670,7 @@ impl Search {
             .child(boxed)
             .child(window_frame::title_region().flex_1().h_full().flex().items_center()
                 .justify_end().pr(px(18.)).text_color(p.muted).text_size(px(11.))
-                .child(div().px(px(6.)).py(px(1.)).rounded(px(4.)).border_1()
+                .child(div().px(px(6.)).py(px(1.)).rounded(p.radius.min(px(4.))).border_1()
                     .border_color(p.line).child("Esc")))
     }
 }

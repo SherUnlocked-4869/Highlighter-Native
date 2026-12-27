@@ -236,7 +236,7 @@ impl Home {
                 div()
                     .min_w_0()
                     .w(gpui::relative(0.53))
-                    .rounded_md()
+                    .rounded(edge(6.))
                     .border_1()
                     .border_color(rgb(if editor.error.is_some() {
                         0xc95753

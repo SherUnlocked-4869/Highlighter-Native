@@ -590,12 +590,14 @@ impl Editor {
                             .role(Role::Button)
                             .aria_label(tr(label))
                             .gap(px(2.))
-                            .child(note(label).text_size(px(12.)).text_color(rgb(0x155fb0)))
-                            .child(
-                                icon("\u{e8a7}")
-                                    .text_size(px(11.))
-                                    .text_color(rgb(0x155fb0)),
-                            )
+                            .rounded(general::edge(5.))
+                            .border_1().border_color(gpui::transparent_black())
+                            .px(px(4.)).py(px(2.))
+                            .text_color(field_focus_color())
+                            .hover(|v| v.bg(gpui::rgb(general::colors().hover)))
+                            .focus_visible(|v| v.border_color(field_focus_color()))
+                            .child(div().text_size(px(12.)).child(tr(label)))
+                            .child(fluent("\u{e8a7}", 11.))
                             .on_click(cx.listener(move |_, _, _, cx| cx.open_url(url))),
                     );
                 }
@@ -671,7 +673,7 @@ impl Editor {
             view = view.child(
                 note(platform_win::locale::tr_error(&self.feedback))
                     .p_2()
-                    .rounded_md()
+                    .rounded(general::edge(6.))
                     .bg(rgb(0xe3edf9)),
             );
         }
@@ -734,12 +736,10 @@ impl Editor {
                         .on_click(cx.listener(toggle)),
                 );
             row = row.child(
-                control("remove", "", false)
-                    .aria_label(tr("删除模型"))
-                    .tooltip(|_, cx| cx.new(|_| crate::panel_chrome::Hint(tr("删除模型"))).into())
-                    .px_0().w(px(32.)).flex_none()
+                icon_action("remove", tr("删除模型"), "\u{e74d}", true)
+                    .tooltip(|_, cx| cx.new(|_| crate::panel_chrome::Hint("删除模型")).into())
+                    .size(px(32.))
                     .text_color(gpui::rgb(general::colors().danger))
-                    .child(fluent("\u{e74d}", 14.))
                     .on_click(cx.listener(move |this, _, w, cx| this.remove_model(i, j, w, cx))),
             );
             let mut block = stack()

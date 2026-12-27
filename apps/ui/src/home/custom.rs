@@ -69,7 +69,7 @@ impl Editor {
     }
     fn field(field: &Entity<input::TextInput>) -> Div {
         div()
-            .rounded_md()
+            .rounded(general::edge(6.))
             .min_w_0()
             .bg(rgb(0xffffff))
             .border_1()

@@ -252,7 +252,7 @@ impl Editor {
                             60.,
                             21.,
                         )
-                        .rounded_md()
+                        .rounded(home::general::edge(6.))
                         .bg(gpui::rgb(color))
                         .text_color(gpui::rgb(0xffffff))
                         .text_size(px(11.))
@@ -418,7 +418,7 @@ impl Editor {
             div()
                 .flex_1()
                 .border_1()
-                .rounded_md()
+                .rounded(home::general::edge(6.))
                 .overflow_hidden()
                 .border_color(rgb(0xd1deeb))
                 .child(entity.clone())

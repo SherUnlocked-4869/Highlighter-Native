@@ -301,14 +301,14 @@ impl Gallery {
                     .gap_2()
                     .p_2()
                     .mb_1()
-                    .rounded_lg()
+                    .rounded(general::edge(8.))
                     .bg(rgb(0xffffff))
                     .child(div().w(px(34.)).child((i + 1).to_string()))
                     .child(
                         div()
                             .w(px(74.))
                             .h(px(44.))
-                            .rounded_md()
+                            .rounded(general::edge(6.))
                             .overflow_hidden()
                             .bg(rgb(0xeaf0f6))
                             .when_some(image, |d, t| {

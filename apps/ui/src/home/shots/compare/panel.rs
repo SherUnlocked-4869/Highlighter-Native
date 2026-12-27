@@ -107,7 +107,7 @@ impl Gallery {
                 .min_w_0()
                 .h_full()
                 .overflow_hidden()
-                .rounded_md()
+                .rounded(general::edge(6.))
                 .bg(rgb(0xeaf0f6))
                 .cursor(if pair.drag.is_some() {
                     CursorStyle::ClosedHand
@@ -186,7 +186,7 @@ impl Gallery {
                             .text_size(px(13.))
                             .font_weight(gpui::FontWeight::MEDIUM)
                             .when(pair.overlay && pair.shown() == i, |d| {
-                                d.text_color(rgb(0x155fb0))
+                                d.text_color(field_focus_color())
                             })
                             .child(label),
                     )

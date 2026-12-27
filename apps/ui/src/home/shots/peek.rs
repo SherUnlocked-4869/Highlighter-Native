@@ -21,7 +21,7 @@ impl Render for Peek {
             let size = image.size(0);
             let dpi = w.scale_factor();
             d.p(px(4.))
-                .rounded_md()
+                .rounded(general::edge(6.))
                 .bg(rgb(0xffffff))
                 .shadow_lg()
                 .child(
