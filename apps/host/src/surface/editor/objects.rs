@@ -473,7 +473,7 @@ impl Canvas {
         let e = &mut self.editor;
         if self.pinned
             || !self.editing
-            || e.sampling
+            || e.sampling.is_some()
             || e.composing
             || e.drag.is_some()
             || e.pressed.is_some()

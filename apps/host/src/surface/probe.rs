@@ -1,0 +1,381 @@
+//! Temporary inspections of the frozen DIB. Display decorations belong to
+//! the toolbar. The editor's object list, source image and crop stay intact.
+use super::*;
+
+type Pixel = (Pt, u32); // physical bitmap position, Win32 COLORREF
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) enum Mode {
+    #[default]
+    Single,
+    Contrast,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) struct State {
+    pub mode: Mode,
+    pub first: Option<Pixel>,
+    pub current: Option<Pixel>,
+    pub locked: bool,
+    pub flip: bool,
+}
+
+impl State {
+    fn point(&mut self, next: Option<Pixel>, accept: bool) {
+        if self.mode == Mode::Single {
+            self.current = next;
+            return;
+        }
+        if self.locked && !accept {
+            return;
+        }
+        let Some(pixel) = next else {
+            if !self.locked {
+                self.current = None;
+            }
+            return;
+        };
+        self.current = next;
+        if accept {
+            if self.first.is_none() || self.locked {
+                self.first = Some(pixel);
+                self.locked = false;
+            } else {
+                self.locked = true;
+            }
+        }
+    }
+
+    pub fn colors(self) -> Option<(u32, u32)> {
+        if self.mode != Mode::Contrast {
+            return None;
+        }
+        Some((self.first?.1, self.current?.1))
+    }
+
+    pub(super) fn compact_label(self, editor: &Editor, color: u32) -> String {
+        if let Some((a, b)) = self.colors() {
+            let value = ratio(a, b);
+            return format!(
+                "{} {}  {}  {}  Ctrl+Enter",
+                editor::hex(a),
+                editor::hex(b),
+                ratio_text(value),
+                threshold(value)
+            );
+        }
+        if editor.can_compare() {
+            return format!(
+                "{}   Enter {}   C {}",
+                editor::hex(color),
+                tr("复制"),
+                tr("比较两点")
+            );
+        }
+        format!(
+            "{}   RGB({}, {}, {})   Enter {}",
+            editor::hex(color),
+            color & 255,
+            (color >> 8) & 255,
+            (color >> 16) & 255,
+            tr("复制")
+        )
+    }
+
+    pub fn summary(self) -> Option<String> {
+        if !self.locked {
+            return None;
+        }
+        let (a, b) = self.colors()?;
+        Some(format!(
+            "{}  {}  {}",
+            editor::hex(a),
+            editor::hex(b),
+            ratio_text(ratio(a, b))
+        ))
+    }
+}
+
+fn luminance(color: u32) -> f64 {
+    let linear = |channel: u32| {
+        let v = f64::from(channel & 255) / 255.;
+        if v <= 0.04045 {
+            v / 12.92
+        } else {
+            ((v + 0.055) / 1.055).powf(2.4)
+        }
+    };
+    0.2126 * linear(color) + 0.7152 * linear(color >> 8) + 0.0722 * linear(color >> 16)
+}
+
+pub(super) fn ratio(a: u32, b: u32) -> f64 {
+    let (x, y) = (luminance(a), luminance(b));
+    (x.max(y) + 0.05) / (x.min(y) + 0.05)
+}
+
+pub(super) fn ratio_text(value: f64) -> String {
+    if [3., 4.5].iter().any(|n| value < *n && n - value < 0.005) {
+        format!("{value:.6}:1")
+    } else {
+        format!("{value:.2}:1")
+    }
+}
+
+// Classify before formatting. These are reference thresholds for the two
+// sampled sRGB pixels. Nothing here can assess a whole document's contrast.
+pub(super) fn threshold(value: f64) -> &'static str {
+    if value >= 4.5 {
+        "≥ 4.5:1"
+    } else if value >= 3. {
+        "≥ 3:1  ·  < 4.5:1"
+    } else {
+        "< 3:1"
+    }
+}
+
+impl Editor {
+    pub(super) fn can_compare(&self) -> bool {
+        self.show_picker && !self.whiteboard && self.reedit.is_none() && !self.marked()
+    }
+}
+
+impl Canvas {
+    pub(super) fn switch_probe(&mut self, action: Action) {
+        let previous = self.editor.sampling;
+        let mode = match action {
+            Action::Sample if previous.is_some() => {
+                self.editor.sampling = None;
+                return;
+            }
+            Action::Sample if self.editor.show_picker => Mode::Single,
+            Action::Compare if self.editor.can_compare() => {
+                if previous.is_some_and(|s| s.mode == Mode::Contrast) {
+                    Mode::Single
+                } else {
+                    Mode::Contrast
+                }
+            }
+            _ => return,
+        };
+        self.editor.sampling = Some(State {
+            mode,
+            flip: previous.is_some_and(|s| s.flip),
+            ..State::default()
+        });
+    }
+
+    fn read_pixel(&self, p: Pt) -> Option<Pixel> {
+        let at = self.source_point(p);
+        let color = unsafe { GetPixel(self.dc, at.0, at.1) };
+        (color != CLR_INVALID).then_some((p, color))
+    }
+
+    pub(super) fn sample_point(&mut self, hwnd: HWND, p: Option<Pt>, accept: bool) {
+        let Some(mut state) = self.editor.sampling else {
+            return;
+        };
+        if state.locked && !accept {
+            return;
+        }
+        state.point(p.and_then(|p| self.read_pixel(p)), accept);
+        if self.editor.sampling != Some(state) {
+            self.invalidate_probe(hwnd);
+            self.editor.sampling = Some(state);
+            self.invalidate_probe(hwnd);
+        }
+    }
+}
+
+pub(super) fn copy_pair(hwnd: HWND, prior: Option<(u32, HWND)>, private: bool) {
+    let Some((image, text)) = CANVASES.with_borrow(|all| {
+        let c = all.get(&hwnd)?;
+        if !c.editor.can_compare() {
+            return None;
+        }
+        Some((c.bmp, c.editor.sampling?.summary()?))
+    }) else {
+        return;
+    };
+    let prior =
+        prior.unwrap_or_else(|| unsafe { (GetClipboardSequenceNumber(), GetClipboardOwner()) });
+    let result = dib::Packed::text_if_current(hwnd, &text, prior, private, || {
+        session::foreground(hwnd)
+            && CANVASES.with_borrow(|all| {
+                all.get(&hwnd).is_some_and(|c| {
+                    c.bmp == image
+                        && c.editor.can_compare()
+                        && c.editor.sampling.and_then(State::summary).as_deref() == Some(&text)
+                })
+            })
+    });
+    feedback(hwnd, result, "已复制两色与比值");
+}
+
+fn feedback(hwnd: HWND, result: Result<(), &'static str>, success: &'static str) {
+    update(hwnd, |c| {
+        c.editor.status = Some(result.err().unwrap_or(success));
+        unsafe {
+            SetTimer(hwnd, FEEDBACK, 1500, None);
+            InvalidateRect(hwnd, null_mut(), 0);
+        }
+    });
+}
+
+pub(super) fn key(hwnd: HWND, key: u16, first: bool) {
+    let Some(state) = CANVASES.with_borrow(|all| {
+        let c = all.get(&hwnd)?;
+        (!c.editor.busy()).then_some(c.editor.sampling).flatten()
+    }) else {
+        return;
+    };
+    if !first || !session::foreground(hwnd) {
+        return;
+    }
+    match key {
+        VK_RETURN
+            if unsafe { GetKeyState(VK_CONTROL.into()) } < 0 && state.mode == Mode::Contrast =>
+        {
+            execute(hwnd, Action::CopyContrast)
+        }
+        VK_RETURN => {
+            if let Some((_, color)) = state.current {
+                feedback(hwnd, dib::Packed::color(hwnd, color), "已复制颜色值");
+            }
+        }
+        VK_TAB => update(hwnd, |c| {
+            if let Some(state) = c.editor.sampling.as_mut() {
+                state.flip = !state.flip;
+                unsafe {
+                    InvalidateRect(hwnd, null_mut(), 0);
+                }
+            }
+        }),
+        VK_F7 => update(hwnd, |c| {
+            c.reframe(VK_F7, false);
+            unsafe {
+                InvalidateRect(hwnd, null_mut(), 0);
+            }
+        }),
+        VK_F6 => {
+            session::changed(hwnd);
+            update(hwnd, |c| {
+                c.editor.sampling = None;
+                c.editor.hide_tools = false;
+                c.reframe(VK_F6, false);
+                unsafe {
+                    InvalidateRect(hwnd, null_mut(), 0);
+                }
+            });
+        }
+        VK_C if unsafe { GetKeyState(VK_CONTROL.into()) } >= 0 => {
+            execute(hwnd, Action::Compare);
+        }
+        VK_SPACE if state.mode != Mode::Single => {
+            if let Some((point, _)) = state.current {
+                update(hwnd, |c| c.sample_point(hwnd, Some(point), true));
+            }
+        }
+        _ => {}
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn srgb_uses_colorref_order_and_unrounded_thresholds() {
+        let white = 0xffffff;
+        assert_eq!(ratio(0, white), 21.);
+        assert_eq!(ratio(0x34ae92, 0x34ae92), 1.);
+        let borderline = ratio(white, 0x801ee0);
+        assert_eq!(ratio(0x801ee0, white), borderline);
+        assert!((borderline - 4.499803).abs() < 0.000001, "{borderline}");
+        assert_eq!(threshold(borderline), "≥ 3:1  ·  < 4.5:1");
+        assert!(ratio_text(borderline).starts_with("4.499"));
+        assert_eq!(threshold(4.5), "≥ 4.5:1");
+        assert_eq!(threshold(3.), "≥ 3:1  ·  < 4.5:1");
+        assert_eq!(threshold(2.99999999), "< 3:1");
+    }
+
+    #[test]
+    fn click_twice_to_lock_never_copy_hover_and_restart_on_third_point() {
+        let a = Some(((8, 10), 0));
+        let b = Some(((11, 21), 0xffffff));
+        let mut s = State {
+            mode: Mode::Contrast,
+            ..Default::default()
+        };
+        s.point(a, false);
+        assert!(s.first.is_none());
+        s.point(a, true);
+        s.point(b, false);
+        assert!(s.summary().is_none());
+        s.point(None, false);
+        assert!(s.colors().is_none());
+        assert_eq!(s.first, a);
+        s.point(b, true);
+        s.point(None, false);
+        s.point(a, false);
+        assert_eq!(s.summary().as_deref(), Some("#000000  #FFFFFF  21.00:1"));
+        s.point(b, true);
+        assert_eq!(s.first, b);
+        assert!(!s.locked && s.summary().is_none());
+    }
+
+    #[test]
+    fn only_plain_capture_can_compare_and_changes_reset_temporary_state() {
+        let mut e = Editor::default();
+        e.show_picker = true;
+        assert!(e.can_compare());
+        e.whiteboard = true;
+        assert!(!e.can_compare());
+        e.whiteboard = false;
+        e.show_picker = false;
+        assert!(!e.can_compare());
+        e.show_picker = true;
+        e.sampling = Some(State::default());
+        assert!(e.escape() && e.sampling.is_none());
+        e.sampling = Some(State::default());
+        e.pick(Tool::Select);
+        assert!(e.sampling.is_none());
+        e.sampling = Some(State::default());
+        e.new_selection();
+        assert!(e.sampling.is_none());
+        e.tool = Tool::Box;
+        e.begin((4, 4));
+        assert!(!e.can_compare());
+    }
+
+    #[test]
+    fn sampling_uses_the_immutable_negative_origin_bitmap_at_any_dpi() {
+        let screen = Area {
+            x: -1536,
+            y: -200,
+            w: 1280,
+            h: 720,
+        };
+        let mut c = Canvas::allocate_dib(screen, BitmapSource::Fill(0)).unwrap();
+        c.editing = true;
+        c.editor.show_picker = true;
+        c.selection = Area {
+            x: 0,
+            y: 0,
+            w: 640,
+            h: 480,
+        };
+        let pink = 0x801ee0;
+        unsafe {
+            SetPixel(c.dc, 8, 15, pink);
+        }
+        for dpi in [96, 144, 192] {
+            c.editor.strip_dpi = dpi;
+            assert_eq!(c.read_pixel((8, 15)), Some(((8, 15), pink)));
+            assert_eq!(c.read_pixel((-1, 0)), None);
+            assert_eq!(c.read_pixel((1280, 5)), None);
+        }
+        assert!(!allow_press(Action::CopyContrast, WM_LBUTTONDBLCLK, true));
+        assert!(!allow_release(Action::CopyContrast, false, true));
+        assert!(!allow_release(Action::CopyContrast, true, false));
+    }
+}

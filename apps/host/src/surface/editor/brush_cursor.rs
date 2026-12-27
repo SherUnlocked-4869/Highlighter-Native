@@ -186,7 +186,7 @@ impl Drop for Cursor {
 impl Canvas {
     pub(in crate::surface) fn brush_cursor(&self, (x, y): Pt, ctrl: bool) -> Option<HCURSOR> {
         let e = &self.editor;
-        if !e.tool.brush() || e.sampling || !self.pass.interactive() {
+        if !e.tool.brush() || e.sampling.is_some() || !self.pass.interactive() {
             return None;
         }
         let view = self.image_view();
@@ -339,9 +339,9 @@ fn native_tip_is_centered_cached_and_excluded_from_output() {
     assert_eq!(c.brush_cursor((0, 0), false), Some(hover));
     assert!(c.brush_cursor((a.w, 0), false).is_none());
     assert!(c.brush_cursor(p, true).is_none());
-    c.editor.sampling = true;
+    c.editor.sampling = Some(Default::default());
     assert!(c.brush_cursor(p, false).is_none());
-    c.editor.sampling = false;
+    c.editor.sampling = None;
     let dest = Canvas::allocate_dib(a, BitmapSource::Fill(0)).unwrap();
     c.editor.begin(p);
     let drawing = cursor(&c);

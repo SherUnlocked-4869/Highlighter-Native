@@ -189,7 +189,7 @@ impl Canvas {
     }
 
     pub(in crate::surface) fn type_label(&mut self, key: usize) {
-        if self.editor.busy() || self.editor.sampling {
+        if self.editor.busy() || self.editor.sampling.is_some() {
             return;
         }
         let a = self.selection;

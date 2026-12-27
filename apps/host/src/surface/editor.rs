@@ -111,6 +111,8 @@ pub(super) enum Action {
     More,
     Close,
     Sample,
+    Compare,
+    CopyContrast,
     PinCopy,
     OutputStyle,
     Split,
@@ -211,8 +213,7 @@ pub(super) struct Editor {
     pub hide_tools: bool,
     pub composing: bool,
     pub status: Option<&'static str>,
-    pub sampling: bool,
-    pub sample: Option<(Pt, u32)>,
+    pub sampling: Option<probe::State>,
     pub pin_press: Option<std::time::Instant>,
     pub pin_context: bool,
     pub show_picker: bool,
@@ -434,8 +435,7 @@ impl Editor {
     pub fn pick(&mut self, tool: Tool) {
         self.watermark = None;
         self.watermark_suffix.clear();
-        self.sampling = false;
-        self.sample = None;
+        self.sampling = None;
         self.pending = None;
         self.last_nudge = None;
         self.selected = None;
@@ -574,10 +574,11 @@ impl Editor {
     }
 
     pub fn escape(&mut self) -> bool {
-        if self.sampling {
-            self.sampling = false;
-            self.sample = None;
-        } else if self.busy() {
+        if self.sampling.take().is_some() {
+            self.hide_tools = false;
+            return true;
+        }
+        if self.busy() {
             self.cancel();
         } else if self.tool == Tool::Watermark {
             self.pick(Tool::Select);

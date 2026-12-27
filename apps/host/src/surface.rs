@@ -30,6 +30,7 @@ pub(super) use pin::{
 mod pointer;
 mod precision;
 mod privacy;
+mod probe;
 pub(super) mod qr;
 mod reannotate;
 mod record;
@@ -532,11 +533,11 @@ fn output(action: Action) -> bool {
 }
 
 fn allow_press(action: Action, msg: u32, foreground: bool) -> bool {
-    !output(action) || (msg == WM_LBUTTONDOWN && foreground)
+    !(output(action) || action == Action::CopyContrast) || (msg == WM_LBUTTONDOWN && foreground)
 }
 
 fn allow_release(action: Action, captured: bool, foreground: bool) -> bool {
-    !output(action) || (captured && foreground)
+    !(output(action) || action == Action::CopyContrast) || (captured && foreground)
 }
 
 fn first_press(lp: isize) -> bool {
@@ -652,6 +653,18 @@ fn dispatch(hwnd: HWND, action: Action, copy_start: Option<(u32, HWND)>, private
         return;
     };
     let private_copy = private_copy || skip;
+    if !matches!(
+        action,
+        Action::Sample | Action::Compare | Action::CopyContrast | Action::More | Action::SkipHistory
+    ) {
+        update(hwnd, |c| {
+            if c.editor.sampling.take().is_some() {
+                unsafe {
+                    InvalidateRect(hwnd, null_mut(), 0);
+                }
+            }
+        });
+    }
     if output(action) {
         update(hwnd, output_style::enforce_budget);
     }
@@ -735,10 +748,11 @@ fn dispatch(hwnd: HWND, action: Action, copy_start: Option<(u32, HWND)>, private
                 reannotate::close(hwnd);
                 return;
             }
-            Action::Sample => update(hwnd, |c| {
-                c.editor.sampling = !c.editor.sampling;
-                c.editor.sample = None;
-            }),
+            Action::Sample | Action::Compare => update(hwnd, |c| c.switch_probe(action)),
+            Action::CopyContrast => {
+                probe::copy_pair(hwnd, copy_start, private_copy);
+                return;
+            }
             Action::Privacy | Action::ReviewCopy => {
                 if session::foreground(hwnd) {
                     privacy::start(hwnd, action == Action::ReviewCopy);
@@ -1229,17 +1243,24 @@ unsafe extern "system" fn callback(hwnd: HWND, msg: u32, wp: usize, lp: isize) -
             WM_MOUSEMOVE | WM_LBUTTONDOWN | WM_LBUTTONDBLCLK
                 if CANVASES.with_borrow(|all| {
                     all.get(&hwnd).is_some_and(|c| {
-                        c.editor.sampling
+                        c.editor.sampling.is_some()
                             && c.editor.pressed.is_none()
                             && c.control_cursor(p).is_none()
                     })
                 }) =>
             {
-                update(hwnd, |c| {
-                    let at = c.source_point(p);
-                    let color = GetPixel(c.dc, at.0, at.1);
-                    c.set_sample(hwnd, (color != CLR_INVALID).then_some((p, color)));
-                });
+                if msg == WM_MOUSEMOVE || session::foreground(hwnd) {
+                    update(hwnd, |c| c.sample_point(hwnd, Some(p), msg != WM_MOUSEMOVE));
+                }
+            }
+            WM_LBUTTONUP | WM_MOUSEWHEEL
+                if CANVASES.with_borrow(|all| {
+                    all.get(&hwnd).is_some_and(|c| {
+                        c.editor.sampling.is_some() && c.editor.pressed.is_none()
+                    })
+                }) =>
+            {
+                // Sampling does not start a stroke, drag or text insertion.
             }
             WM_MOUSEWHEEL if wp & 0xffff == 0 && GetKeyState(VK_MENU.into()) >= 0 => {
                 let delta = (wp >> 16) as i16;
@@ -1338,7 +1359,7 @@ unsafe extern "system" fn callback(hwnd: HWND, msg: u32, wp: usize, lp: isize) -
                             SetTimer(hwnd, PIN_PRESS, 450, None);
                         }
                         c.editor.copy_start = None;
-                        if matches!(action, Action::Copy | Action::PinCopy) {
+                        if matches!(action, Action::Copy | Action::PinCopy | Action::CopyContrast) {
                             c.editor.copy_start = Some(CopyPress {
                                 snapshot: (GetClipboardSequenceNumber(), GetClipboardOwner()),
                                 private: wp & SHIFT_HELD != 0,
@@ -1517,7 +1538,7 @@ unsafe extern "system" fn callback(hwnd: HWND, msg: u32, wp: usize, lp: isize) -
                         return 0;
                     }
                 }
-                if let Some(action @ (Action::Copy | Action::PinCopy)) = run {
+                if let Some(action @ (Action::Copy | Action::PinCopy | Action::CopyContrast)) = run {
                     if let Some(press) = copy_start {
                         if press.private == (wp & SHIFT_HELD != 0) {
                             dispatch(hwnd, action, Some(press.snapshot), press.private);
@@ -1581,21 +1602,12 @@ unsafe extern "system" fn callback(hwnd: HWND, msg: u32, wp: usize, lp: isize) -
                 }
             }
             WM_KEYDOWN
-                if CANVASES
-                    .with_borrow(|all| all.get(&hwnd).is_some_and(|c| c.editor.sampling)) =>
+                if !matches!(wp as u16, VK_F2 | VK_F3 | VK_F4 | VK_F5 | VK_F8)
+                    && CANVASES.with_borrow(|all| {
+                        all.get(&hwnd).is_some_and(|c| c.editor.sampling.is_some())
+                    }) =>
             {
-                if wp == VK_RETURN as usize
-                    && first_press(lp)
-                    && let Some((_, color)) =
-                        CANVASES.with_borrow(|all| all.get(&hwnd)?.editor.sample)
-                {
-                    let result = dib::Packed::color(hwnd, color);
-                    update(hwnd, |c| {
-                        c.editor.status = Some(result.err().unwrap_or("已复制颜色值"))
-                    });
-                    SetTimer(hwnd, FEEDBACK, 1500, None);
-                    InvalidateRect(hwnd, null_mut(), 0);
-                }
+                probe::key(hwnd, wp as u16, first_press(lp));
             }
             WM_KEYDOWN if wp == VK_DELETE as usize && first_press(lp) => {
                 execute(hwnd, Action::Delete)
@@ -1691,8 +1703,9 @@ unsafe extern "system" fn callback(hwnd: HWND, msg: u32, wp: usize, lp: isize) -
                 }
             }
             WM_CHAR
-                if CANVASES
-                    .with_borrow(|all| all.get(&hwnd).is_some_and(|c| c.editor.sampling)) => {}
+                if CANVASES.with_borrow(|all| {
+                    all.get(&hwnd).is_some_and(|c| c.editor.sampling.is_some())
+                }) => {}
             WM_CHAR if wp == 1 && GetKeyState(VK_CONTROL.into()) < 0 => {
                 session::changed(hwnd);
                 update(hwnd, |c| {
@@ -1727,7 +1740,7 @@ unsafe extern "system" fn callback(hwnd: HWND, msg: u32, wp: usize, lp: isize) -
                         if c.button(p) == Some(Action::Pin) && session::foreground(hwnd) {
                             c.editor.pin_context = true;
                             context = true;
-                        } else if c.button(p).is_none() && !c.editor.sampling {
+                        } else if c.button(p).is_none() && c.editor.sampling.is_none() {
                             c.editor.pick(Tool::Select);
                             c.editor.select(c.source_point(p), c.selection);
                             c.editor.cancel();

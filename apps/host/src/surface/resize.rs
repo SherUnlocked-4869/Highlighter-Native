@@ -120,6 +120,7 @@ impl Canvas {
 
     pub(super) fn adjustable(&self) -> bool {
         self.editing
+            && self.editor.sampling.is_none()
             && !self.pinned
             && self.editor.reedit.is_none()
             && (!self.editor.whiteboard || self.editor.tool == Tool::Select)
@@ -297,7 +298,7 @@ fn brush_respects_controls_and_selection_gestures() {
     c.editor.pressed = Some(Action::Pick(Tool::Pen));
     assert_eq!(cursor_at(&c, p, false, true), shared(IDC_CROSS));
     c.editor.pressed = None;
-    c.editor.sampling = true;
+    c.editor.sampling = Some(Default::default());
     assert_eq!(cursor_at(&c, p, false, true), shared(IDC_CROSS));
     c.editor.escape();
     assert_eq!(cursor_at(&c, p, false, true), pen);

@@ -3,6 +3,7 @@ use platform_win::appearance::colorref;
 mod history;
 mod mode;
 mod pins;
+mod probes;
 use crate::settings::pinned_tools::Slots;
 use mode::Mode;
 mod icons;
@@ -655,8 +656,8 @@ impl Editor {
     fn active(&self, action: Action) -> bool {
         let style = self.current().map_or(self.style, |item| item.style);
         match action {
-            Action::Pick(t) => !self.sampling && self.tool == t,
-            Action::Sample => self.sampling,
+            Action::Pick(t) => self.sampling.is_none() && self.tool == t,
+            Action::Sample => self.sampling.is_some(),
             Action::Privacy => self.privacy.is_some(),
             Action::OutputStyle => self.output.enabled,
             Action::Palette => self.palette.is_some(),
@@ -672,6 +673,8 @@ impl Editor {
             return action != Action::Privacy;
         }
         match action {
+            Action::Compare => !self.can_compare(),
+            Action::CopyContrast => !self.can_compare() || !self.sampling.is_some_and(|s| s.locked),
             Action::Undo => self.cursor == 0,
             Action::Redo => self.redo.is_empty(),
             Action::Arrange | Action::Delete => self.selected.is_none(),
@@ -914,6 +917,7 @@ impl Canvas {
         }
         if self.strip_panels().into_iter().flatten().any(inside)
             || self.history_bounds().into_iter().flatten().any(inside)
+            || self.probe_panel().is_some_and(|panel| inside(panel.area))
         {
             return Some(
                 if self
@@ -944,6 +948,9 @@ impl Canvas {
         }
         if !self.editing || self.editor.hide_tools {
             return None;
+        }
+        if let Some(button) = self.probe_panel().and_then(|panel| panel.hit((x, y))) {
+            return Some(button);
         }
         if self.history_bounds()[0]
             .is_some_and(|r| (r.x..r.x + r.w).contains(&x) && (r.y..r.y + r.h).contains(&y))
@@ -982,6 +989,10 @@ impl Canvas {
         let dirty = |r: RECT| unsafe {
             InvalidateRect(hwnd, &r, 0);
         };
+        if matches!(action, Action::Compare | Action::CopyContrast) {
+            self.invalidate_probe(hwnd);
+            return;
+        }
         if action == Action::SkipHistory {
             for a in self.history_bounds().into_iter().flatten() {
                 dirty(RECT {
@@ -1020,22 +1031,11 @@ impl Canvas {
         }
     }
 
-    pub(in crate::surface) fn set_sample(&mut self, hwnd: HWND, next: Option<(Pt, u32)>) {
-        if self.editor.sample == next {
-            return;
-        }
-        for (point, _) in [self.editor.sample, next].into_iter().flatten() {
-            unsafe {
-                InvalidateRect(hwnd, &self.sample_bounds(point), 0);
-            }
-        }
-        self.editor.sample = next;
-    }
-
     pub(in crate::surface) fn hover_button(&mut self, hwnd: HWND, p: Pt) {
-        if self.editor.sample.is_some() && (p.0 < 0 || p.1 < 0 || self.control_cursor(p).is_some())
+        if self.editor.sampling.is_some()
+            && (p.0 < 0 || p.1 < 0 || self.control_cursor(p).is_some())
         {
-            self.set_sample(hwnd, None);
+            self.sample_point(hwnd, None, false);
         }
         if self.pinned || !self.editing || self.editor.busy() || self.editor.adjusting.is_some() {
             return;
@@ -1140,6 +1140,7 @@ impl Canvas {
             }
             let layout = self.strip();
             let a = layout.outer;
+            self.paint_probe_marks(dc);
             for panel in [Some(layout.main), layout.properties].into_iter().flatten() {
                 round(
                     dc,
@@ -1211,17 +1212,12 @@ impl Canvas {
             if let Some((r, label)) = hint {
                 self.tooltip(dc, &text, a, r, label);
             }
-            if self.editor.sampling
-                && let Some(((x, y), color)) = self.editor.sample
+            if let Some(panel) = self.probe_panel() {
+                panel.paint(self, dc, &text);
+            } else if let Some(state) = self.editor.sampling
+                && let Some(((x, y), color)) = state.current
             {
-                let label = wide(&format!(
-                    "{}   RGB({}, {}, {})   Enter {}",
-                    hex(color),
-                    color & 255,
-                    (color >> 8) & 255,
-                    (color >> 16) & 255,
-                    tr("复制")
-                ));
+                let label = wide(&state.compact_label(&self.editor, color));
                 let mut area = self.sample_bounds((x, y));
                 if let Some(size) = text.measure(&label) {
                     area.right = area.right.min(area.left + size.cx + px(20, dpi));

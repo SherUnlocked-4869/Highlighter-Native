@@ -76,8 +76,7 @@ fn invalidate(c: &mut Canvas, suggested: Option<RECT>) -> Option<bool> {
     c.editor.cancel();
     c.editor.privacy = None;
     c.editor.composing = false;
-    c.editor.sampling = false;
-    c.editor.sample = None;
+    c.editor.sampling = None;
     c.editor.hover_tool = None;
     c.editor.palette = None;
     c.output_panel = None;
