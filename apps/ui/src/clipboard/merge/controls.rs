@@ -117,7 +117,7 @@ impl Panel {
             tr("合并文本")
         };
         panel_chrome::title(p, title, format!("{n} / 20")).child(
-            panel_chrome::close(p, self.nav.button(Stop::Close, "close-merge", "×", false))
+            self.nav.track(Stop::Close, panel_chrome::close("close-merge"))
                 .on_click(cx.listener(|this, _, w, cx| this.hide(w, cx))),
         )
     }

@@ -23,7 +23,8 @@ fn strip(p: Palette) -> Div {
 }
 
 impl Translation {
-    fn title(&self, p: Palette, cx: &Context<Self>) -> Div {
+    fn title(&self, p: Palette, maximized: bool, cx: &Context<Self>) -> Div {
+        use crate::panel_chrome::{Caption, caption};
         let model = self
             .destination
             .as_ref()
@@ -85,13 +86,12 @@ impl Translation {
                 })),
             )
             .child(
-                action("minimize", "−", false, true)
-                    .aria_label(tr("最小化"))
+                caption("minimize", Caption::Minimize).tab_index(0)
                     .on_click(cx.listener(|_, _, w, _| w.minimize_window())),
             )
             .child(
-                action("maximize", "□", false, true)
-                    .aria_label(tr("最大化或还原"))
+                caption("maximize", if maximized { Caption::Restore } else { Caption::Maximize })
+                    .tab_index(0)
                     .on_click(cx.listener(|_, _, w, _| {
                         if let Some(hwnd) = home::handle(w) {
                             unsafe {
@@ -106,9 +106,7 @@ impl Translation {
                     })),
             )
             .child(
-                action("close", "×", false, true)
-                    .aria_label(tr("关闭"))
-                    .text_size(px(18.))
+                caption("close", Caption::Close).tab_index(0)
                     .on_click(cx.listener(|this, _, w, cx| {
                         this.stop(cx);
                         w.remove_window();
@@ -493,7 +491,7 @@ impl Render for Translation {
             .on_mouse_move(cx.listener(Self::drag))
             .on_mouse_up(MouseButton::Left, cx.listener(Self::release))
             .on_mouse_up_out(MouseButton::Left, cx.listener(Self::release))
-            .child(self.title(p, cx))
+            .child(self.title(p, w.is_maximized(), cx))
             .child(
                 div()
                     .flex()

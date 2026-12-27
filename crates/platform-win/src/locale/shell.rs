@@ -74,6 +74,8 @@ pub(super) fn lookup(key: &str) -> Option<(&'static str, &'static str)> {
         "未配置" => ("Not configured", "未設定"),
         "关闭" => ("Close", "關閉"),
         "最小化" => ("Minimise", "最小化"),
+        "最大化" => ("Maximise", "最大化"),
+        "还原窗口" => ("Restore window", "還原視窗"),
         "读取失败" => ("Unavailable", "讀取失敗"),
         "识别引擎" => ("OCR engine", "辨識引擎"),
         "模型" => ("Model", "模型"),

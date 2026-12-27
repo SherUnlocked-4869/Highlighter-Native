@@ -76,7 +76,7 @@ impl Answer {
             Self::pin,
         );
         let close = self.action(
-            panel_chrome::button(p, "close", "×", false),
+            panel_chrome::close("close"),
             "关闭",
             true,
             &self.buttons.close,
@@ -97,7 +97,7 @@ impl Answer {
                         el.bg(p.soft).border_color(p.outline).text_color(p.on_soft)
                     }),
             )
-            .child(panel_chrome::close(p, close));
+            .child(close);
 
         let last = self.turns.last();
         let (phase, color) = if self.clipboard.is_some() {
@@ -249,6 +249,11 @@ impl Answer {
                 let header = div()
                     .id(("detail", i))
                     .role(Role::Button)
+                    .aria_expanded(expanded)
+                    .tab_index(0)
+                    .border_1()
+                    .border_color(gpui::transparent_black())
+                    .focus_visible(move |s| s.border_color(p.accent))
                     .aria_label(if expanded {
                         tr("收起思考过程")
                     } else {
@@ -261,13 +266,9 @@ impl Answer {
                     .py(px(10.))
                     .cursor_pointer()
                     .hover(move |s| s.bg(p.hover))
-                    .child(div().font_family("Segoe Fluent Icons").child("\u{ea80}"))
+                    .child(home::fluent("\u{ea80}", 14.))
                     .child(div().flex_1().child(tr("思考过程")))
-                    .child(
-                        div()
-                            .text_size(px(11.))
-                            .child(if expanded { "▾" } else { "▸" }),
-                    )
+                    .child(crate::motion::chevron(expanded, p.muted))
                     .on_click(cx.listener(move |this, _, _, cx| {
                         if let Some(turn) = this.turns.get_mut(i) {
                             turn.expanded = !turn.expanded;

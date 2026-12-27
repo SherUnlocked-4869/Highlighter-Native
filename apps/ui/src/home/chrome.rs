@@ -103,36 +103,14 @@ fn cell(label: &'static str, value: impl Into<SharedString>, tone: u32, gap: f32
 }
 
 fn caption_button(close: bool, cx: &Context<Home>) -> Stateful<Div> {
-    let (id, title, mark) = if close {
-        ("close-home", "关闭", "\u{e8bb}")
+    use crate::panel_chrome::{Caption, caption};
+    let (id, action) = if close {
+        ("close-home", Caption::Close)
     } else {
-        ("minimize", "最小化", "\u{e921}")
+        ("minimize", Caption::Minimize)
     };
-    div()
-        .id(id)
-        .role(Role::Button)
-        .aria_label(tr(title))
+    caption(id, action)
         .tab_index(0)
-        .cursor_pointer()
-        .flex_none()
-        .size(px(32.))
-        .rounded(general::edge(7.))
-        .flex()
-        .items_center()
-        .justify_center()
-        .font_family("Segoe Fluent Icons")
-        .font_weight(FontWeight::NORMAL)
-        .text_size(px(12.))
-        .text_color(rgb(0x445972))
-        .focus_visible(|d| d.border_2().border_color(rgb(INK)))
-        .hover(move |d| {
-            if close {
-                d.bg(rgb(0xc63340)).text_color(rgb(0xffffff))
-            } else {
-                d.bg(rgb(0xeaf0f7)).text_color(rgb(INK))
-            }
-        })
-        .child(mark)
         .on_click(cx.listener(move |this, _, w, cx| {
             this.cancel_recording(w);
             if close {

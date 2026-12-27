@@ -169,12 +169,60 @@ pub(super) fn quiet(p: Palette, button: Stateful<Div>) -> Stateful<Div> {
         .text_color(p.muted)
 }
 
-pub(super) fn close(p: Palette, button: Stateful<Div>) -> Stateful<Div> {
-    quiet(p, button)
+#[derive(Clone, Copy)]
+pub(super) enum Caption {
+    Minimize,
+    Maximize,
+    Restore,
+    Close,
+}
+
+/// Keep the hit area and hover/focus feedback identical. The owner retains
+/// its own focus order and close semantics (hide, confirm, or remove).
+pub(super) fn caption(id: impl Into<gpui::ElementId>, action: Caption) -> Stateful<Div> {
+    use platform_win::locale::tr;
+    let (label, mark) = match action {
+        Caption::Minimize => ("最小化", "\u{e921}"),
+        Caption::Maximize => ("最大化", "\u{e922}"),
+        Caption::Restore => ("还原窗口", "\u{e923}"),
+        Caption::Close => ("关闭", "\u{e8bb}"),
+    };
+    let t = home::general::colors();
+    let id = id.into();
+    #[cfg(all(test, todo_view_tests))]
+    let selector = id.to_string();
+    let button = div()
+        .id(id)
+        .role(Role::Button)
+        .aria_label(tr(label))
         .occlude()
+        .cursor_pointer()
         .flex_none()
-        .w(px(32.))
-        .h(px(32.))
-        .text_size(px(18.))
-        .aria_label(tr("关闭"))
+        .flex()
+        .items_center()
+        .justify_center()
+        .size(px(32.))
+        .rounded(home::general::edge(7.))
+        .border_1()
+        .border_color(gpui::transparent_black())
+        .text_color(rgb(t.secondary))
+        .hover(move |d| {
+            if crate::tones::high_contrast() {
+                d.bg(rgb(t.selected)).text_color(rgb(t.selected_ink))
+            } else if matches!(action, Caption::Close) {
+                d.bg(rgb(0xc63340)).text_color(rgb(0xffffff))
+            } else {
+                d.bg(rgb(t.hover)).text_color(rgb(t.ink))
+            }
+        })
+        .active(move |d| d.bg(rgb(t.pressed)).text_color(rgb(t.ink)))
+        .focus_visible(move |d| d.border_color(rgb(t.ink)))
+        .child(home::fluent(mark, 12.));
+    #[cfg(all(test, todo_view_tests))]
+    let button = button.debug_selector(|| selector);
+    button
+}
+
+pub(super) fn close(id: impl Into<gpui::ElementId>) -> Stateful<Div> {
+    caption(id, Caption::Close)
 }

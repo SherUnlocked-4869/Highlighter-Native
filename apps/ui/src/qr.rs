@@ -253,9 +253,7 @@ impl Render for ResultView {
                     .text_color(theme.on_soft),
             )
             .child(
-                control("qr-close", "×", false)
-                    .occlude()
-                    .aria_label(tr("关闭"))
+                crate::panel_chrome::close("qr-close").tab_index(0)
                     .on_click(|_, w, _| w.remove_window()),
             );
         let mut body = div()

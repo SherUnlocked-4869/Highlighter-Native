@@ -489,13 +489,10 @@ impl Panel {
         }
         let head = head.child(
             self.nav
-                .button(
+                .track(
                     Stop::History,
-                    (if ocr { "ocr-close" } else { "preview-close" }, revision),
-                    "×",
-                    false,
+                    crate::panel_chrome::close((if ocr { "ocr-close" } else { "preview-close" }, revision)),
                 )
-                .occlude()
                 .aria_label(if ocr {
                     tr("关闭提取结果")
                 } else {

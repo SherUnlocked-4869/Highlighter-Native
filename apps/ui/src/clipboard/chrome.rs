@@ -162,7 +162,7 @@ impl Panel {
                 .on_click(cx.listener(|this, _, _, cx| this.toggle(cx))),
             )
             .child(
-                panel_chrome::close(p, self.nav.button(Stop::Close, "close", "×", false))
+                self.nav.track(Stop::Close, panel_chrome::close("close"))
                     .on_click(cx.listener(|this, _, w, cx| this.hide(w, cx))),
             );
         // Reserve the entire status row for all three counts before a

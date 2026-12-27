@@ -394,7 +394,7 @@ impl Picker {
                 .border_color(if expanded { super::field_focus_color() } else { gpui::rgba(0) })
                 .bg(if expanded || active { gpui::rgb(t.selected) } else { gpui::rgba(0) })
                 .text_color(gpui::rgb(if expanded || active { t.selected_ink } else { t.secondary }))
-                .child(inner.justify_center().child(icon(mark, 15.))),
+                .child(inner.justify_center().child(super::fluent(mark, 15.))),
             _ => base.child(
                 inner.px(px(9.)).gap(px(7.))
                     .children(leading)
@@ -681,7 +681,7 @@ impl Picker {
                         })
                         .child(div().flex_1().min_w_0().text_ellipsis().debug_selector(|| title.clone()).child(title))
                         .child(div().flex_none().w(px(14.)).when(current, |v| {
-                            v.child(icon("\u{e73e}", 12.).text_color(super::selected_text()))
+                            v.child(super::fluent("\u{e73e}", 12.).text_color(super::selected_text()))
                         }))
                 }).collect()
             }).track_scroll(&scroll).w_full().h(body_h.min(px(ROW * n as f32)));
@@ -733,10 +733,6 @@ impl Placement {
         };
         (point(x, y.max(top)), width, height - chrome)
     }
-}
-
-fn icon(glyph: &'static str, size: f32) -> Div {
-    div().flex_none().font_family("Segoe Fluent Icons").text_size(px(size)).child(glyph)
 }
 
 #[derive(Clone, Copy)]

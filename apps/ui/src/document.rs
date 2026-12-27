@@ -770,11 +770,7 @@ impl Render for Document {
                     .child(tr(badge)),
             )
             .child(
-                button("doc-close", "×", true)
-                    .occlude()
-                    .aria_label(tr("关闭"))
-                    .size(px(32.))
-                    .text_size(px(19.))
+                crate::panel_chrome::close("doc-close").tab_index(0)
                     .on_click(cx.listener(|this, _, w, cx| this.request_close(w, cx))),
             );
         let mut panes = div().flex_1().min_h_0().flex();

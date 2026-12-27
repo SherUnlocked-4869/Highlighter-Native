@@ -335,8 +335,7 @@ impl Dialog {
                     .justify_between()
                     .child(bold(label).text_size(px(16.)))
                     .child(
-                        control("close-dialog", "×", false)
-                            .aria_label(tr("关闭"))
+                        crate::panel_chrome::close("close-dialog").tab_index(0)
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.dialog = None;
                                 cx.notify();

@@ -289,12 +289,20 @@ struct Home {
     message: Option<&'static str>,
 }
 
-pub(crate) fn icon(text: &'static str) -> Div {
+/// An uncoloured Fluent mark inherits the foreground of its control, including
+/// the selected, disabled and Windows high-contrast states.
+pub(crate) fn fluent(text: &'static str, size: f32) -> Div {
     div()
+        .flex_none()
         .font_family("Segoe Fluent Icons")
-        .text_size(px(17.))
-        .text_color(rgb(0x486783))
+        .font_weight(gpui::FontWeight::NORMAL)
+        .text_size(px(size))
+        .line_height(gpui::relative(1.))
         .child(text)
+}
+
+pub(crate) fn icon(text: &'static str) -> Div {
+    fluent(text, 17.).text_color(rgb(0x486783))
 }
 pub(crate) fn field_focus_color() -> gpui::Rgba {
     gpui::rgb(general::colors().link)

@@ -364,7 +364,7 @@ impl Editor {
             )),
         )
         .child(
-            button("close-split", "×", false)
+            crate::panel_chrome::close("close-split").tab_index(0)
                 .aria_label(tr("关闭拆图编辑器"))
                 .on_click(cx.listener(|this, _, w, cx| {
                     if this.export.is_some() {
