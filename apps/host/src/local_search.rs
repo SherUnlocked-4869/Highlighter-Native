@@ -400,6 +400,8 @@ static TARGET: OnceLock<Mutex<Option<TargetInfo>>> = OnceLock::new();
 static QUERY_CACHE: OnceLock<Mutex<ResultCache>> = OnceLock::new();
 mod visibility;
 pub use visibility::CacheGeneration;
+mod attachment;
+pub use attachment::FileVersion;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CachePolicy {

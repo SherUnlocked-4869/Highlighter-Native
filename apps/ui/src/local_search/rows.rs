@@ -124,6 +124,7 @@ fn icon_key(item: &SearchItem) -> String {
 // Use an immutable snapshot, never re-read the entity from a render callback.
 struct Rows {
     compact: bool,
+    staged: Arc<Vec<super::shelf::Entry>>,
     results: Rc<Vec<SearchItem>>,
     icons: Rc<Icons>,
     palette: Palette,
@@ -253,6 +254,7 @@ fn render_row(search: &Rows, weak: &RowTarget, index: usize) -> AnyElement {
     let weak_reveal = weak.clone();
     let weak_copy = weak.clone();
     let weak_copy_file = weak.clone();
+    let weak_stage = weak.clone();
     let row = div()
         .id(("local-search-row", index))
         .role(Role::ListItem)
@@ -351,7 +353,21 @@ fn render_row(search: &Rows, weak: &RowTarget, index: usize) -> AnyElement {
                         }),
                 )
                 .when(!item.is_folder, |actions| {
+                    let staged = search.staged.iter().any(|e| e.path == item.full_path);
+                    let (label, mark) = if staged {
+                        ("移除暂存", "\u{e738}")
+                    } else {
+                        ("暂存", "\u{e710}")
+                    };
                     actions.child(
+                        row_action(("local-search-stage", index), label, mark, search)
+                            .aria_selected(staged)
+                            .when(staged, |d| d.bg(p.soft).text_color(p.on_soft))
+                            .on_click(move |_, _, cx| {
+                                cx.stop_propagation();
+                                weak_stage.update(cx, |this, cx| this.stage(index, cx));
+                            }),
+                    ).child(
                         row_action(("local-search-copy-file", index), "复制文件", "\u{e8c8}", search)
                             .on_click(move |_, w, cx| {
                                 cx.stop_propagation();
@@ -469,7 +485,8 @@ impl Search {
             self.ensure_icons(first..(first + span).min(loaded), cx);
         }
         let rows = Rows {
-            compact: work_width < px(platform_win::locale::pick(750., 870., 750.)),
+            compact: work_width < px(platform_win::locale::pick(830., 970., 830.)),
+            staged: self.shelf.entries.clone(),
             results: self.results.clone(), icons: self.icons.clone(), palette: p,
             keyword: self.result_keyword.clone().unwrap_or_default(), active: self.active,
         };

@@ -166,7 +166,30 @@ pub fn drag_file(target: &str) -> Result<(), &'static str> {
     if !existing_file(target) {
         return Err("只能拖动存在的文件");
     }
-    let bytes = encode_file_list(&[target.to_owned()])?;
+    drag_files(&[target.to_owned()]).map(|_| ())
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum DropOutcome {
+    Copied,
+    Cancelled,
+    Rejected,
+}
+
+fn outcome(result: HRESULT, effect: DROPEFFECT) -> Result<DropOutcome, &'static str> {
+    if result == DRAGDROP_S_CANCEL {
+        Ok(DropOutcome::Cancelled)
+    } else if result == DRAGDROP_S_DROP && effect.0 & DROPEFFECT_COPY.0 != 0 {
+        Ok(DropOutcome::Copied)
+    } else if result.is_err() {
+        Err("无法启动拖放")
+    } else {
+        Ok(DropOutcome::Rejected)
+    }
+}
+
+pub(crate) fn drag_files(paths: &[String]) -> Result<DropOutcome, &'static str> {
+    let bytes = encode_file_list(paths)?;
     unsafe {
         if OleInitialize(None).is_err() {
             return Err("无法启动拖放");
@@ -184,8 +207,17 @@ pub fn drag_file(target: &str) -> Result<(), &'static str> {
         drop(source);
         drop(object);
         OleUninitialize();
-        result.ok().map_err(|_| "无法启动拖放")
+        outcome(result, effect)
     }
+}
+
+#[test]
+fn drag_cancel_and_unaccepted_drop_are_not_successful_copies() {
+    assert_eq!(outcome(DRAGDROP_S_CANCEL, DROPEFFECT_COPY), Ok(DropOutcome::Cancelled));
+    assert_eq!(outcome(DRAGDROP_S_DROP, DROPEFFECT(0)), Ok(DropOutcome::Rejected));
+    assert_eq!(outcome(S_OK, DROPEFFECT_COPY), Ok(DropOutcome::Rejected));
+    assert_eq!(outcome(DRAGDROP_S_DROP, DROPEFFECT_COPY), Ok(DropOutcome::Copied));
+    assert!(outcome(E_INVALIDARG, DROPEFFECT_COPY).is_err());
 }
 
 fn existing_file(target: &str) -> bool {

@@ -5,6 +5,7 @@ mod placement;
 mod preview;
 mod query;
 mod rows;
+mod shelf;
 
 use super::*;
 use gpui::{
@@ -130,6 +131,7 @@ pub(super) struct Search {
     preview: Option<preview::PreviewState>,
     preview_jobs: preview::Jobs,
     reclaim_task: Option<gpui::Task<()>>,
+    shelf: shelf::Shelf,
     icons: Rc<Icons>,
     icon_tasks: HashMap<String, gpui::Task<()>>,
     press: Option<(usize, gpui::Point<gpui::Pixels>)>,
@@ -224,6 +226,7 @@ impl Search {
                 return;
             }
             if field.query() != this.keyword {
+                this.shelf.close_list();
                 this.keyword = field.query().to_owned();
                 this.start_query(true, cx);
             }
@@ -270,6 +273,7 @@ impl Search {
             preview: None,
             preview_jobs: Default::default(),
             reclaim_task: None,
+            shelf: Default::default(),
             icons: Rc::default(),
             icon_tasks: HashMap::new(),
             press: None,
@@ -363,6 +367,8 @@ impl Search {
     }
 
     fn dismiss(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        self.shelf.hide();
+        self.notice = None;
         self.sort_picker.close();
         self.close_preview(cx);
         self.searching = false;
@@ -378,9 +384,16 @@ impl Search {
                 self.settings.match_path, self.settings.max_results, &self.settings.sort_mode);
             cx.background_spawn(async move { generation.trim_hidden(&keep) }).detach();
         }
+        self.schedule_reclaim(cx);
+    }
+
+    fn schedule_reclaim(&mut self, cx: &mut Context<Self>) {
         let task = cx.spawn(async move |this, cx| {
             cx.background_executor().timer(RECLAIM_AFTER).await;
             let _ = this.update(cx, |this, cx| {
+                // OLE may pump a deactivate notification during a long drag.
+                // Give the basket its normal lifetime after the drop returns.
+                if this.shelf.dragging { return; }
                 this.reclaim_task = None;
                 cx.quit();
             });
@@ -410,6 +423,7 @@ impl Search {
     fn key(&mut self, event: &KeyDownEvent, w: &mut Window, cx: &mut Context<Self>) {
         if self.input.read(cx).composing() || self.sort_picker.is_open()
             || self.handle_find_key(event, w, cx)
+            || self.shelf_key(event, w, cx)
         {
             return;
         }
@@ -809,6 +823,9 @@ impl Render for Search {
             w.scale_factor(),
         );
         let (mut area, waiting) = self.render_results(work_width, w, cx);
+        if let Some(list) = self.shelf_popup(cx) {
+            area = area.child(list);
+        }
         if let Some(preview) = self.render_preview(cx) {
             area = area.child(crate::motion::enter(preview, "file-preview-in", crate::motion::Effect::Overlay));
         }
@@ -823,6 +840,9 @@ impl Render for Search {
             .font_family("Segoe UI Variable Text")
             .track_focus(&self.focus)
             .capture_key_down(cx.listener(Self::key))
+            .on_mouse_move(cx.listener(Self::move_basket))
+            .on_mouse_up(MouseButton::Left, cx.listener(Self::release_basket))
+            .on_mouse_up_out(MouseButton::Left, cx.listener(Self::release_basket))
             .child(self.top_bar(rail, w, cx))
             .child(div().flex().flex_1().min_h_0().w_full().pb(px(6.))
                 .child(self.sidebar(rail, cx))
@@ -830,6 +850,7 @@ impl Render for Search {
                     .bg(p.surface).border_1().border_color(p.line)
                     .rounded(general::workspace_radius()).overflow_hidden()
                     .child(area)
+                    .when_some(self.shelf_bar(work_width, cx), |d, bar| d.child(bar))
                     .child(self.footer(work_width < px(610.), waiting, cx))))
     }
 }
