@@ -264,6 +264,11 @@ impl ResultView {
         let n = self.choices.count();
         let active = self.choices.active;
         if stroke.key == "enter" {
+            // A tabbed button handles its own key release. In particular,
+            // Enter on Close must never disclose a selected code.
+            if !self.focus.is_focused(w) {
+                return false;
+            }
             if !event.is_held {
                 self.confirm(active, cx);
             }

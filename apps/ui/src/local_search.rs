@@ -472,13 +472,7 @@ impl Search {
         let mods = event.keystroke.modifiers;
         let plain = !mods.control && !mods.alt && !mods.platform;
         if key == "tab" && plain {
-            if mods.shift {
-                w.focus_prev(cx);
-            } else {
-                w.focus_next(cx);
-            }
-            w.prevent_default();
-            cx.stop_propagation();
+            home::tab_navigation(event, w, cx);
             return;
         }
         // A focused button owns its activation keys. Opening the highlighted

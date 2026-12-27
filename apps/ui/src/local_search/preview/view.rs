@@ -276,7 +276,7 @@ impl Search {
                     if !lang.is_empty() {
                         body = body.child(
                             div()
-                                .font_family("Microsoft YaHei UI")
+                                .font_family("Segoe UI Variable Text")
                                 .text_size(px(10.))
                                 .text_color(p.muted)
                                 .child(lang.clone()),
@@ -288,7 +288,7 @@ impl Search {
                     if lines.len() > 400 {
                         body = body.child(
                             div()
-                                .font_family("Microsoft YaHei UI")
+                                .font_family("Segoe UI Variable Text")
                                 .text_size(px(11.))
                                 .text_color(p.muted)
                                 .child(tr("代码块过大，仅显示前 400 行")),

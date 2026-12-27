@@ -234,6 +234,7 @@ impl Render for Review {
             .flex_col()
             .track_focus(&self.focus)
             .capture_key_down(cx.listener(Self::key))
+            .on_key_down(crate::home::tab_navigation)
             .font_family("Segoe UI Variable Text")
             .text_size(px(14.))
             .text_color(p.text)

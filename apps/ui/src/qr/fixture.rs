@@ -120,6 +120,20 @@ fn position_navigation_and_more_keep_the_confirmed_text() {
 }
 
 #[test]
+fn tab_to_close_does_not_confirm_the_hidden_position_on_enter() {
+    let mut app = TestAppContext::single();
+    let (view, cx) = result(&mut app, &[(WIFI, false)]);
+    cx.simulate_keystrokes("tab enter");
+    cx.run_until_parked();
+    cx.update(|w, cx| {
+        let v = view.read(cx);
+        assert!(!v.focus.is_focused(w));
+        assert!(v.choosing() && v.text.is_empty() && v.link.is_none());
+    });
+    assert!(cx.debug_bounds("qr-copy").is_none());
+}
+
+#[test]
 fn a_single_wifi_code_remains_hidden_until_explicit_confirmation() {
     let mut app = TestAppContext::single();
     let (view, cx) = result(&mut app, &[(WIFI, false)]);

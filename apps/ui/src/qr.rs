@@ -336,12 +336,12 @@ impl Render for ResultView {
             .size_full()
             .flex()
             .flex_col()
-            .font_family("Microsoft YaHei UI")
             .font_family("Segoe UI Variable Text")
             .text_color(theme.text)
             .bg(theme.background)
             .track_focus(&self.focus)
             .on_key_down(cx.listener(Self::key))
+            .on_key_down(home::tab_navigation)
             .child(header)
             .child(body)
     }
