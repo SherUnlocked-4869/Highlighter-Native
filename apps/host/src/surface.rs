@@ -560,9 +560,12 @@ fn interrupt(hwnd: HWND, msg: u32) {
     update(hwnd, |c| {
         c.zoom.interrupt();
         c.editor.recognition.cancel_peek();
-        if let Some(view) = c.editor.pin.long.as_mut() {
-            view.interrupt();
-        }
+        let erased_mark = c
+            .editor
+            .pin
+            .long
+            .as_mut()
+            .is_some_and(|view| view.interrupt());
         if c.anchor.take().is_some() {
             c.selection = Area::default();
             if let Some(s) = &mut c.smart {
@@ -572,7 +575,7 @@ fn interrupt(hwnd: HWND, msg: u32) {
                 InvalidateRect(hwnd, null_mut(), 0);
             }
         }
-        if c.editor.busy() {
+        if c.editor.busy() || erased_mark {
             unsafe {
                 InvalidateRect(hwnd, null_mut(), 0);
             }

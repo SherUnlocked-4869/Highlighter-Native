@@ -88,10 +88,12 @@ impl View {
         }
     }
 
-    pub(super) fn interrupt(&mut self) {
+    /// A live window must repaint when this erased a visible seam, even
+    /// without a drag. The expiry timer can no longer see the old mark.
+    pub(super) fn interrupt(&mut self) -> bool {
         self.drag = None;
-        self.marker = None;
         self.remainder = [0, 0];
+        self.marker.take().is_some()
     }
     // Preserve the capture's short axis. Never scale the whole document down
     // just so its last row or column would fit on the display.

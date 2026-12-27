@@ -169,7 +169,8 @@ mod tests {
                 assert_eq!(view.marker.unwrap().at, 700);
                 key(&mut view, window, VK_PRIOR, false);
                 assert_eq!(view.marker.unwrap().at, 220);
-                view.interrupt();
+                assert!(view.interrupt());
+                assert!(!view.interrupt());
                 assert!(view.marker.is_none());
             }
         }
