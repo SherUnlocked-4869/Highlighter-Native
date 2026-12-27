@@ -56,7 +56,7 @@
 
 ## 自动化证据
 
-在 Windows 工作区用默认目标目录、离线锁定依赖和隔离样本执行。本轮复核共 91 项通过。只列对应筛选范围，同一条测试多次通过只计一次。 P02 新增的全帧与逐行解码对照、单独的 Release 计时均由总表另记，本组筛选不计入这两项。
+在 Windows 工作区用默认目标目录、离线锁定依赖和隔离样本执行。本轮复核共 91 项通过。只列对应筛选范围，同一条测试多次通过只计一次。下文的 [P02 像素一致性与 Release 计时](#p02-bench)另行验证。
 
 ```powershell
 cargo test --locked --offline -p highlighter-host --lib -- surface::gallery::pagination:: surface::gallery::tests::export_target:: surface::gallery::tests::file_export_cannot_replace_a_managed_version surface::gallery::tests::pdf_review surface::gallery::region:: surface::gallery::capacity:: surface::gallery::tests::cleanup surface::gallery::tests::todo surface::gallery::tests::capture_links surface::gallery::storyboard:: surface::gallery::thumbnail:: surface::gallery::comparison:: surface::gallery::index:: --skip surface::gallery::region::compatibility:: --test-threads=1
@@ -73,6 +73,27 @@ cargo test --locked --offline -p platform-win --lib -- locale::experience::galle
 [保存目标回归](../../apps/host/src/surface/gallery/tests/export_target.rs)在仓库临时目录内模拟编码时另一程序创建同名文件、确认替换后原文件改名并出现等长新文件、原地改写、删除、重复使用旧确认及编码失败，逐次核对保留内容和临时文件清理。成功写入仅用 PDF 后缀，以免更改用户的 PNG 导出目录偏好。另测版本 1 进入分页后出现版本 2，单图退回被拒绝，批量清单只剩一项仍按原版本写入。在临时写入句柄关闭后模拟出现新修订，验证新文件未创建、旧文件未覆盖，且临时文件清理完毕。[受管名称用例](../../apps/host/src/surface/gallery/tests.rs)验证当前库原图和修订受保护，同库普通文件名及其他目录同名文件不在保护范围内。
 
 交叉复核覆盖 [R02 识字范围](development-plan.md#r02)。单图复查曾在检索 `ΠΕΡΙΟΧΟΣ` 的小写 `περιοχος` 时命中却不显示上下文，新增测试先复现，改为整串转小写并按原文定位后通过。后台识字错误单列并绑定原图，避免覆盖其他核对面板的提示。待办操作在窄卡片允许换行，识字徽标的点击不会传给原图。离开列表后，延迟到达的缩略图请求不应重新启动。核验、排版和删除的确认按钮均核对当前操作，旧回复、双击第二下和按键连发不能沿用刚才的确认。
+
+<a id="p02-bench"></a>
+## P02 · 4K 普通图逐行解码与取消计时
+
+`10ef2c8` 添加[参考解码器与合成样本](../../apps/host/src/surface/gallery/region/compatibility.rs)，只为宿主测试引用工作区已锁定、界面正在使用的 `image 0.25.10`。未增加新的依赖版本或生产依赖。`4a00edd` 在[逐行展开](../../apps/host/src/surface/gallery/region.rs)中按通道数分派，按整行追加固定大小的 BGRA 像素。对全不透明的 RGBA 行跳过混色，每四个像素一起检查透明度，并单独核对不足四个的尾部。透明区域按白底合成。
+
+**为何调整**　第一轮逐像素判断通道数时，RGB 图在该轮的 P50 从 14.253 ms 变成 15.213 ms，混合透明图从 49.955 ms 变成 55.983 ms。取消可以提前停止，但整图解码变慢。改为按行分派后，又发现带透明通道的全不透明图仍要多花约 1 ms，随后补上整行判断。不同轮次负载会变，下表只在最终同一轮内作成对比较。
+
+```powershell
+cargo test --locked --offline -p highlighter-host --lib --release -- surface::gallery::region::compatibility:: --include-ignored --nocapture --test-threads=1
+```
+
+比较对象为完整解码的 `image::ImageReader`、转 RGBA 并铺白底，以及生产代码 `Item::preview_native`。每张图 3840 × 2160，图案为固定明暗线条和大块底色。两种路径共用同一合成 PNG，核对整帧像素相等后预热 3 轮，交替执行次序，记录 20 对。P50 与 P95 分别取排序后第 10、19 个结果。单位为毫秒，列内为 P50 / P95。
+
+| 样本 | 全帧参考 | 最终逐行 | 10% 行数时读到取消至返回 | 90% 行数时读到取消至返回 |
+|---|---:|---:|---:|---:|
+| RGB | 13.564 / 14.494 | 8.651 / 9.127 | 0.087 / 0.103 | 0.573 / 0.747 |
+| RGBA，部分透明 | 49.025 / 50.127 | 48.156 / 50.230 | 0.098 / 0.149 | 0.598 / 0.678 |
+| RGBA，全不透明 | 9.447 / 10.024 | 9.279 / 9.674 | 0.094 / 0.109 | 0.556 / 0.613 |
+
+另以 RGB、RGBA、灰度、带透明度的灰度和带透明色表的索引 PNG 逐字节核对。覆盖单个透明尾像素、窄行和四像素分组的余数。取消由测试在解码端第 216 或 1,944 行读完时置位，计入像素缓冲释放。没有测量键盘事件排队、GPUI 通知、下一图读取、纹理上传、窗口首帧或进程内存。RGB 样本有明确改善。两类 RGBA 差距较小，部分透明图的 P95 略高，不能推断所有透明图都会变快。
 
 ## 待实机核验
 
