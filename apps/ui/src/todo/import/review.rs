@@ -20,6 +20,7 @@ struct FileReview {
 pub(super) struct Review {
     pub board: Board,
     pub show_start: bool,
+    pub local_suggestions: bool,
     pub index: usize,
     pub title: Input,
     pub notes: Input,
@@ -49,6 +50,7 @@ impl Review {
         let mut review = Self {
             // Keep this control in place even after clearing a proposed start.
             show_start: rows.iter().any(|row| row.start.is_some()),
+            local_suggestions: false,
             board: Board {
                 tasks: rows,
                 ..Default::default()

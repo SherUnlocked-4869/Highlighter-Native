@@ -15,6 +15,7 @@ pub mod ingress;
 mod query;
 pub use query::TaskStatus;
 mod recognize;
+pub(crate) use recognize::outage_drafts;
 pub use recognize::recognize;
 mod repeat;
 pub mod runtime;

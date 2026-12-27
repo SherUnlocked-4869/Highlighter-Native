@@ -9,21 +9,21 @@ use crate::usage::time::parse_day;
 use regex::Regex;
 use std::sync::LazyLock;
 
-static DATE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(concat!(
-        r"^(?:今天|今日|明天|明日|[后後]天|[本这這下]?(?:周|週|星期)[一二三四五六日天]",
-        r"|[0-9]{4}-[0-9]{2}-[0-9]{2})"
-    ))
-    .unwrap()
-});
-static CLOCK: LazyLock<Regex> = LazyLock::new(|| {
-    // Requiring 分 after spoken minutes keeps the 一 in “三点一对一” in the title.
-    Regex::new(concat!(
-        r"^(早上|上午|中午|下午|晚上|傍晚|凌晨)?[ ]*",
-        r"([0-9]{1,2}|[零一二两兩三四五六七八九十]{1,3})",
-        r"(?:[:：]([0-9]{2})|[点時點时](?:(半)|([0-9]{1,2}|[零一二两兩三四五六七八九十]{1,3})分|[钟鐘])?)"
-    )).unwrap()
-});
+mod notice;
+pub(crate) use notice::outage_drafts;
+
+const CALENDAR_DAY: &str = concat!(
+    r"(?:今天|今日|明天|明日|[后後]天|[本这這下]?(?:周|週|星期)[一二三四五六日天]",
+    r"|[0-9]{4}-[0-9]{2}-[0-9]{2})"
+);
+static DATE: LazyLock<Regex> = LazyLock::new(|| Regex::new(&format!("^{CALENDAR_DAY}")).unwrap());
+// Requiring 分 after spoken minutes keeps the 一 in “三点一对一” in the title.
+const LOCAL_CLOCK: &str = concat!(
+    r"(早上|上午|中午|下午|晚上|傍晚|凌晨)?[ ]*",
+    r"([0-9]{1,2}|[零一二两兩三四五六七八九十]{1,3})",
+    r"(?:[:：]([0-9]{2})|[点時點时](?:(半)|([0-9]{1,2}|[零一二两兩三四五六七八九十]{1,3})分|[钟鐘])?)"
+);
+static CLOCK: LazyLock<Regex> = LazyLock::new(|| Regex::new(&format!("^{LOCAL_CLOCK}")).unwrap());
 static OFFSET: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(
         r"^([0-9]{1,4}|[零一二两兩三四五六七八九十]{1,3}|半)[ ]*(分钟|分鐘|小时|小時|天)[后後]",

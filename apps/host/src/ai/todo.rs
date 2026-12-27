@@ -1,7 +1,7 @@
 //! Explicit, one-shot text extraction. Do not reuse selection history,
 //! task storage, OCR images, file references, or any custom system prompt.
 use super::{Model, ModelSettings, Provider, Secrets, endpoint, inference, local, stream};
-use crate::todo::{Task, day, format_time, now, parse_time, validate_drafts};
+use crate::todo::{Task, day, format_time, now, outage_drafts, parse_time, validate_drafts};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -13,6 +13,7 @@ const PROMPT: &str = include_str!("todo_prompt.txt");
 const UNAVAILABLE: &str = "请在「模型 → 功能模型」为待办分析选择可用的文本模型。";
 const CHANGED: &str = "待办分析模型已变更，请核对新模型后再分析。";
 const INVALID: &str = "AI 返回的待办格式不完整，请重新分析或手动整理。";
+const EMPTY: &str = "没有识别出可执行的待办，可修改文字或手动整理。";
 
 fn route<'a>(
     settings: &'a ModelSettings,
@@ -74,6 +75,8 @@ struct Item {
     id: u64,
     title: String,
     notes: String,
+    // Older model replies have no availability field.
+    start: Option<String>,
     // Required property. A literal null is different from a missing key.
     due: Value,
     depends_on: Vec<u64>,
@@ -91,14 +94,17 @@ fn decode(text: &str) -> Result<Vec<Task>, String> {
         text
     };
     let plan: Plan = serde_json::from_str(raw).map_err(|_| INVALID)?;
-    if plan.tasks.is_empty() {
-        return Err("没有识别出可执行的待办，可修改文字或手动整理。".into());
-    }
     if plan.tasks.len() > 500 {
         return Err("每次最多创建 500 项，请分批保存。".into());
     }
     let mut rows = Vec::with_capacity(plan.tasks.len());
     for item in plan.tasks {
+        let start = match item.start {
+            None => None,
+            Some(value) if value.trim().is_empty() => return Err(INVALID.into()),
+            Some(value) => parse_time(&value, false)
+                .map_err(|_| "AI 返回了无效可做时间，请重新分析或手动整理。")?,
+        };
         let due = match item.due {
             Value::Null => None,
             Value::String(value) if !value.trim().is_empty() => parse_time(&value, true)
@@ -109,20 +115,45 @@ fn decode(text: &str) -> Result<Vec<Task>, String> {
             id: item.id,
             title: item.title.trim().to_owned(),
             notes: item.notes.trim().to_owned(),
+            start,
             due,
             deps: item.depends_on,
             ..Task::default()
         });
     }
-    validate_drafts(&rows)?;
+    if !rows.is_empty() {
+        validate_drafts(&rows)?;
+    }
     Ok(rows)
+}
+
+/// Keep locally inferred work distinct from a model's answer all the way to
+/// the preview. An error, refusal or malformed graph never triggers a retry.
+#[derive(Debug)]
+pub enum Extraction {
+    Model(Vec<Task>),
+    Local(Vec<Task>),
+}
+
+impl Extraction {
+    /// Use exactly the checked text and local minute of the original request,
+    /// even if the response arrives across midnight.
+    pub fn from_reply(output: &str, text: &str, at: i64) -> Result<Self, String> {
+        let rows = decode(output)?;
+        if !rows.is_empty() {
+            return Ok(Self::Model(rows));
+        }
+        let suggestions = outage_drafts(text, at).ok_or(EMPTY)?;
+        validate_drafts(&suggestions)?;
+        Ok(Self::Local(suggestions))
+    }
 }
 
 pub fn analyze(
     text: &str,
     expected: &Destination,
     cancel: &AtomicBool,
-) -> Result<Vec<Task>, String> {
+) -> Result<Extraction, String> {
     let saved = settings()?;
     let (provider, model) = route(&saved.0, Some(expected))?;
     complete(provider, model, text, now(), cancel)
@@ -134,7 +165,7 @@ fn complete(
     text: &str,
     at: i64,
     cancel: &AtomicBool,
-) -> Result<Vec<Task>, String> {
+) -> Result<Extraction, String> {
     if cancel.load(Ordering::Acquire) {
         return Err("已停止生成".into());
     }
@@ -151,7 +182,7 @@ fn complete(
         },
         |_| {},
     )?;
-    decode(&output)
+    Extraction::from_reply(&output, text, at)
 }
 
 #[cfg(test)]

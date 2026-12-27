@@ -1,4 +1,5 @@
 use super::*;
+use highlighter_host::ai::todo::Extraction;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 #[derive(Clone)]
@@ -41,7 +42,7 @@ pub(in crate::todo) fn analyze(
     text: &str,
     _: &Destination,
     cancel: &AtomicBool,
-) -> Result<Vec<Task>, String> {
+) -> Result<Extraction, String> {
     if cancel.load(Ordering::Acquire) {
         return Err("已停止生成".into());
     }
@@ -49,15 +50,19 @@ pub(in crate::todo) fn analyze(
     if text.contains("模拟失败") {
         return Err("模拟失败".into());
     }
+    if text.contains("演示机房") {
+        let at = parse_time("2030-05-14 09:00", false)?.unwrap();
+        return Extraction::from_reply(r#"{"tasks":[]}"#, text, at);
+    }
     if text == "合成可做时刻" {
-        return Ok(vec![Task {
+        return Ok(Extraction::Model(vec![Task {
             id: 1,
             title: "核对演示服务".into(),
             start: Some((day(now()) + 1) * 1440 + 720),
             ..Task::default()
-        }]);
+        }]));
     }
-    Ok(vec![
+    Ok(Extraction::Model(vec![
         Task {
             id: 1,
             title: "核实报价".into(),
@@ -76,7 +81,7 @@ pub(in crate::todo) fn analyze(
             title: "预约会议".into(),
             ..Default::default()
         },
-    ])
+    ]))
 }
 
 fn open<'a>(app: &'a mut TestAppContext, text: &str) -> (Entity<Page>, &'a mut VisualTestContext) {
@@ -112,6 +117,65 @@ fn input_text(cx: &mut VisualTestContext, field: &'static str, value: &str) {
     cx.simulate_keystrokes("ctrl-a");
     cx.simulate_input(value);
     cx.run_until_parked();
+}
+
+#[test]
+fn empty_ai_list_uses_only_checked_notice_text_for_uncommitted_local_suggestions() {
+    let mut app = TestAppContext::single();
+    let notice = "演示机房搬迁, 预计于今日17点整至明日12点整, 测试机器人所有业务将不可使用";
+    let (_, cx) = open(&mut app, &format!("{notice}\n取消的无关内容"));
+    let before = load().unwrap();
+    click(cx, "选择第 2 行");
+    click(cx, "AI 分析");
+    assert_eq!(&*SENT.lock().unwrap(), &[notice]);
+    assert!(cx.debug_bounds("local-notice-drafts").is_some());
+    assert!(cx.debug_bounds("创建 2 项").is_some());
+    assert_eq!(load().unwrap(), before);
+    click(cx, "编辑第 2 项");
+    assert!(cx.debug_bounds("local-notice-drafts").is_some());
+    input_text(cx, "ai-title", "检查演示系统");
+    click(cx, "创建 2 项");
+    let saved = load().unwrap();
+    let [a, b] = &saved.tasks[..2] else {
+        unreachable!()
+    };
+    assert_eq!(a.due, parse_time("2030-05-14 17:00", true).unwrap());
+    assert_eq!(b.start, parse_time("2030-05-15 12:00", false).unwrap());
+    assert!(b.due.is_none() && b.deps.is_empty());
+    assert_eq!(b.title, "检查演示系统");
+    for t in [a, b] {
+        assert!(t.remind.is_none() && t.alarms.is_empty());
+        assert!(!t.notes.contains("无关") && t.original.is_empty());
+    }
+    click(cx, "撤销本次转入");
+    assert_eq!(load().unwrap().tasks, before.tasks);
+}
+
+#[test]
+fn a_blank_result_never_replaces_prior_edits_or_converts_unrelated_text() {
+    let mut app = TestAppContext::single();
+    let (_, cx) = open(&mut app, "演示机房已巡检完毕");
+    let before = load().unwrap();
+    click(cx, "AI 分析");
+    assert!(cx.debug_bounds("手动整理").is_some());
+    assert!(cx.debug_bounds("新增待办").is_none());
+    click(cx, "手动整理");
+    input_text(cx, "ai-title", "已有编辑");
+    click(cx, "核对原文");
+    input_text(
+        cx,
+        "conversion-text",
+        "演示机房维护。今天17:00至明天12:00，门户暂停服务",
+    );
+    click(cx, "重新分析");
+    click(cx, "分析并替换");
+    assert!(cx.debug_bounds("local-notice-drafts").is_none());
+    click(cx, "返回清单");
+    click(cx, "创建 1 项");
+    let saved = load().unwrap();
+    assert_eq!(saved.tasks.len(), before.tasks.len() + 1);
+    assert_eq!(saved.tasks[0].title, "已有编辑");
+    assert_eq!(SENT.lock().unwrap().len(), 2);
 }
 
 #[test]

@@ -461,6 +461,20 @@ impl Import {
                             ),
                     ),
             )
+            .when(r.local_suggestions, |d| {
+                d.child(
+                    div()
+                        .id("notice-drafts")
+                        .role(Role::Status)
+                        .debug_selector(|| "local-notice-drafts".into())
+                        .text_color(rgb(colors().link))
+                        .text_size(px(12.))
+                        .line_height(px(16.))
+                        .child(tr(
+                            "AI 返回空清单。以下是根据停服时段在本机整理的建议，请核对后创建。",
+                        )),
+                )
+            })
             .when_some(r.file_notice(), |d, msg| {
                 d.child(
                     div()

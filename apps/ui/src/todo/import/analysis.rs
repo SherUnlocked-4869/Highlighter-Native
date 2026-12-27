@@ -5,6 +5,7 @@ use super::super::fixture::analysis as service;
 use super::*;
 #[cfg(not(all(test, todo_view_tests)))]
 use highlighter_host::ai::todo as service;
+use highlighter_host::ai::todo::Extraction;
 use review::Review;
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -163,7 +164,18 @@ impl Import {
                     return this.failed("内容已更改，已停止分析。".into(), cx);
                 }
                 match result {
-                    Ok(rows) => this.install_review(rows, w, cx),
+                    Ok(Extraction::Model(rows)) => this.install_review(rows, w, cx),
+                    // Empty reanalysis is not permission to replace the user's
+                    // edited drafts with locally inferred suggestions.
+                    Ok(Extraction::Local(_)) if this.analysis.review.is_some() => {
+                        this.failed("AI 本次未提取到待办，已保留原草稿。".into(), cx)
+                    }
+                    Ok(Extraction::Local(rows)) => {
+                        this.install_review(rows, w, cx);
+                        if let Some(review) = this.analysis.active_mut() {
+                            review.local_suggestions = true;
+                        }
+                    }
                     Err(message) => {
                         this.analysis.read_target(cx);
                         this.failed(message, cx);
