@@ -16,6 +16,13 @@ pub(super) enum Problem {
     Uncertain,
 }
 
+fn device_name(stem: &str, include_app_rules: bool) -> bool {
+    let port = stem.strip_prefix("COM").or_else(|| stem.strip_prefix("LPT"));
+    matches!(stem, "CON" | "AUX" | "PRN" | "NUL")
+        || port.is_some_and(|v| v.chars().count() == 1 && "123456789¹²³".contains(v))
+        || (include_app_rules && (matches!(stem, "CONIN$" | "CONOUT$") || port == Some("0")))
+}
+
 fn problems(name: &str) -> Vec<Problem> {
     use Problem::*;
     if name.is_empty() { return vec![Empty]; }
@@ -24,13 +31,10 @@ fn problems(name: &str) -> Vec<Problem> {
     if name.chars().any(|c| c <= '\u{1f}' || "<>:\"|?*".contains(c)) { issues.push(Forbidden); }
     if name.ends_with([' ', '.']) { issues.push(Trailing); }
     let stem = name.split('.').next().unwrap_or_default().trim_end_matches(' ').to_ascii_uppercase();
-    let port = stem.strip_prefix("COM").or_else(|| stem.strip_prefix("LPT"));
-    if matches!(stem.as_str(), "CON" | "AUX" | "PRN" | "NUL") ||
-        port.is_some_and(|v| v.chars().count() == 1 && "123456789¹²³".contains(v))
-    {
+    if device_name(&stem, false) {
         issues.push(Reserved);
-    } else if matches!(stem.as_str(), "CONIN$" | "CONOUT$") || port == Some("0") {
-        // Keep the app's stricter attachment filter distinct from DOS names.
+    } else if device_name(stem.trim_end(), true) {
+        // The app's attachment filter also trims Unicode whitespace.
         issues.push(AppDevice);
     }
     if name.chars().any(|c| c > '\u{1f}' && c.is_control()) { issues.push(AppControl); }
@@ -176,9 +180,9 @@ mod tests {
         assert_eq!(group.0[0].next(0, Same), Some(2));
         assert_eq!(group.0[2].next(2, Same), Some(0));
         assert!(group.edit(1, "Report.pdf"));
-        for i in 0..3 {
-            assert_eq!(group.0[i].next(i, Same), Some((i + 1) % 3));
-            assert_eq!(group.0[i].next(i, Possible), None);
+        for (i, row) in group.0.iter().enumerate() {
+            assert_eq!(row.next(i, Same), Some((i + 1) % 3));
+            assert_eq!(row.next(i, Possible), None);
         }
         assert!(group.edit(1, "报告（二）.pdf"));
         assert!(!group.0[1].warning(Destination::None));
@@ -211,7 +215,7 @@ mod tests {
         for name in ["NUL.tar.gz", "cOm¹.txt", "LPT²", "COM³.bak", "con .txt", "PRN", "AuX"] {
             assert_eq!(problems(name), [Reserved], "{name}");
         }
-        for name in ["COM0", "LPT0.log", "CONOUT$", "conin$.txt"] {
+        for name in ["COM0", "LPT0.log", "CONOUT$", "conin$.txt", "CON\u{a0}.txt", "COM1\u{3000}.txt"] {
             assert_eq!(problems(name), [AppDevice], "{name}");
         }
         for name in [".env", ".config.json", "COM10", "LPT00", "合同📎.pdf"] {

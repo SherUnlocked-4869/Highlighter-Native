@@ -5,7 +5,7 @@ mod view;
 
 use super::*;
 use check::{Destination, Draft};
-use gpui::{Entity, Focusable, ScrollHandle};
+use gpui::{Entity, EntityInputHandler, Focusable, ScrollHandle};
 
 pub(super) struct Review {
     draft: Draft,
@@ -14,7 +14,7 @@ pub(super) struct Review {
     directory: Entity<input::TextInput>,
     destination: Destination,
     too_long: bool,
-    copy_blocked: bool,
+    clipboard_notice: Option<&'static str>,
     scroll: ScrollHandle,
 }
 
@@ -22,6 +22,14 @@ impl Review {
     fn composing(&self, cx: &App) -> bool {
         self.trial.read(cx).composing() || self.directory.read(cx).composing()
     }
+}
+
+// The shared single-line editor folds CR/LF to spaces. For a name or path,
+// accepting that different string would give a misleading validation result.
+fn paste_single_line(text: &str, insert: impl FnOnce(&str)) -> bool {
+    if text.contains(['\r', '\n', '\u{85}', '\u{2028}', '\u{2029}']) { return false; }
+    insert(text);
+    true
 }
 
 impl Search {
@@ -47,16 +55,16 @@ impl Search {
                     review.too_long = !review.draft.edit(review.active, value.query());
                 } else if field == review.directory {
                     let destination = Destination::parse(value.query());
-                    if destination == review.destination { return; }
+                    if destination == review.destination && review.clipboard_notice.is_none() { return; }
                     review.destination = destination;
                 } else { return; } // Late callback from a previously closed review.
-                review.copy_blocked = false;
+                review.clipboard_notice = None;
                 cx.notify();
             }).detach();
         }
         self.names = Some(Review {
             draft, trial: trial.clone(), directory, destination: Destination::None,
-            too_long: false, copy_blocked: false, active: 0, scroll: ScrollHandle::new(),
+            too_long: false, clipboard_notice: None, active: 0, scroll: ScrollHandle::new(),
         });
         trial.update(cx, |f, cx| f.focus_and_select_all(w, cx));
         cx.notify();
@@ -76,7 +84,7 @@ impl Search {
         review.scroll.scroll_to_item(index);
         input::sync_text(&review.trial, &row.trial, w, cx);
         review.trial.update(cx, |f, cx| f.focus_and_select_all(w, cx));
-        review.copy_blocked = false;
+        review.clipboard_notice = None;
         cx.notify();
     }
 
@@ -86,7 +94,7 @@ impl Search {
         let original = review.draft.0[review.active].original.clone();
         review.draft.edit(review.active, &original);
         review.too_long = false;
-        review.copy_blocked = false;
+        review.clipboard_notice = None;
         input::sync_text(&review.trial, &original, w, cx);
         review.trial.update(cx, |f, cx| f.focus_and_select_all(w, cx));
         cx.notify();
@@ -115,10 +123,47 @@ impl Search {
     // panel explicitly promises not to replace the user's clipboard.
     fn block_copy(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         if let Some(review) = self.names.as_mut() {
-            review.copy_blocked = true;
+            review.clipboard_notice = Some(tr("试填页不写入剪贴板"));
             w.prevent_default();
             cx.stop_propagation();
             cx.notify();
+        }
+    }
+
+    fn paste_name(&mut self, _: &input::Paste, w: &mut Window, cx: &mut Context<Self>) {
+        let Some(review) = self.names.as_mut() else { return };
+        w.prevent_default();
+        cx.stop_propagation();
+        if review.composing(cx) { return; }
+        let Some(field) = [&review.trial, &review.directory].into_iter()
+            .find(|field| field.focus_handle(cx).is_focused(w))
+        else { return };
+        let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) else { return };
+        let accepted = paste_single_line(&text, |value| {
+            field.update(cx, |f, cx| f.replace_text_in_range(None, value, w, cx));
+        });
+        review.clipboard_notice = (!accepted).then(|| platform_win::locale::pick(
+            "含换行，未粘贴。请一次粘贴一行",
+            "Paste skipped. Use a single line without line breaks.",
+            "含換行，未貼上。請一次貼上一行",
+        ));
+        cx.notify();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::paste_single_line;
+
+    #[test]
+    fn pasting_lines_never_checks_a_silently_rewritten_name_or_destination() {
+        for text in ["ab\r\ncd", "a\n", "\r.txt", "D:\\甲\n乙", "a\u{85}b", "\u{2028}", "\u{2029}"] {
+            assert!(!paste_single_line(text, |_| panic!("must leave the field unchanged")));
+        }
+        for text in ["a b.pdf", "a\tb.txt", "📎 ", "D:\\剪贴 资料"] {
+            let mut field = String::new();
+            assert!(paste_single_line(text, |v| field.push_str(v)));
+            assert_eq!(field, text);
         }
     }
 }
