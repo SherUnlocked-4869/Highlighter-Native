@@ -24,6 +24,7 @@ pub use smart::{Criterion, Rule, SmartIndex, SmartList};
 mod store;
 #[cfg(test)]
 mod tests;
+pub mod trends;
 mod validate;
 pub use batch::Bulk;
 pub use clock::{day, format_day, format_time, minute_label, now, parse_time, time_label};
