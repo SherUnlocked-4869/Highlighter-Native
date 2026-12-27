@@ -100,13 +100,7 @@ fn escape_after_entering_pagination_or_reaching_either_end() {
     }
 }
 
-#[test]
-fn double_click_does_not_skip_a_cut() {
-    let mut app = TestAppContext::single();
-    let (view, cx) = open(&mut app, 990., 680.);
-    let at = bounds(cx, "next").center();
-    click(cx, "next");
-    assert_eq!(current(&view, cx).0, 1);
+fn second_click(cx: &mut VisualTestContext, at: gpui::Point<Pixels>) {
     cx.simulate_event(gpui::MouseDownEvent {
         position: at,
         button: MouseButton::Left,
@@ -121,7 +115,39 @@ fn double_click_does_not_skip_a_cut() {
         click_count: 2,
     });
     cx.run_until_parked();
+}
+
+#[test]
+fn double_click_does_not_skip_a_cut() {
+    let mut app = TestAppContext::single();
+    let (view, cx) = open(&mut app, 990., 680.);
+    let at = bounds(cx, "next").center();
+    click(cx, "next");
     assert_eq!(current(&view, cx).0, 1);
+    second_click(cx, at);
+    assert_eq!(current(&view, cx).0, 1);
+}
+
+#[test]
+fn consecutive_fine_adjustments_each_apply_in_both_directions() {
+    let mut app = TestAppContext::single();
+    let (view, cx) = open(&mut app, 990., 680.);
+    let (_, original) = current(&view, cx);
+    for (id, amount) in [("up1", -1), ("up50", -50), ("down50", 50), ("down1", 1)] {
+        let first = current(&view, cx).1[0];
+        let at = bounds(cx, id).center();
+        click(cx, id);
+        assert_eq!(
+            current(&view, cx).1[0],
+            first.checked_add_signed(amount).unwrap()
+        );
+        second_click(cx, at);
+        assert_eq!(
+            current(&view, cx).1[0],
+            first.checked_add_signed(2 * amount).unwrap()
+        );
+    }
+    assert_eq!(current(&view, cx), (0, original));
 }
 
 #[test]
