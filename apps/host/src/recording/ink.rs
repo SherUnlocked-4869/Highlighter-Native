@@ -69,9 +69,7 @@ struct Stroke {
 // WGC can observe the canvas between GDI calls. Compose the damaged area
 // off screen, then publish the transparent background and ink in one blit.
 struct BackBuffer {
-    dc: HDC,
-    bitmap: HBITMAP,
-    previous: HGDIOBJ,
+    bitmap: platform_win::MemoryBitmap,
 }
 
 impl BackBuffer {
@@ -81,20 +79,9 @@ impl BackBuffer {
             if screen.is_null() {
                 return None;
             }
-            let dc = CreateCompatibleDC(screen);
-            let bitmap = CreateCompatibleBitmap(screen, right - x, bottom - y);
+            let bitmap = platform_win::MemoryBitmap::compatible(screen, right - x, bottom - y);
             ReleaseDC(null_mut(), screen);
-            let previous = if dc.is_null() || bitmap.is_null() {
-                null_mut()
-            } else {
-                SelectObject(dc, bitmap)
-            };
-            if previous.is_null() {
-                DeleteObject(bitmap);
-                DeleteDC(dc);
-                return None;
-            }
-            Some(Self { dc, bitmap, previous })
+            bitmap.map(|bitmap| Self { bitmap })
         }
     }
 
@@ -104,24 +91,15 @@ impl BackBuffer {
             return;
         }
         unsafe {
-            IntersectClipRect(self.dc, x, y, r.right, r.bottom);
-            SetDCBrushColor(self.dc, KEY);
-            FillRect(self.dc, &r, GetStockObject(DC_BRUSH));
+            let dc = self.bitmap.dc();
+            IntersectClipRect(dc, x, y, r.right, r.bottom);
+            SetDCBrushColor(dc, KEY);
+            FillRect(dc, &r, GetStockObject(DC_BRUSH));
             for stroke in marks {
-                draw(self.dc, stroke);
+                draw(dc, stroke);
             }
-            SelectClipRgn(self.dc, null_mut());
-            BitBlt(target, x, y, r.right - x, r.bottom - y, self.dc, x, y, SRCCOPY);
-        }
-    }
-}
-
-impl Drop for BackBuffer {
-    fn drop(&mut self) {
-        unsafe {
-            SelectObject(self.dc, self.previous);
-            DeleteObject(self.bitmap);
-            DeleteDC(self.dc);
+            SelectClipRgn(dc, null_mut());
+            BitBlt(target, x, y, r.right - x, r.bottom - y, dc, x, y, SRCCOPY);
         }
     }
 }
