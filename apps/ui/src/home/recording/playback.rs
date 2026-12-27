@@ -171,6 +171,7 @@ impl Page {
             draft: Draft::new(&project),
             name: project.name,
             markers: markers::for_source(project.markers_ms, duration_ms),
+            chapters: None,
             steps: None,
             duration_ms,
             position_ms: 0,

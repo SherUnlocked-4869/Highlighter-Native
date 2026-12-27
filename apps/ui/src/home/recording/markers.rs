@@ -52,6 +52,17 @@ fn current_marker(p: &PlayerState) -> Option<host_recording::FrameSource> {
 }
 
 impl Page {
+    pub(super) fn can_review_markers(&self, p: &PlayerState) -> bool {
+        available(p)
+            && !self.status.active()
+            && self.rename.is_none()
+            && p.steps.is_none()
+            && p.audio.prompt.is_none()
+            && p.pin_task.is_none()
+            && !p.draft.saving
+            && !p.draft.blocked
+    }
+
     fn jump_to_marker(&mut self, owner: &Arc<[u64]>, at: u64, cx: &mut Context<Self>) {
         let Some(p) = self.player.as_mut() else {
             return;
@@ -95,12 +106,8 @@ impl Page {
                 button.opacity(0.45).cursor_default()
             });
         }
-        let can_review = enabled
-            && self.rename.is_none()
-            && p.audio.prompt.is_none()
-            && p.pin_task.is_none()
-            && !p.draft.saving
-            && !p.draft.blocked;
+        let can_review = self.can_review_markers(p);
+        actions = actions.child(self.chapter_button(p, can_review, cx));
         let button = action_button("marker-steps", tr("整理图文步骤").into(), false, can_review);
         let owner = marks.clone();
         actions = actions.child(if can_review {
@@ -202,6 +209,9 @@ impl Page {
             .gap(px(4.))
             .child(actions)
             .child(lane)
+            .when_some(p.chapters.as_ref(), |col, review| {
+                col.child(self.chapter_panel(p, review, can_review, cx))
+            })
     }
 }
 

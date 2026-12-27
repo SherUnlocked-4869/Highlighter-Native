@@ -1,6 +1,7 @@
 //! 录屏工作台、录制历史和剪辑预览。
-mod audio;
 mod application;
+mod audio;
+mod chapters;
 mod editor;
 mod library;
 mod markers;
@@ -63,6 +64,7 @@ struct PlayerState {
     name: String,
     duration_ms: u64,
     markers: Arc<[u64]>,
+    chapters: Option<chapters::Review>,
     steps: Option<steps::Review>,
     position_ms: u64,
     playing: bool,
@@ -111,6 +113,9 @@ impl PlayerState {
     }
 
     fn changed(&mut self) {
+        if let Some(review) = &mut self.chapters {
+            review.recheck(&self.timeline.clips);
+        }
         if self.pauses.as_ref().is_some_and(|r| !r.matches(self)) {
             self.pauses = None;
             self.idle_note = Some(pauses::changed().into());
@@ -344,6 +349,9 @@ impl Page {
         }
         if self.player.as_ref().is_some_and(|p| p.steps.is_some()) {
             return self.step_key(event, w, cx);
+        }
+        if let Some(handled) = self.chapter_key(event, w, cx) {
+            return handled;
         }
         if let Some((_, field)) = &self.rename
             && field.read(cx).focus_handle(cx).is_focused(w)

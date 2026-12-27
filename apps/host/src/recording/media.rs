@@ -59,6 +59,59 @@ fn kept_before(clips: &[Clip], time: u64) -> u64 {
         .sum()
 }
 
+/// Only retained source positions have an output time. In particular, a
+/// marker at an exclusive end does not become a chapter at the next cut.
+pub fn chapter_time(clips: &[Clip], source_ms: u64) -> Option<u64> {
+    clips
+        .iter()
+        .any(|c| c.contains(source_ms))
+        .then(|| kept_before(clips, source_ms))
+}
+
+#[test]
+fn chapter_time_rejects_deleted_points_and_keeps_adjacent_start() {
+    let clips = [
+        Clip {
+            start: 2000,
+            end: 6000,
+        },
+        Clip {
+            start: 9000,
+            end: 13000,
+        },
+    ];
+    let chapters = [2, 5, 6, 8, 9, 11, 13].map(|t| chapter_time(&clips, t * 1000));
+    assert_eq!(
+        chapters,
+        [
+            Some(0),
+            Some(3000),
+            None,
+            None,
+            Some(4000),
+            Some(6000),
+            None
+        ]
+    );
+    assert_eq!(
+        chapter_time(
+            &[
+                Clip {
+                    start: 900,
+                    end: 1300
+                },
+                Clip {
+                    start: 1300,
+                    end: 2700
+                }
+            ],
+            1300
+        ),
+        Some(400)
+    );
+    assert_eq!(chapter_time(&[], 5000), None);
+}
+
 // Zoom and focus are evaluated on the retained timeline. The preview starts
 // at a source seek position, while export starts at the first retained frame.
 pub(super) fn zoom_filter(
