@@ -123,6 +123,8 @@ impl Navigation {
 
     pub(super) fn track(&self, stop: Stop, element: Stateful<Div>) -> Stateful<Div> {
         let ring = self.palette.accent;
+        #[cfg(all(test, todo_view_tests))]
+        let element = element.debug_selector(move || format!("clip-{stop:?}"));
         element
             .track_focus(self.handle(stop))
             // Mouse presses must not change the focus snapshot taken for a

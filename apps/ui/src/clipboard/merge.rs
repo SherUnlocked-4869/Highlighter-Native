@@ -52,7 +52,7 @@ impl Mode {
         self.error = None;
     }
     fn same_policy(&self) -> Result<(), &'static str> {
-        if prefs::ClipboardPolicy::load().as_ref().ok() != Some(&self.policy) {
+        if panel_policy().as_ref().ok() != Some(&self.policy) {
             return Err(POLICY);
         }
         Ok(())
@@ -62,6 +62,12 @@ impl Mode {
             self.invalidate();
             self.error = Some(STALE);
         }
+    }
+
+    #[cfg(all(test, todo_view_tests))]
+    pub(super) fn shown_pair(&self) -> Option<[&str; 2]> {
+        let [a, b] = self.comparison.as_ref()?.page()?;
+        Some([&a.text, &b.text])
     }
 }
 
@@ -84,7 +90,7 @@ impl Panel {
         {
             return;
         }
-        let policy = match prefs::ClipboardPolicy::load() {
+        let policy = match panel_policy() {
             Ok(p) => p,
             Err(e) => {
                 self.status = e;

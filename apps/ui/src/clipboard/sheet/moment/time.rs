@@ -216,6 +216,9 @@ fn local_time(utc: i64) -> Option<i64> {
 }
 
 pub(super) fn convert(text: &str, unit: Unit) -> Result<Value, Problem> {
+    if cfg!(all(test, todo_view_tests)) {
+        return convert_with(text, unit, |utc| Some(utc + 480 * MINUTE));
+    }
     convert_with(text, unit, local_time)
 }
 

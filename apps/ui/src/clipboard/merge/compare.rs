@@ -194,6 +194,11 @@ impl Panel {
                         .text_ellipsis()
                         .child(header),
                 );
+            #[cfg(all(test, todo_view_tests))]
+            {
+                cell = cell
+                    .debug_selector(move || if before { "diff-left" } else { "diff-right" }.into());
+            }
             if let Some(part) = part {
                 cell = cell.child(compare_text(p, part, before));
             }

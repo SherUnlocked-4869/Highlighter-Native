@@ -60,7 +60,7 @@ impl Panel {
             return Err("记录或来源已变化，请重新选择");
         }
         let item = self.text_row(action, w, cx)?;
-        let policy = prefs::ClipboardPolicy::load()?;
+        let policy = panel_policy()?;
         task_transfer::permitted(item, &policy)?;
         let text = self
             .sheet
@@ -112,8 +112,7 @@ impl Panel {
             return None;
         }
         let item = self.history.get(action.row.id)?;
-        self.sheet
-            .moment_result(item, &prefs::ClipboardPolicy::load().ok()?)
+        self.sheet.moment_result(item, &panel_policy().ok()?)
     }
 
     pub(super) fn moment_view(&self, item: &Item, cx: &mut Context<Self>) -> Option<Div> {

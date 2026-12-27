@@ -269,6 +269,10 @@ impl Panel {
             .when_some(self.sheet.fixed_width, |d, width| d.w(width).flex_none())
             .cursor_text()
             .child(styled);
+        #[cfg(all(test, todo_view_tests))]
+        {
+            body = body.debug_selector(|| "clip-detail-text".into());
+        }
         if let Some(hit) = self.sheet.hits.first()
             && let Some(pending) = self.sheet.reveal.as_ref().filter(|flag| flag.get())
         {
@@ -333,7 +337,14 @@ impl Panel {
             .left_0()
             .right_0()
             .occlude()
-            .max_h(gpui::relative(MAX_HEIGHT))
+            // At the smallest panel width the Unix unit buttons, result and
+            // actions can take three lines. Let this temporary view use the
+            // remaining list height so the selected source stays readable.
+            .max_h(gpui::relative(if self.sheet.converting_time() {
+                1.
+            } else {
+                MAX_HEIGHT
+            }))
             .flex()
             .flex_col()
             .bg(p.panel)

@@ -4,6 +4,8 @@ mod chrome;
 mod cleanup;
 #[cfg(feature = "input-probe")]
 mod controlled;
+#[cfg(all(test, todo_view_tests))]
+mod fixture;
 mod formats;
 // A pure encoder only. Local search never starts the history listener.
 pub(crate) fn encode_file_list(files: &[String]) -> Result<Vec<u8>, &'static str> {
@@ -37,18 +39,42 @@ mod updates;
 use super::*;
 use crate::palette::Palette;
 use crate::panel_chrome::{Hint, button};
-use platform_win::{locale::{self, panel_label as tr}, tr_format};
+#[cfg(all(test, todo_view_tests))]
+use fixture as panel_io;
 use formats::Content;
 use gpui::{Div, EntityInputHandler, KeyDownEvent, Modifiers, MouseButton, Stateful, Task};
 use highlighter_host::home as prefs;
 use history::{Category, History, Item};
+#[cfg(not(all(test, todo_view_tests)))]
+use native as panel_io;
 use navigation::{Navigation, Stop};
+use platform_win::{
+    locale::{self, panel_label as tr},
+    tr_format,
+};
 use std::cell::Cell;
 use std::sync::Arc;
 use updates::{Change, ReadOrigin};
 
 actions!(clips, [Older, Newer]);
 const PREVIEW_EDGE: u32 = 768;
+
+fn panel_policy() -> Result<prefs::ClipboardPolicy, &'static str> {
+    #[cfg(all(test, todo_view_tests))]
+    {
+        Ok(fixture::policy())
+    }
+    #[cfg(not(all(test, todo_view_tests)))]
+    prefs::ClipboardPolicy::load()
+}
+
+fn bind_panel(cx: &mut App) {
+    input::bind(cx);
+    cx.bind_keys([
+        KeyBinding::new("down", Older, Some("ClipboardPanel")),
+        KeyBinding::new("up", Newer, Some("ClipboardPanel")),
+    ]);
+}
 
 struct Recording {
     _listener: native::Listener,
@@ -122,7 +148,7 @@ struct CopyIntent {
     action: CopyAction,
     mode: CopyMode,
     focus: FocusHandle,
-    target: native::CopyTarget,
+    target: panel_io::CopyTarget,
     origin: Option<platform_win::paste::Destination>,
 }
 // GPUI carries pending mouse-down state across frames by element ID. Bind
@@ -282,11 +308,7 @@ pub(super) fn launch() {
             cx.quit();
             return;
         };
-        input::bind(cx);
-        cx.bind_keys([
-            KeyBinding::new("down", Older, Some("ClipboardPanel")),
-            KeyBinding::new("up", Newer, Some("ClipboardPanel")),
-        ]);
+        bind_panel(cx);
         cx.on_window_closed(|cx, _| cx.quit()).detach();
         let display_id = Some(display.id());
         let (bounds, minimum) = placement::opening(display.visible_bounds());
@@ -1220,14 +1242,17 @@ impl Panel {
             return;
         }
         let Some(focus) = w.focused(cx) else { return };
-        match native::CopyTarget::capture(w) {
+        match panel_io::CopyTarget::capture(w) {
             Ok(target) => {
                 self.pending_copy = Some(CopyIntent {
                     action,
                     mode,
                     focus,
                     target,
+                    #[cfg(not(all(test, todo_view_tests)))]
                     origin: home::handle(w).and_then(platform_win::paste::Destination::get),
+                    #[cfg(all(test, todo_view_tests))]
+                    origin: None,
                 })
             }
             Err(reason) => {
@@ -1297,23 +1322,32 @@ impl Panel {
             cx.notify();
             cx.spawn_in(w, async move |this, cx| {
                 let prepared = cx
-                    .background_spawn(async move { native::prepare(&content) })
+                    .background_spawn(async move { panel_io::prepare(&content) })
                     .await;
                 let _ = this.update_in(cx, |this, w, cx| {
                     this.publishing = false;
                     if this.copy_current(&request, w, cx) {
                         let private =
                             matches!(request.mode, CopyMode::SkipHistory | CopyMode::Moment(true));
-                        let listening = this.recording.as_ref().map(|_| &this.read_access);
+                        #[cfg(not(all(test, todo_view_tests)))]
                         let published = prepared.and_then(|p| {
+                            let listening = this.recording.as_ref().map(|_| &this.read_access);
                             native::publish(p, &request.target, w, private, listening)
                         });
+                        #[cfg(all(test, todo_view_tests))]
+                        let published = prepared
+                            .and_then(|p| fixture::publish(p, &request.target, w, private, cx));
                         let paste = request.mode.should_minimize(
                             published.as_ref().map(|_| ()).map_err(|e| *e),
                             || this.copy_current(&request, w, cx) && request.target.panel_active(w),
                         );
                         match published {
-                            Ok(receipt) if paste => this.paste(receipt, request.origin, w, cx),
+                            Ok(receipt) if paste => {
+                                #[cfg(all(test, todo_view_tests))]
+                                let receipt =
+                                    receipt.expect("unexpected paste in a clipboard fixture");
+                                this.paste(receipt, request.origin, w, cx)
+                            }
                             Ok(_) if private => this.copy_notice(action, "已复制并标记跳过历史"),
                             Ok(_) if action.recognized.is_some() => {
                                 this.copy_notice(action, "已复制文字");
