@@ -1,4 +1,6 @@
 //! Labels shared across the 0.9.4 workflows.
+mod gallery;
+
 pub(super) fn lookup(key: &str) -> Option<(&'static str, &'static str)> {
     Some(match key {
         "选段翻译" => ("Translate part", "選段翻譯"),
@@ -248,6 +250,6 @@ pub(super) fn lookup(key: &str) -> Option<(&'static str, &'static str)> {
             "No markers in this project. Use Mark now while recording.",
             "此專案沒有標記。錄製時可點「標記此刻」。",
         ),
-        _ => return None,
+        _ => return gallery::lookup(key),
     })
 }
