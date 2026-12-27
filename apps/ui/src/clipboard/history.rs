@@ -441,6 +441,24 @@ impl Item {
             })
             .await;
     }
+    /// Release a removed row exactly once. Moving a duplicate or pin uses
+    /// History::take instead so its rendered tile stays usable.
+    fn retire(
+        &mut self,
+        bytes: &mut usize,
+        pixels: &mut usize,
+        retired: &mut Vec<Arc<RenderImage>>,
+    ) {
+        if self.thumbnail.is_some() {
+            *pixels -= self.cost;
+            if let Some(image) = self.thumbnail.release() {
+                retired.push(image);
+            }
+        } else {
+            *bytes -= self.cost;
+        }
+    }
+
     fn resident(&self) -> bool {
         match &self.content {
             Content::Archived(photo) => photo.pending(),
@@ -570,14 +588,7 @@ impl History {
                 next = next.min(expires);
                 return true;
             }
-            if item.thumbnail.is_some() {
-                self.pixels -= item.cost;
-                if let Some(image) = item.thumbnail.release() {
-                    self.retired.push(image);
-                }
-            } else {
-                self.bytes -= item.cost;
-            }
+            item.retire(&mut self.bytes, &mut self.pixels, &mut self.retired);
             false
         });
         self.next_expiration = next;
@@ -838,14 +849,7 @@ impl History {
             self.items.partition_point(|i| i.pinned)
         };
         for mut item in self.items.drain(start..) {
-            if item.thumbnail.is_some() {
-                if let Some(thumb) = item.thumbnail.release() {
-                    self.retired.push(thumb);
-                }
-                self.pixels -= item.cost;
-            } else {
-                self.bytes -= item.cost;
-            }
+            item.retire(&mut self.bytes, &mut self.pixels, &mut self.retired);
         }
     }
     #[cfg(any(test, feature = "input-probe"))]

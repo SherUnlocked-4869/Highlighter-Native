@@ -87,14 +87,7 @@ impl History {
                 return true;
             }
             self.isolated.push(Meta::of(item));
-            if item.thumbnail.is_some() {
-                self.pixels -= item.cost;
-                if let Some(thumb) = item.thumbnail.release() {
-                    self.retired.push(thumb);
-                }
-            } else {
-                self.bytes -= item.cost;
-            }
+            item.retire(&mut self.bytes, &mut self.pixels, &mut self.retired);
             false
         });
         if before == self.items.len() {

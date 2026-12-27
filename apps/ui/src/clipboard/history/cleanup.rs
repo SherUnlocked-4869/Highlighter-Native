@@ -151,14 +151,7 @@ impl History {
                 return true;
             }
             rows.next();
-            if item.thumbnail.is_some() {
-                self.pixels -= item.cost;
-                if let Some(image) = item.thumbnail.release() {
-                    self.retired.push(image);
-                }
-            } else {
-                self.bytes -= item.cost;
-            }
+            item.retire(&mut self.bytes, &mut self.pixels, &mut self.retired);
             false
         });
         self.saved_revision = self.saved_revision.wrapping_add(1);
