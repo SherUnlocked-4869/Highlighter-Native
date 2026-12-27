@@ -1,6 +1,8 @@
 """Check the locked Windows graphs without building or launching the apps."""
 
+import json
 from pathlib import Path
+import re
 import subprocess
 import unittest
 
@@ -58,6 +60,34 @@ class ProcessBoundaries(unittest.TestCase):
         manifest = cargo(OCR, "locate-project", "--workspace", "--message-format", "plain")
         self.assertEqual(Path(manifest.strip()).resolve(), OCR / "Cargo.toml")
         self.check_graph(OCR, ["highlighter-ocr"], GUI)
+
+    def test_ocr_payload(self):
+        setup = ROOT / "tools/setup"
+        entries = json.loads((OCR / "resources.json").read_text(encoding="utf-8"))
+        names = [entry["name"] for entry in entries]
+        self.assertEqual(len(set(names)), 4)
+        build = (setup / "build.ps1").read_text(encoding="utf-8")
+        required = re.search(r"(?m)^\$required\s*=\s*(.+)", build)
+        self.assertIsNotNone(required)
+        self.assertCountEqual(re.findall(r"'([^']+)'", required[1]), names)
+
+        # The engine loads the DLL first. The order of the three model arguments matters.
+        source = (OCR / "src/main.rs").read_text(encoding="utf-8")
+        engine = source.split("fn engine()", 1)[1].split("\n}", 1)[0]
+        loaded = re.findall(r'root\.join\("([^"]+)"\)', engine)
+        self.assertCountEqual(loaded, names)
+        sources = {entry["name"]: entry["source"] for entry in entries}
+        self.assertEqual(sources[loaded[0]], "onnxruntime.dll")
+        for name, role in zip(loaded[1:], ("det", "cls", "rec")):
+            self.assertRegex(sources[name], rf"_{role}_.*\.onnx$")
+
+        licenses = re.findall(r"(?m)^\s*'([^']+)' *= *'onnxruntime-([^']+\.txt)'", build)
+        notices = ["LICENSE.txt", "ThirdPartyNotices.txt"]
+        self.assertCountEqual(licenses, [(f"hl-ort-{file}", file) for file in notices])
+        nsis = (setup / "HighlighterNative.nsi").read_text(encoding="utf-8")
+        macro = nsis.split("!macro ocr_files ACTION", 1)[1].split("!macroend", 1)[0]
+        files = re.findall(r'(?m)^\s*!insertmacro\s+\$\{ACTION\}\s+"([^"]+)"', macro)
+        self.assertCountEqual(files, ["highlighter-ocr.exe", *names, *(name for name, _ in licenses)])
 
     def test_transitive_and_repeated_cargo_entries(self):
         tree = (
