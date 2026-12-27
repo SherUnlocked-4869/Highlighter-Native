@@ -17,6 +17,7 @@ mod picker;
 mod queries;
 mod smart;
 mod stars;
+mod trends;
 pub(super) fn save_from(base: &Board, b: &mut Board) -> Result<Board, String> {
     if FAIL.load(std::sync::atomic::Ordering::Relaxed) {
         return Err("模拟保存失败".into());

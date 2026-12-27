@@ -7,14 +7,26 @@ use std::{
     path::Path,
 };
 
+mod trends;
+
 type Range = (i64, i64, Option<u64>);
 
 pub(super) struct Preview {
     range: Range,
     snapshot: std::sync::Weak<Board>,
     at: i64,
-    rows: Arc<[(u64, &'static str)]>,
+    rows: Option<Arc<[(u64, &'static str)]>>,
     pub scroll: gpui::UniformListScrollHandle,
+    show_trends: bool,
+    chart: Option<trends::Chart>,
+}
+
+impl Preview {
+    fn rows(&mut self, board: &Board) -> &Arc<[(u64, &'static str)]> {
+        let (from, to, list) = self.range;
+        self.rows
+            .get_or_insert_with(|| board.review_rows(from, to, self.at, list).into())
+    }
 }
 
 fn bounds(from: &str, to: &str) -> Result<(i64, i64), String> {
@@ -77,7 +89,7 @@ impl Page {
         };
         let at = self.at;
         let board = self.board.clone();
-        if self.preview((from, to, list)).rows.is_empty() {
+        if self.preview((from, to, list)).rows(&board).is_empty() {
             self.fail("当前范围没有可导出的任务", cx);
             return;
         }
@@ -157,24 +169,36 @@ impl Page {
 
     // Reuse the sorted rows during scrolling and focus changes. A different
     // date range or list should always start at the first matching task.
-    fn preview(&mut self, range: Range) -> &Preview {
+    fn preview(&mut self, range: Range) -> &mut Preview {
         let snapshot = Arc::downgrade(&self.board);
         let at = self.at;
-        if self.form.review.as_ref().is_some_and(|p| p.range != range) {
-            self.form.review = None;
-        }
         let p = self.form.review.get_or_insert_with(|| Preview {
             range,
-            snapshot: Default::default(),
+            snapshot: snapshot.clone(),
             at,
-            rows: Arc::default(),
+            rows: None,
             scroll: gpui::UniformListScrollHandle::new(),
+            show_trends: false,
+            chart: None,
         });
-        if p.at != at || !p.snapshot.ptr_eq(&snapshot) {
+        if p.range != range {
+            p.range = range;
+            p.scroll = gpui::UniformListScrollHandle::new();
+            p.rows = None;
+            p.chart = None;
+        }
+        if !p.snapshot.ptr_eq(&snapshot) {
             p.snapshot = snapshot;
+            p.rows = None;
+            if let Some(chart) = &mut p.chart {
+                chart.refresh(&self.board, range);
+            }
+        }
+        // A minute tick can change today's overdue status. It cannot move a
+        // creation or completion event, so keep the chart until the data changes.
+        if p.at != at {
             p.at = at;
-            let (from, to, list) = range;
-            p.rows = self.board.review_rows(from, to, at, list).into();
+            p.rows = None;
         }
         p
     }
@@ -234,9 +258,37 @@ impl Page {
                     })),
             );
         }
+        let show_trends = self.form.review.as_ref().is_some_and(|p| p.show_trends);
+        let mut tabs = row()
+            .gap(px(2.))
+            .rounded(edge(8.))
+            .bg(rgb(c.canvas))
+            .p(px(2.));
+        for (trend, name) in [(false, "回顾"), (true, "趋势统计")] {
+            let active = trend == show_trends;
+            tabs = tabs.child(
+                button(("report-tab", usize::from(trend)), name, "")
+                    .h(px(28.))
+                    .aria_toggled(if active {
+                        Toggled::True
+                    } else {
+                        Toggled::False
+                    })
+                    .when(active, |b| {
+                        b.bg(rgb(c.selected)).text_color(rgb(c.selected_ink))
+                    })
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        if let Some(p) = &mut this.form.review {
+                            p.show_trends = trend;
+                            this.error = None;
+                            cx.notify();
+                        }
+                    })),
+            );
+        }
         let mut d = column()
             .gap(px(10.))
-            .child(presets)
+            .child(presets.child(fill()).child(tabs))
             .child(
                 row()
                     .gap(px(9.))
@@ -251,8 +303,15 @@ impl Page {
             }
             Ok(range) => range,
         };
+        let board = self.board.clone();
         let p = self.preview(selected);
-        let rows = p.rows.clone();
+        if show_trends {
+            let chart = p
+                .chart
+                .get_or_insert_with(|| trends::Chart::new(&board, selected));
+            return d.child(chart.view(cx));
+        }
+        let rows = p.rows(&board).clone();
         let n = rows.len();
         d = d.child(muted(platform_win::tr_format!(
             "共 {} 项 · 含当前仍在等待或逾期的任务",
