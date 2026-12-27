@@ -2,16 +2,6 @@
 use super::*;
 
 const MOVE: Pt = (0, 0);
-const HANDLES: [Pt; 8] = [
-    (-1, -1),
-    (0, -1),
-    (1, -1),
-    (-1, 0),
-    (1, 0),
-    (-1, 1),
-    (0, 1),
-    (1, 1),
-];
 
 // Prefer the outside of the selection. At a monitor edge shift the affected
 // grips inwards, shrinking them only if all three would no longer fit.
@@ -39,7 +29,7 @@ fn handle(a: Area, screen: Area, (x, y): Pt) -> RECT {
 }
 
 fn hit(a: Area, screen: Area, (x, y): Pt, ctrl: bool) -> Option<Pt> {
-    for side in HANDLES {
+    for side in HANDLE_DIRECTIONS {
         let r = handle(a, screen, side);
         if (r.left..r.right).contains(&x) && (r.top..r.bottom).contains(&y) {
             return Some(side);
@@ -130,7 +120,7 @@ impl Canvas {
     }
 
     pub(super) fn invalidate_handles(&self, hwnd: HWND) {
-        for side in HANDLES {
+        for side in HANDLE_DIRECTIONS {
             let r = handle(self.selection, self.screen, side);
             unsafe {
                 InvalidateRect(hwnd, &r, 0);
@@ -141,7 +131,7 @@ impl Canvas {
     pub(super) fn handles(&self, dc: HDC, a: Area) {
         unsafe {
             SelectObject(dc, GetStockObject(WHITE_BRUSH));
-            for side in HANDLES {
+            for side in HANDLE_DIRECTIONS {
                 let r = handle(a, self.screen, side);
                 Rectangle(dc, r.left, r.top, r.right, r.bottom);
             }
@@ -334,7 +324,7 @@ fn workflow_a_selection_handles() {
             h: 8,
         },
     ] {
-        for side in HANDLES {
+        for side in HANDLE_DIRECTIONS {
             let r = handle(a, screen, side);
             assert!(r.left >= 0 && r.top >= 0 && r.right <= screen.w && r.bottom <= screen.h);
             let press = ((r.left + r.right) / 2, (r.top + r.bottom) / 2);

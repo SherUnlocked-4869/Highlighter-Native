@@ -5,16 +5,6 @@ use windows_sys::Win32::UI::HiDpi::GetDpiForWindow;
 
 const MINIMUM: i32 = 80;
 const PASS: u32 = WS_EX_TRANSPARENT | WS_EX_NOACTIVATE;
-const HANDLES: [Pt; 8] = [
-    (-1, -1),
-    (0, -1),
-    (1, -1),
-    (-1, 0),
-    (1, 0),
-    (-1, 1),
-    (0, 1),
-    (1, 1),
-];
 
 #[derive(Clone, Copy)]
 struct Drag {
@@ -74,7 +64,7 @@ impl Outline {
 
     fn hit(&self, p: Pt) -> Pt {
         if !self.locked {
-            for handle in HANDLES {
+            for handle in HANDLE_DIRECTIONS {
                 let (x, y) = self.handle_center(handle);
                 if (x - p.0).abs() <= self.px(5) && (y - p.1).abs() <= self.px(5) {
                     return handle;
@@ -259,7 +249,7 @@ impl Outline {
             fill(r + inner, a.y - inner, r + pad, d + inner, ink);
         }
         if self.editing && !self.locked {
-            for handle in HANDLES {
+            for handle in HANDLE_DIRECTIONS {
                 let (x, y) = self.handle_center(handle);
                 for (radius, ink) in [(px(5), color), (px(4), 0xffffffff)] {
                     fill(x - radius, y - radius, x + radius, y + radius, ink);
@@ -536,5 +526,31 @@ pub(super) fn configure(
             0,
             SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE,
         );
+    }
+}
+
+#[test]
+fn scrolling_grips_track_dpi_and_lock_without_a_window() {
+    for dpi in [96, 120, 192] {
+        let mut outline = Outline {
+            controller: std::ptr::null_mut(),
+            display: RECT { left: -800, top: 0, right: 0, bottom: 600 },
+            selection: Area { x: -300, y: 50, w: 150, h: 200 },
+            dpi,
+            editing: true,
+            running: false,
+            horizontal: false,
+            locked: false,
+            drag: None,
+        };
+        for direction in HANDLE_DIRECTIONS {
+            let center = outline.handle_center(direction);
+            assert_eq!(outline.hit(center), direction);
+            let edge = center.0 + outline.px(5);
+            assert_eq!(outline.hit((edge, center.1)), direction);
+            assert_eq!(outline.hit((edge + 1, center.1)), (0, 0));
+        }
+        outline.locked = true;
+        assert_eq!(outline.hit(outline.handle_center((-1, -1))), (0, 0));
     }
 }

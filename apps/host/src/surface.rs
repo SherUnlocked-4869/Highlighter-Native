@@ -97,6 +97,18 @@ struct Area {
     h: i32,
 }
 type Pt = (i32, i32);
+
+// Shared hit priority only. Each surface places and sizes its own grips.
+const HANDLE_DIRECTIONS: [Pt; 8] = [
+    (-1, -1),
+    (0, -1),
+    (1, -1),
+    (-1, 0),
+    (1, 0),
+    (-1, 1),
+    (0, 1),
+    (1, 1),
+];
 fn area(a: Pt, b: Pt, bounds: Area) -> Area {
     let x = a.0.min(b.0).clamp(0, bounds.w);
     let y = a.1.min(b.1).clamp(0, bounds.h);

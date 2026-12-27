@@ -270,18 +270,8 @@ impl Shape {
     }
 }
 
-const GRIPS: [Pt; 8] = [
-    (-1, -1),
-    (0, -1),
-    (1, -1),
-    (-1, 0),
-    (1, 0),
-    (-1, 1),
-    (0, 1),
-    (1, 1),
-];
 pub(super) fn grips(r: Area) -> impl Iterator<Item = (Pt, Pt)> {
-    GRIPS.into_iter().map(move |(x, y)| {
+    HANDLE_DIRECTIONS.into_iter().map(move |(x, y)| {
         (
             (x, y),
             (r.x + (x + 1) * (r.w - 1) / 2, r.y + (y + 1) * (r.h - 1) / 2),
@@ -506,4 +496,12 @@ impl Canvas {
             }
         }
     }
+}
+
+#[test]
+fn editor_grips_follow_the_inclusive_object_border() {
+    let area = Area { x: 7, y: 9, w: 12, h: 15 };
+    let points: Vec<_> = grips(area).map(|(_, p)| p).collect();
+    assert_eq!(points, [(7, 9), (12, 9), (18, 9), (7, 16), (18, 16),
+                       (7, 23), (12, 23), (18, 23)]);
 }
