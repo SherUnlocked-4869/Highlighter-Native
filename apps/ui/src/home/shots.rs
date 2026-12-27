@@ -19,6 +19,7 @@ mod index;
 mod links;
 mod peek;
 mod pdf;
+mod sheet;
 mod thumbnails;
 mod view;
 mod viewer;
@@ -90,6 +91,7 @@ pub(super) struct Gallery {
     preview: Option<Preview>,
     comparison: Option<compare::Pair>,
     pdf: Option<pdf::Review>,
+    sheet: Option<sheet::Review>,
     limit_mib: u32,
     space_options: bool,
     cleanup: Option<capacity::Review>,
@@ -224,6 +226,7 @@ impl Gallery {
             this.clear_preview(None, cx);
             this.release_comparison(cx);
             this.release_pdf(cx);
+            this.release_sheet(cx);
         })
         .detach();
         let list = ListState::new(0, ListAlignment::Top, px(50.));
@@ -264,6 +267,7 @@ impl Gallery {
             preview: None,
             comparison: None,
             pdf: None,
+            sheet: None,
             limit_mib: gallery::capacity_mib(),
             space_options: false,
             cleanup: None,
@@ -278,6 +282,10 @@ impl Gallery {
     pub(super) fn locate(&mut self, name: &'static str, w: &mut Window, cx: &mut Context<Self>) {
         self.filters.close();
         self.release_comparison(cx);
+        if self.sheet.is_some() && !self.busy {
+            self.release_sheet(cx);
+            self.message.clear();
+        }
         self.target = None;
         if name == "截图历史" { return; }
         if name == "截图标签与搜索" {
@@ -290,6 +298,7 @@ impl Gallery {
 
     fn refresh(&mut self, after_capture: bool, cx: &mut Context<Self>) {
         if self.pdf.is_some() || self.cleanup.is_some() || self.comparison.is_some()
+            || self.sheet.is_some()
             || self.linked.is_some()
             || self.inspecting_text()
         {
@@ -478,6 +487,13 @@ impl Gallery {
                 self.cleanup = None;
                 cx.stop_propagation();
                 cx.notify();
+            }
+            return;
+        }
+        if self.sheet.is_some() {
+            if e.keystroke.key == "escape" {
+                self.leave_sheet(w, cx);
+                cx.stop_propagation();
             }
             return;
         }

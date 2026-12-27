@@ -53,7 +53,7 @@ pub(super) fn png_bgr(pixel: &[u8]) -> [u8; 3] {
     }
 }
 
-fn fit(w: usize, h: usize, max_w: usize, max_h: usize) -> (usize, usize) {
+pub(super) fn fit(w: usize, h: usize, max_w: usize, max_h: usize) -> (usize, usize) {
     let ratio = (max_w as f64 / w as f64)
         .min(max_h as f64 / h as f64)
         .min(1.);
@@ -248,7 +248,7 @@ impl Item {
         self.scaled_png(edge, edge, cancelled)
     }
 
-    fn scaled_png(
+    pub(super) fn scaled_png(
         &self,
         max_width: u32,
         max_height: u32,

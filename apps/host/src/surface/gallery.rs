@@ -21,6 +21,7 @@ mod location;
 mod region;
 mod revision;
 mod rows;
+pub mod storyboard;
 #[cfg(test)]
 mod tests;
 mod thumbnail;

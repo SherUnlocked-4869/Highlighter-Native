@@ -521,6 +521,9 @@ impl Render for Gallery {
         if self.cleanup.is_some() {
             return self.cleanup_panel(cx);
         }
+        if self.sheet.is_some() {
+            return self.sheet_panel(w, cx);
+        }
         if self.pdf.is_some() {
             return self.pdf_panel(cx);
         }
@@ -736,6 +739,10 @@ impl Render for Gallery {
                     button("export-selected", "导出选中项")
                         .on_click(cx.listener(|this, _, _, cx| this.export(cx))),
                 )
+                .when((2..=9).contains(&self.selected.len()), |d| {
+                    d.child(button("export-sheet", platform_win::locale::pick("拼成一张", "Combine images", "拼成一張"))
+                        .on_click(cx.listener(|this, _, w, cx| this.open_sheet(w, cx))))
+                })
                 .child(
                     button("export-pdf", "导出 PDF")
                         .on_click(cx.listener(|this, _, w, cx| this.export_pdf(w, cx))),
