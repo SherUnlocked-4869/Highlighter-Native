@@ -260,21 +260,20 @@ impl Picker {
 
     /// An icon-only trigger keeps the toolbar's footprint. Its current
     /// choice remains available to screen readers and in the tooltip.
-    pub(crate) fn icon_button<P: 'static, T: Copy + Eq + 'static, const N: usize>(
+    pub(crate) fn sort_icon<P: 'static, T: Copy + Eq + 'static, const N: usize>(
         &self,
         id: &'static str,
-        label: &'static str,
-        glyph: &'static str,
         options: [(T, &'static str); N],
         current: T,
         cx: &Context<P>,
         select: impl Fn(&mut P, T, &mut Context<P>) + 'static,
     ) -> Stateful<Div> {
         use platform_win::locale::tr;
-        let active = options.iter().position(|&(value, _)| value == current).unwrap_or(0);
+        let active = options.iter().position(|&(value, _)| value == current);
+        let caption = active.map_or("", |index| tr(options[index].1));
         self.button_with_indicator(
-            id, tr(label).to_owned(), tr(options[active].1).to_owned(), 28., true,
-            Some(active.to_string()),
+            id, tr("排序").to_owned(), caption.to_owned(), 28., !options.is_empty(),
+            active.map(|i| i.to_string()),
             || options.iter().enumerate().map(|(i, &(_, name))| {
                 (Some(i.to_string()), tr(name).to_owned())
             }).collect::<Vec<_>>(),
@@ -285,7 +284,7 @@ impl Picker {
                     select(owner, value, cx);
                 }
             },
-            Indicator::Icon(glyph, active != 0), None, cx,
+            Indicator::Icon("\u{e8cb}", active.is_some_and(|i| i != 0)), None, cx,
         )
     }
 
@@ -377,15 +376,21 @@ impl Picker {
             })
             .id(id.clone())
             .role(Role::Button)
-            .aria_label(format!("{label}，{caption}"))
+            .aria_label(format!("{label} · {caption}"))
             .aria_expanded(expanded)
             .flex_none()
             .w(px(width))
             .max_w_full()
             .h(px(if icon_only || super::general::compact() { 28. } else { 32. }))
             .border_1()
-            .border_color(if expanded { super::field_focus_color() } else { rgb(0xe0e6ee) })
-            .rounded(super::general::edge(7.))
+            .border_color(if expanded {
+                super::field_focus_color()
+            } else if enabled {
+                gpui::rgb(t.outline)
+            } else {
+                rgb(0xe0e6ee)
+            })
+            .rounded(super::general::edge(6.))
             .bg(rgb(if enabled && expanded { 0xe2e9f2 } else { 0xfafcfe }))
             .text_color(rgb(if enabled { 0x152d47 } else { 0x637486 }))
             .text_size(px(13.));

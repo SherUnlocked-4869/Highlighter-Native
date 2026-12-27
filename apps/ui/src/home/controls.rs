@@ -5,7 +5,7 @@ mod fixture;
 mod slider;
 pub(super) use slider::RangeSlider;
 
-pub(super) fn page_heading(text: &'static str, width: f32) -> Div {
+pub(crate) fn page_heading(text: &'static str, width: f32) -> Div {
     div()
         .min_w_0()
         .text_ellipsis()
@@ -55,7 +55,7 @@ pub(crate) fn segment(
         .id(id)
         .role(Role::Button)
         .aria_label(label.clone())
-        .aria_toggled(if selected { Toggled::True } else { Toggled::False })
+        .aria_toggled(selected.into())
         .tab_index(0)
         .flex_none()
         .flex()
@@ -102,7 +102,7 @@ pub(crate) fn check_mark(checked: bool, size: f32) -> Div {
         .size(px(size))
         .rounded(general::edge(4.))
         .border_1()
-        .border_color(gpui::rgb(if checked { t.primary } else { t.outline }))
+        .border_color(gpui::rgb(if checked { t.link } else { t.outline }))
         .bg(gpui::rgb(if checked { t.primary } else { t.surface }))
         .flex()
         .items_center()

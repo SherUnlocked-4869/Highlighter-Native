@@ -2,7 +2,7 @@ use super::*;
 use platform_win::locale::tr;
 
 impl Page {
-    fn header(&self, l: Layout, cx: &Context<Self>) -> Div {
+    fn header(&self, l: Layout, w: &Window, cx: &Context<Self>) -> Div {
         let date = format_day(day(self.at));
         let weekday =
             ["四", "五", "六", "日", "一", "二", "三"][day(self.at).rem_euclid(7) as usize];
@@ -19,7 +19,7 @@ impl Page {
             .flex_none()
             .gap(px(8.))
             .py(px(if l.dense { 8. } else { 13. }))
-            .child(bold(tr("待办清单")).text_size(px(if l.narrow { 20. } else { 22. })))
+            .child(home::page_heading(tr("待办清单"), window_frame::breakpoint_width(w).into()))
             .when(l.width > 900., |d| d.child(muted(date)))
             .child(fill())
             .child(self.toolbar(cx))
@@ -79,10 +79,8 @@ impl Page {
             .gap(px(3.))
             .flex_none()
             .child(
-                self.form.list_picker.icon_button(
+                self.form.list_picker.sort_icon(
                     "todo-sort",
-                    "排序",
-                    "\u{e8cb}",
                     [
                         (Sort::Due, "按截止时间"),
                         (Sort::List, "按清单"),
@@ -331,7 +329,7 @@ impl Page {
             })
             .child(area)
             .child(self.status(l, width, cx));
-        column().size_full().child(self.header(l, cx)).child(
+        column().size_full().child(self.header(l, w, cx)).child(
             row()
                 .flex_1()
                 .min_h_0()
@@ -432,16 +430,7 @@ impl Render for Page {
                             cx.stop_propagation();
                         }
                     }))
-                    .on_key_down(|e, w, cx| {
-                        if e.keystroke.key == "tab" {
-                            if e.keystroke.modifiers.shift {
-                                w.focus_prev(cx);
-                            } else {
-                                w.focus_next(cx);
-                            }
-                            cx.stop_propagation();
-                        }
-                    })
+                    .on_key_down(home::tab_navigation)
             });
         if self.error.is_some() && !self.modal() {
             root = root.child(self.error_bar(cx));

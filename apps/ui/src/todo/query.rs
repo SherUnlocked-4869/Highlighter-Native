@@ -145,7 +145,7 @@ impl Page {
             .gap(px(4.))
             .px(px(7.))
             .bg(rgb(c.surface))
-            .border_color(rgb(if value.is_some() { c.link } else { c.divider }))
+            .border_color(rgb(if value.is_some() { c.link } else { c.outline }))
             .child(if let Some(range) = value {
                 let start = format_day(range.start);
                 let end = format_day(range.end);
@@ -202,7 +202,7 @@ impl Page {
             .border_1()
             .bg(rgb(c.surface))
             .border_color(rgb(if self.filter.query.is_empty() {
-                c.divider
+                c.outline
             } else {
                 c.link
             }))

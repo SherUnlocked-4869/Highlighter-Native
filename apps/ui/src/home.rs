@@ -85,8 +85,8 @@ pub(super) fn open(cx: &mut App) -> gpui::Task<()> {
 mod capture;
 mod chrome;
 mod controls;
-use controls::{add_button, disclosure, icon_action, page_heading};
-pub(crate) use controls::{check_control, check_mark, segment, segments, tab_navigation};
+use controls::{add_button, disclosure, icon_action};
+pub(crate) use controls::{check_control, check_mark, page_heading, segment, segments, tab_navigation};
 mod shots;
 use highlighter_host::gallery;
 mod custom;
@@ -1173,7 +1173,7 @@ impl Render for Home {
                 page.track_scroll(scroll)
             })
             .py(px(if self.page == TODO_PAGE { 0. } else if editing { 14. } else { 18. }))
-            .px(px(if editing { 14. } else if self.page == 9 { 14. } else if width < 800. { 16. } else { 20. }));
+            .px(px(if editing || self.page == 9 { 14. } else if width < 800. { 16. } else { 20. }));
         if !matches!(self.page, 11 | BATTERY_PAGE | TODO_PAGE) {
             page = page.child(
                 div()
