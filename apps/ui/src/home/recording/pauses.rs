@@ -306,8 +306,11 @@ impl Page {
             "原片時間 · {n} 處候選，另跳過 {protected} 處標記或效果"
         );
         let row = || div().flex().flex_wrap().items_center().gap_2();
-        let mut list=div().flex().flex_col().gap_2().child(note(summary))
-            .child(note(pick("按原片首条音轨和画面检测，两侧各保留 180 毫秒。试听按当前音轨设置播放切口前后。","Detected on the first audio and video streams. Each edge keeps 180 ms. Preview follows the current mix.","按原片首條音軌和畫面偵測，兩側各保留 180 毫秒。試聽按目前音軌設定播放切口前後。")));
+        let mut list = review_panel().child(note(summary)).child(note(pick(
+            "按原片首条音轨和画面检测，两侧各保留 180 毫秒。试听按当前音轨设置播放切口前后。",
+            "Detected on the first audio and video streams. Each edge keeps 180 ms. Preview follows the current mix.",
+            "按原片首條音軌和畫面偵測，兩側各保留 180 毫秒。試聽按目前音軌設定播放切口前後。",
+        )));
         if let Some(t) = candidates.unlisted_from {
             let at = stamp(t);
             list = list.child(
@@ -316,7 +319,7 @@ impl Page {
                     "Showing 60. Not reviewed from {at}.",
                     "只列前 60 處，{at} 起未列入本次核對。"
                 ))
-                .text_color(rgb(0xa65b09)),
+                .text_color(gpui::rgb(general::colors().warning)),
             );
         }
         for (i, span) in candidates

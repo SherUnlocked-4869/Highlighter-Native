@@ -92,18 +92,12 @@ impl Page {
     ) -> Div {
         let marks = &p.markers;
         let baseline = r.baseline(marks);
-        let mut panel = div()
-            .flex()
-            .flex_col()
-            .gap_1()
-            .p_2()
-            .rounded_md()
-            .bg(rgb(0xf5f8fc))
-            .child(note(pick(
-                "原片间隔，含已剪片段，录制暂停除外。",
-                "Source intervals include removed footage and exclude recording pauses.",
-                "原片間隔，含已剪片段，錄製暫停除外。",
-            )));
+        let t = general::colors();
+        let mut panel = review_panel().child(note(pick(
+            "原片间隔，含已剪片段，录制暂停除外。",
+            "Source intervals include removed footage and exclude recording pauses.",
+            "原片間隔，含已剪片段，錄製暫停除外。",
+        )));
         panel = if let Some((n, ms)) = baseline {
             let t = seconds(ms);
             panel.child(note(tr_format!(
@@ -145,9 +139,15 @@ impl Page {
                     stamp(pair[0]),
                     stamp(pair[1])
                 )))
-                .child(note(seconds(ms)).text_color(rgb(0x20344a)))
+                .child(note(seconds(ms)).text_color(gpui::rgb(t.ink)))
                 .when_some(baseline, |d, (_, base)| {
-                    d.child(note(difference(ms, base)).text_color(rgb(0x155fb0)))
+                    d.child(
+                        note(difference(ms, base))
+                            .text_color(gpui::rgb(t.selected_ink))
+                            .bg(gpui::rgb(t.selected))
+                            .rounded(general::edge(4.))
+                            .px_1(),
+                    )
                 })
                 .child(button);
             panel = panel.child(line);

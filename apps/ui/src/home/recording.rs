@@ -47,6 +47,22 @@ use std::{
 };
 use timeline::{Cut, Timeline};
 
+// All three reviews expand in the current editor. Keep their padding and
+// surface identical so switching between source and edited time is stable.
+fn review_panel() -> Div {
+    let t = general::colors();
+    div()
+        .flex()
+        .flex_col()
+        .gap(px(if general::compact() { 4. } else { 6. }))
+        .p(px(if general::compact() { 8. } else { 10. }))
+        .rounded(general::edge(8.))
+        .border_1()
+        .border_color(gpui::rgb(t.divider))
+        .bg(gpui::rgb(t.raised))
+        .text_color(gpui::rgb(t.ink))
+}
+
 const VOLUME_LEVELS: [u32; 4] = [50, 100, 150, 200];
 fn volume_key(volume: u32) -> &'static str {
     match volume {

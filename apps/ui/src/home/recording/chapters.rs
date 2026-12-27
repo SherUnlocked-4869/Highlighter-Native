@@ -227,18 +227,12 @@ impl Page {
     ) -> Div {
         let skipped = p.markers.len().saturating_sub(review.rows.len());
         let stale = review.stale || review.clips != p.timeline.clips;
-        let mut panel = div()
-            .flex()
-            .flex_col()
-            .gap_1()
-            .p_2()
-            .rounded_md()
-            .bg(rgb(0xf5f8fc))
-            .child(note(tr_format!(
-                "原片 → 当前剪辑 · 已跳过 {skipped} 个标记。标题仅在本次预览有效。",
-                "Source → edited · {skipped} skipped. Titles apply to this preview only.",
-                "原片 → 目前剪輯 · 已略過 {skipped} 個標記。標題僅在本次預覽有效。"
-            )));
+        let t = general::colors();
+        let mut panel = review_panel().child(note(tr_format!(
+            "原片 → 当前剪辑 · 已跳过 {skipped} 个标记。标题仅在本次预览有效。",
+            "Source → edited · {skipped} skipped. Titles apply to this preview only.",
+            "原片 → 目前剪輯 · 已略過 {skipped} 個標記。標題僅在本次預覽有效。"
+        )));
         let id = review.visit.clone();
         if stale {
             return panel.child(
@@ -294,8 +288,9 @@ impl Page {
                             .min_w(px(140.))
                             .flex_1()
                             .border_1()
-                            .border_color(rgb(0x88afd5))
-                            .rounded_md()
+                            .border_color(gpui::rgb(t.link))
+                            .bg(gpui::rgb(t.surface))
+                            .rounded(general::edge(6.))
                             .child(edit.field.clone()),
                     )
                     .child(
