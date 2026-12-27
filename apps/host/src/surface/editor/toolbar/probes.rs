@@ -59,15 +59,7 @@ impl Canvas {
         let dpi = self.toolbar_dpi();
         let inset = px(8, dpi);
         let w = px(396, dpi).min(self.screen.w - 2 * inset);
-        let h = px(
-            if state.mode == probe::Mode::Single {
-                74
-            } else {
-                104
-            },
-            dpi,
-        );
-        if w < px(200, dpi) || h + 2 * inset > self.screen.h {
+        if w < px(200, dpi) {
             return None;
         }
         let bar = self.strip().outer;
@@ -75,19 +67,35 @@ impl Canvas {
         let left = inset;
         let right = self.screen.w - w - inset;
         let top = inset;
-        let bottom = self.screen.h - h - inset;
-        let mut choices = [(left, top), (right, bottom), (right, top), (left, bottom)]
-            .map(|(x, y)| Area { x, y, w, h });
-        // Prefer a corner outside the crop. Tab lets the user reach pixels
-        // behind the panel without moving the selection.
-        choices.sort_by_key(|a| overlaps(*a, self.selection));
-        if state.flip {
-            choices.reverse();
+        // On small high-DPI displays the strip itself may wrap over three
+        // rows. Compress vertical padding before dropping clickable controls.
+        let heights: &[i32] = match state.mode {
+            probe::Mode::Single => &[74],
+            probe::Mode::Contrast => &[104, 88],
+            probe::Mode::Distance => &[104, 68],
+        };
+        for &height in heights {
+            let h = px(height, dpi);
+            let bottom = self.screen.h - h - inset;
+            if bottom < top {
+                continue;
+            }
+            let mut choices = [(left, top), (right, bottom), (right, top), (left, bottom)]
+                .map(|(x, y)| Area { x, y, w, h });
+            // Prefer a corner outside the crop. Tab lets the user reach
+            // pixels behind the panel without moving the selection.
+            choices.sort_by_key(|a| overlaps(*a, self.selection));
+            if state.flip {
+                choices.reverse();
+            }
+            if let Some(area) = choices
+                .into_iter()
+                .find(|a| !overlaps(*a, bar) && !history.is_some_and(|r| overlaps(*a, r)))
+            {
+                return Some(Panel { area, state, dpi });
+            }
         }
-        let area = choices
-            .into_iter()
-            .find(|a| !overlaps(*a, bar) && !history.is_some_and(|r| overlaps(*a, r)))?;
-        Some(Panel { area, state, dpi })
+        None
     }
 
     pub(in crate::surface) fn invalidate_probe(&self, hwnd: HWND) {
@@ -211,6 +219,7 @@ impl Panel {
         let theme = &e.toolbar_theme;
         let t = theme.tones;
         let s = |v| px(v, self.dpi);
+        let tight = self.state.mode != probe::Mode::Single && self.area.h < s(104);
         round(
             dc,
             frame,
@@ -234,11 +243,12 @@ impl Panel {
         };
         let single = self.state.mode == probe::Mode::Single;
         let chip = |x, color| {
+            let top = if tight { 6 } else { 10 };
             let edge = RECT {
                 left: frame.left + s(x),
-                top: frame.top + s(10),
+                top: frame.top + s(top),
                 right: frame.left + s(x + 16),
-                bottom: frame.top + s(26),
+                bottom: frame.top + s(top + 16),
             };
             round(dc, edge, color, colorref(t.outline), s(6));
         };
@@ -260,6 +270,9 @@ impl Panel {
             };
             line(12, 9, 8, &format!("{points}  ·  {kind}"), t.secondary);
             line(12, 39, 8, &self.state.distance_label(), t.ink);
+            if tight {
+                return;
+            }
             line(
                 12,
                 70,
@@ -309,13 +322,14 @@ impl Panel {
             };
             line((self.area.w * 48 / self.dpi) + 6, 41, 6, hint, t.secondary);
         } else {
+            let top = if tight { 3 } else { 7 };
             let status = if let Some((a, b)) = self.state.colors() {
                 let ratio = probe::ratio(a, b);
                 chip(12, a);
                 chip(110, b);
-                line(35, 7, 8, &hex(a), t.ink);
-                line(134, 7, 8, &hex(b), t.ink);
-                line(221, 7, 8, &probe::ratio_text(ratio), t.ink);
+                line(35, top, 8, &hex(a), t.ink);
+                line(134, top, 8, &hex(b), t.ink);
+                line(221, top, 8, &probe::ratio_text(ratio), t.ink);
                 let step = if self.state.locked {
                     pick(
                         "已固定，点击重选",
@@ -330,14 +344,14 @@ impl Panel {
             } else {
                 if let Some((_, color)) = self.state.first.or(self.state.current) {
                     chip(12, color);
-                    line(36, 7, 8, &hex(color), t.ink);
+                    line(36, top, 8, &hex(color), t.ink);
                 }
                 let prompt = if self.state.first.is_none() {
                     pick("点击第一点", "Pick the first pixel", "點擊第一點")
                 } else {
                     pick("点击第二点", "Pick the second pixel", "點擊第二點")
                 };
-                line(140, 7, 8, prompt, t.ink);
+                line(140, top, 8, prompt, t.ink);
                 pick(
                     "Enter 复制 HEX · Tab 换边 · Esc 退出",
                     "Enter copy HEX · Tab move · Esc exit",
@@ -345,7 +359,7 @@ impl Panel {
                 )
                 .to_owned()
             };
-            line(12, 36, 8, &status, t.secondary);
+            line(12, if tight { 27 } else { 36 }, 8, &status, t.secondary);
         }
         for (action, b, label) in self.buttons().into_iter().flatten() {
             let button = theme.button(
@@ -365,6 +379,54 @@ impl Panel {
             );
             text.draw(r, &wide(tr(label)), button.ink, CENTER | DT_END_ELLIPSIS);
         }
+    }
+}
+
+#[test]
+fn wrapped_strip_keeps_output_controls_visible_at_double_scale() {
+    let screen = Area {
+        x: 0,
+        y: 0,
+        w: 1280,
+        h: 720,
+    };
+    let mut c = Canvas::allocate_dib(screen, BitmapSource::Fill(235)).unwrap();
+    c.editing = true;
+    c.editor.strip_dpi = 192;
+    c.editor.tool = Tool::Box;
+    c.editor.simple_toolbar = false;
+    c.editor.show_picker = true;
+    c.selection = Area {
+        x: 0,
+        y: 0,
+        w: 1200,
+        h: 190,
+    };
+    for action in [Action::Measure, Action::Compare] {
+        c.switch_probe(action);
+        let state = c.editor.sampling.as_mut().unwrap();
+        state.first = Some(((30, 140), 0));
+        state.current = Some(((30, 460), 0xffffff));
+        state.locked = true;
+        let layout = c.strip();
+        let output = layout.items.iter().find(|i| i.0 == Action::Copy).unwrap().2;
+        let center = (
+            (output.left + output.right) / 2,
+            (output.top + output.bottom) / 2,
+        );
+        let panel = c
+            .probe_panel()
+            .expect("keep the two-point controls on screen");
+        assert!(!overlaps(panel.area, layout.outer));
+        assert!(c.button(center) == Some(Action::Copy));
+        if action == Action::Compare {
+            let copy = panel.buttons()[1].unwrap().1;
+            assert!(c.button((copy.x + 1, copy.y + 1)) == Some(Action::CopyContrast));
+        }
+        // Even when forced to use a one-line tip, avoid the strip.
+        let r = c.sample_bounds((30, 460));
+        assert!(r.bottom <= layout.outer.y || r.top >= layout.outer.y + layout.outer.h);
+        assert!(c.editor.escape());
     }
 }
 

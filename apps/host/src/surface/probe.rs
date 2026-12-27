@@ -23,6 +23,31 @@ pub(super) struct State {
 }
 
 impl State {
+    pub(super) fn guide(self, editor: &Editor) -> &'static str {
+        match self.mode {
+            Mode::Distance => pick(
+                "量间距    方向键 1 px    空格定点    Tab 换边    F7 隐藏工具    Esc 退出",
+                "Measure    Arrows 1 px    Space set point    Tab move    F7 hide tools    Esc exit",
+                "量間距    方向鍵 1 px    空格定點    Tab 換邊    F7 隱藏工具    Esc 退出",
+            ),
+            Mode::Contrast => pick(
+                "点两处固定    Ctrl+Enter 复制两色与比值    Enter 复制 HEX    C 单点    Tab 换边    Esc 退出",
+                "Pick two points    Ctrl+Enter copy pair    Enter copy HEX    C single    Tab move    Esc exit",
+                "點兩處固定    Ctrl+Enter 複製兩色與比值    Enter 複製 HEX    C 單點    Tab 換邊    Esc 退出",
+            ),
+            Mode::Single if editor.can_compare() => pick(
+                "Enter 复制 HEX    C 比较两点    Tab 换边    F7 隐藏工具    Esc 退出",
+                "Enter copy HEX    C compare    Tab move    F7 hide tools    Esc exit",
+                "Enter 複製 HEX    C 比較兩點    Tab 換邊    F7 隱藏工具    Esc 退出",
+            ),
+            Mode::Single => pick(
+                "原图取色    Enter 复制 HEX    Tab 换边    Esc 退出",
+                "Original pixels    Enter copy HEX    Tab move    Esc exit",
+                "原圖取色    Enter 複製 HEX    Tab 換邊    Esc 退出",
+            ),
+        }
+    }
+
     fn point(&mut self, next: Option<Pixel>, accept: bool) {
         if self.mode == Mode::Single {
             self.current = next;

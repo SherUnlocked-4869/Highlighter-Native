@@ -329,7 +329,9 @@ impl Canvas {
         if screens.is_some_and(|choice| choice.paint(dc, self.screen, self.editor.strip_dpi)) {
             return;
         }
-        let label = if self.editing {
+        let label = if let Some(s) = self.editor.sampling.filter(|_| self.editing) {
+            wide(s.guide(&self.editor))
+        } else if self.editing {
             let adjust = if self.editor.tool == Tool::Select && self.editor.marked() {
                 pick("拖动标注或手柄调整    Delete 删除", "Drag marks or handles    Delete to remove", "拖曳標註或控點調整    Delete 刪除")
             } else if self.editor.adjusting.is_some() {

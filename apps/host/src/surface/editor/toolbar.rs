@@ -1025,11 +1025,23 @@ impl Canvas {
         } else {
             y + px(24, dpi)
         };
+        let bottom = (self.screen.h - height).max(0);
+        let top = top.clamp(0, bottom);
+        let bar = self.strip().outer;
+        let history = self.history_bounds()[0];
+        let clear = |a: Area| left + width <= a.x || a.x + a.w <= left;
+        let y = [top, bottom, 0]
+            .into_iter()
+            .find(|&at| {
+                let free = |a: Area| clear(a) || at + height <= a.y || a.y + a.h <= at;
+                free(bar) && history.is_none_or(free)
+            })
+            .unwrap_or(top);
         RECT {
             left,
-            top,
+            top: y,
             right: left + width,
-            bottom: top + height,
+            bottom: y + height,
         }
     }
 
@@ -1143,6 +1155,27 @@ impl Canvas {
             let layout = self.strip();
             let a = layout.outer;
             self.paint_probe_marks(dc);
+            // Paint the noninteractive fallback under all action surfaces.
+            // A locked point must never mask a live Copy or Save button.
+            let inspection = self.probe_panel();
+            if inspection.is_none()
+                && let Some(state) = self.editor.sampling
+                && let Some(((x, y), color)) = state.current
+            {
+                let label = wide(&state.compact_label(&self.editor, color));
+                let mut area = self.sample_bounds((x, y));
+                if let Some(size) = text.measure(&label) {
+                    area.right = area.right.min(area.left + size.cx + px(20, dpi));
+                }
+                round(
+                    dc,
+                    area,
+                    colorref(t.surface),
+                    colorref(t.divider),
+                    px(theme.button_radius * 2, dpi),
+                );
+                text.draw(area, &label, t.ink, CENTER | DT_END_ELLIPSIS);
+            }
             for panel in [Some(layout.main), layout.properties].into_iter().flatten() {
                 round(
                     dc,
@@ -1214,24 +1247,8 @@ impl Canvas {
             if let Some((r, label)) = hint {
                 self.tooltip(dc, &text, a, r, label);
             }
-            if let Some(panel) = self.probe_panel() {
+            if let Some(panel) = inspection {
                 panel.paint(self, dc, &text);
-            } else if let Some(state) = self.editor.sampling
-                && let Some(((x, y), color)) = state.current
-            {
-                let label = wide(&state.compact_label(&self.editor, color));
-                let mut area = self.sample_bounds((x, y));
-                if let Some(size) = text.measure(&label) {
-                    area.right = area.right.min(area.left + size.cx + px(20, dpi));
-                }
-                round(
-                    dc,
-                    area,
-                    colorref(t.surface),
-                    colorref(t.divider),
-                    px(theme.button_radius * 2, dpi),
-                );
-                text.draw(area, &label, t.ink, CENTER | DT_END_ELLIPSIS);
             }
             RestoreDC(dc, saved);
         }
