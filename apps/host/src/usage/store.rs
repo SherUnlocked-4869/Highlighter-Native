@@ -155,31 +155,48 @@ impl UsageData {
 
     /// Rebuild the detail index from the cached per-file detail rows.
     pub(super) fn rebuild_details(&mut self) {
-        let mut sessions: Vec<SessionBucket> = Vec::new();
-        let mut activities: Vec<ActivityRow> = Vec::new();
-        let mut status: BTreeMap<Source, DetailStatus> = BTreeMap::new();
-        for (source, cache) in &self.cache {
-            let source_status = if cache.files.values().any(|f| f.partial) {
-                DetailStatus::Partial
-            } else {
-                DetailStatus::Ready
-            };
+        // Keep keys borrowed from the cache and copy only the first occurrence.
+        // File order determines the winning display labels when sessions overlap.
+        let mut sessions = BTreeMap::new();
+        let mut activities = BTreeMap::new();
+        let mut status = BTreeMap::new();
+        for (&source, cache) in &self.cache {
+            let mut state = DetailStatus::Ready;
             for file in cache.files.values() {
+                if file.partial { state = DetailStatus::Partial; }
                 for row in &file.sessions {
-                    let mut row = row.clone();
-                    if let Some(title) = cache.titles.get(&row.session) {
-                        row.title = title.clone();
-                    }
-                    sessions.push(row);
+                    let key = (row.source, &row.session, &row.project, &row.model, row.hour_start);
+                    let indexed = cache.titles.get(&row.session);
+                    sessions.entry(key).and_modify(|existing: &mut SessionBucket| {
+                        existing.totals.add(&row.totals);
+                        existing.first_at = if existing.first_at == 0 { row.first_at } else { existing.first_at.min(row.first_at) };
+                        existing.last_at = existing.last_at.max(row.last_at);
+                        existing.active_seconds += row.active_seconds;
+                        let title = indexed.unwrap_or(&row.title);
+                        if !title.is_empty() { existing.title.clone_from(title); }
+                        if !row.project_name.is_empty() { existing.project_name.clone_from(&row.project_name); }
+                    }).or_insert_with(|| {
+                        let mut result = row.clone();
+                        if let Some(title) = indexed { result.title.clone_from(title); }
+                        result
+                    });
                 }
-                activities.extend(file.activities.iter().cloned());
+                for row in &file.activities {
+                    let key = (row.source, &row.session, &row.project, &row.model, row.hour_start, &row.kind, &row.name);
+                    activities.entry(key).and_modify(|existing: &mut ActivityRow| {
+                        existing.calls = existing.calls.saturating_add(row.calls);
+                        existing.last_at = existing.last_at.max(row.last_at);
+                        if existing.project_name.is_empty() { existing.project_name.clone_from(&row.project_name); }
+                    }).or_insert_with(|| row.clone());
+                }
             }
-            status.insert(*source, source_status);
+            status.insert(source, state);
         }
-        // File contributions can overlap (forks or compressed and plain copies).
-        merge_session_rows(&mut sessions);
-        merge_activity_rows(&mut activities);
-        self.details = DetailsIndex { sessions, activities, status };
+        self.details = DetailsIndex {
+            sessions: sessions.into_values().collect(),
+            activities: activities.into_values().collect(),
+            status,
+        };
         self.restore_detail_failures();
         self.detail_scan_at = Some(time::now_epoch());
     }
@@ -196,44 +213,6 @@ impl UsageData {
             }
         }
     }
-}
-
-fn merge_session_rows(rows: &mut Vec<SessionBucket>) {
-    let mut merged: BTreeMap<(Source, String, String, String, i64), SessionBucket> = BTreeMap::new();
-    for row in rows.drain(..) {
-        let key = (row.source, row.session.clone(), row.project.clone(), row.model.clone(), row.hour_start);
-        match merged.get_mut(&key) {
-            Some(existing) => {
-                existing.totals.add(&row.totals);
-                existing.first_at = if existing.first_at == 0 { row.first_at } else { existing.first_at.min(row.first_at) };
-                existing.last_at = existing.last_at.max(row.last_at);
-                existing.active_seconds += row.active_seconds;
-                if !row.title.is_empty() { existing.title = row.title; }
-                if !row.project_name.is_empty() { existing.project_name = row.project_name; }
-            }
-            None => { merged.insert(key, row); }
-        }
-    }
-    *rows = merged.into_values().collect();
-}
-
-fn merge_activity_rows(rows: &mut Vec<ActivityRow>) {
-    let mut merged: BTreeMap<(Source, String, String, String, i64, String, String), ActivityRow> = BTreeMap::new();
-    for row in rows.drain(..) {
-        let key = (
-            row.source, row.session.clone(), row.project.clone(), row.model.clone(),
-            row.hour_start, row.kind.clone(), row.name.clone(),
-        );
-        match merged.get_mut(&key) {
-            Some(existing) => {
-                existing.calls = existing.calls.saturating_add(row.calls);
-                existing.last_at = existing.last_at.max(row.last_at);
-                if existing.project_name.is_empty() { existing.project_name = row.project_name; }
-            }
-            None => { merged.insert(key, row); }
-        }
-    }
-    *rows = merged.into_values().collect();
 }
 
 #[derive(Clone, Debug)]
@@ -484,6 +463,41 @@ mod tests {
                 assert_eq!((file.buckets.len(), file.sessions.len(), file.activities.len()), (2, 2, 2));
             }
         }
+    }
+
+    #[test]
+    fn overlapping_files_keep_title_precedence_and_activity_identity() {
+        let mut data = UsageData::default();
+        let source = Source::Codex;
+        let cache = data.cache.entry(source).or_default();
+        cache.titles.insert("indexed".into(), "Index".into());
+        for (i, name) in ["A", "B", ""].into_iter().enumerate() {
+            let file = cache.files.entry(i.to_string()).or_default();
+            for session in ["indexed", "plain"] {
+                file.sessions.push(SessionBucket {
+                    source, session: session.into(), title: name.into(), project_name: name.into(),
+                    first_at: [0, 8, 6][i], last_at: [2, 14, 9][i], active_seconds: 1.5,
+                    ..Default::default()
+                });
+            }
+            for (kind, action) in [("tool", "x"), ("tool", "y"), ("skill", "x")] {
+                file.activities.push(ActivityRow {
+                    source, session: "plain".into(), project_name: name.into(),
+                    kind: kind.into(), name: action.into(), calls: [u64::MAX - 1, 1, 3][i],
+                    last_at: [2, 14, 9][i], ..Default::default()
+                });
+            }
+        }
+        data.rebuild_details();
+        let rows = &data.details.sessions;
+        assert_eq!(rows.len(), 2);
+        assert_eq!((rows[0].title.as_str(), rows[1].title.as_str()), ("Index", "B"));
+        assert!(rows.iter().all(|r| r.project_name == "B"
+            && (r.first_at, r.last_at, r.active_seconds) == (6, 14, 4.5)));
+        assert_eq!(data.details.activities.len(), 3);
+        assert!(data.details.activities.iter().all(|r| r.project_name == "A"
+            && r.last_at == 14 && r.calls == u64::MAX));
+        assert_eq!(data.cache[&source].files["0"].sessions[0].title, "A");
     }
 
     #[test]
