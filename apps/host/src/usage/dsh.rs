@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use std::collections::{BTreeMap, HashSet};
 use std::fs::File;
-use std::io::Read;
+use std::io::{self, BufRead, BufReader, Read};
 use std::path::Path;
 
 const MAX_LOG_BYTES: usize = 64 * 1024 * 1024;
@@ -57,7 +57,7 @@ fn safe_count(value: u64) -> u64 {
 
 fn integer_seq(value: Option<&Value>) -> Option<i64> {
     let n = value?.as_f64()?;
-    (n.is_finite() && n.fract() == 0.0 && n.abs() <= MAX_SAFE_INT as f64).then(|| n as i64)
+    (n.is_finite() && n.fract() == 0.0 && n.abs() <= MAX_SAFE_INT as f64).then_some(n as i64)
 }
 
 fn dsh_usage(data: Option<&Map<String, Value>>, line: &Map<String, Value>) -> Option<Totals> {
@@ -111,48 +111,6 @@ fn inherited_count(line: &Map<String, Value>) -> u64 {
 
 fn is_zstd_name(path: &Path) -> bool {
     path.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.ends_with(".zstd"))
-}
-
-fn read_capped(path: &Path, limit: usize) -> Result<(Vec<u8>, bool), String> {
-    let file = File::open(path).map_err(|_| "DSH 会话日志无法读取".to_owned())?;
-    let mut limited = file.take(limit as u64 + 1);
-    let mut bytes = Vec::new();
-    limited.read_to_end(&mut bytes).map_err(|_| "DSH 会话日志无法读取".to_owned())?;
-    if bytes.len() > limit {
-        bytes.truncate(limit);
-        Ok((bytes, true))
-    } else {
-        Ok((bytes, false))
-    }
-}
-
-/// zstd Decoder keeps decoding concatenated frames until EOF by default
-/// (unlike single_frame()). Reading incrementally also preserves complete
-/// leading frames when a trailing frame is truncated.
-fn decode_multiframe(data: &[u8], limit: usize, partial: &mut bool) -> Vec<u8> {
-    if data.is_empty() { return Vec::new(); }
-    let mut decoder = match zstd::stream::read::Decoder::new(data) {
-        Ok(d) => d,
-        Err(_) => { *partial = true; return Vec::new(); }
-    };
-    let mut out = Vec::new();
-    let mut chunk = [0u8; 64 * 1024];
-    loop {
-        match decoder.read(&mut chunk) {
-            Ok(0) => break,
-            Ok(n) => {
-                let room = limit.saturating_sub(out.len());
-                if n > room {
-                    out.extend_from_slice(&chunk[..room]);
-                    *partial = true;
-                    break;
-                }
-                out.extend_from_slice(&chunk[..n]);
-            }
-            Err(_) => { *partial = true; break; }
-        }
-    }
-    out
 }
 
 #[derive(Default, Serialize, Deserialize)]
@@ -226,7 +184,7 @@ struct Parser {
 }
 
 impl Parser {
-    fn new(path: &Path, io_partial: bool) -> Self {
+    fn new(path: &Path) -> Self {
         let fallback_session = stable_id("dsh-session", &path.to_string_lossy());
         Self {
             ctx: Context {
@@ -234,7 +192,6 @@ impl Parser {
                 model: "unknown".to_owned(),
                 ..Default::default()
             },
-            io_partial,
             ..Default::default()
         }
     }
@@ -243,161 +200,187 @@ impl Parser {
         self.builder.finish(self.io_partial)
     }
 
-    fn feed(&mut self, bytes: &[u8]) {
-        if bytes.is_empty() { return; }
-        let segments = bytes.split(|b| *b == b'\n').count();
-        let real = segments - usize::from(bytes.ends_with(b"\n"));
-        for (index, raw_line) in bytes.split(|b| *b == b'\n').take(real).enumerate() {
-            let line_number = self.lines + index as u64 + 1;
-            if raw_line.is_empty() { continue; }
-            if raw_line.len() > MAX_RECORD_BYTES { self.builder.partial = true; continue; }
-            let Ok(text) = std::str::from_utf8(raw_line) else { self.builder.partial = true; continue; };
-            let text = text.strip_prefix('\u{feff}').unwrap_or(text).trim();
-            if text.is_empty() { continue; }
-            let line: Value = match serde_json::from_str(text) {
-                Ok(v) => v,
-                Err(_) => { self.builder.partial = true; continue; }
-            };
-            let Some(obj) = line.as_object() else { self.builder.partial = true; continue; };
-            let typ = obj.get("type").and_then(Value::as_str).unwrap_or("");
-            if typ.is_empty() { continue; }
-            if let Some(seq) = integer_seq(obj.get("seq")) {
-                if self.incremental && self.last_seq.is_some_and(|last| seq <= last) {
-                    continue;
-                }
-                self.last_seq = Some(self.last_seq.map_or(seq, |last| last.max(seq)));
+    // A long line consumes one sequence number even when it spans several
+    // reads. Only keep a single record, including for concatenated zstd frames.
+    fn feed(&mut self, reader: impl Read, limit: usize, record_limit: usize) -> io::Result<Option<u64>> {
+        let mut input = BufReader::with_capacity(64 * 1024, reader.take(limit as u64));
+        let mut line = Vec::new();
+        let mut skipping = false;
+        let mut terminated = false;
+        loop {
+            line.clear();
+            let result = input.by_ref().take(record_limit as u64 + 1).read_until(b'\n', &mut line);
+            if line.is_empty() {
+                result?;
+                break;
             }
-            let data_obj = obj.get("data").and_then(Value::as_object);
-
-            if !self.seen_header && (typ == "session" || typ == "session/start") {
-                let raw_id = first_string([
-                    data_obj.and_then(|d| d.get("id")).and_then(Value::as_str),
-                    data_obj.and_then(|d| d.get("sessionId")).and_then(Value::as_str),
-                    obj.get("id").and_then(Value::as_str),
-                ]).map(str::to_owned);
-                if let Some(raw_id) = &raw_id {
-                    self.ctx.session_id = stable_id("dsh-session", raw_id);
-                }
-                let directory = first_string([
-                    data_obj.and_then(|d| d.get("cwd")).and_then(Value::as_str),
-                    obj.get("cwd").and_then(Value::as_str),
-                    obj.get("workingDirectory").and_then(Value::as_str),
-                    data_obj.and_then(|d| d.get("workingDirectory")).and_then(Value::as_str),
-                ]);
-                let (project, project_name) = project_of(directory);
-                self.ctx.project = project;
-                self.ctx.project_name = project_name;
-                let title_raw = first_string([
-                    data_obj.and_then(|d| d.get("title")).and_then(Value::as_str),
-                    obj.get("title").and_then(Value::as_str),
-                ]);
-                self.ctx.current_title = label(title_raw, 160);
-                self.inherited = inherited_count(obj);
-                let version_ok = obj.get("version").and_then(Value::as_f64).is_some_and(|v| v >= 2.0)
-                    || obj.get("version").and_then(Value::as_str).and_then(|s| s.trim().parse::<f64>().ok()).is_some_and(|v| v >= 2.0);
-                self.waiting_for_seed = version_ok && obj.get("isSeeded") == Some(&Value::Bool(true));
-                self.seen_header = true;
-                continue;
+            if !skipping { self.lines += 1; }
+            terminated = line.last() == Some(&b'\n');
+            if terminated { line.pop(); }
+            if skipping || line.len() > record_limit {
+                self.builder.partial = true;
+                skipping = !terminated;
+            } else {
+                self.ingest(&line);
             }
-
-            if self.waiting_for_seed {
-                if typ == "session/end-seed" && data_obj.and_then(|d| d.get("inherited")) == Some(&Value::Bool(true)) {
-                    self.waiting_for_seed = false;
-                }
-                continue;
-            }
-            let inherited_flag = data_obj.and_then(|d| d.get("inherited")) == Some(&Value::Bool(true));
-            let low_seq = integer_seq(obj.get("seq")).is_some_and(|s| s < 0 || (s as u64) < self.inherited);
-            if inherited_flag || low_seq { continue; }
-
-            if typ == "request/header" {
-                let model_raw = data_obj
-                    .and_then(|d| d.get("header")).and_then(Value::as_object)
-                    .and_then(|h| h.get("config")).and_then(Value::as_object)
-                    .and_then(|c| c.get("model")).and_then(Value::as_str);
-                if let Some(model) = normalize_model(model_raw) {
-                    self.header_model = Some(model.clone());
-                    let label_model = label(Some(&model), 256);
-                    if !label_model.is_empty() { self.ctx.model = label_model; }
-                }
-                continue;
-            }
-
-            if typ == "session/title" {
-                let title = label(data_obj.and_then(|d| d.get("title")).and_then(Value::as_str), 160);
-                self.ctx.current_title = title;
-                self.builder.rows.remember(&self.ctx);
-                continue;
-            }
-
-            if typ == "assistant/message" || typ == "message/assistant" {
-                let Some(data) = data_obj else { continue; };
-                let source_model = data.get("message").and_then(Value::as_object)
-                    .and_then(|m| m.get("source")).and_then(Value::as_object)
-                    .and_then(|s| s.get("model")).and_then(Value::as_str)
-                    .filter(|s| !s.is_empty());
-                let data_model = data.get("model").and_then(Value::as_str).filter(|s| !s.is_empty());
-                let selected_model = source_model.or(data_model);
-                let normalized = normalize_model(selected_model);
-                let bucket_model = normalized.clone().or_else(|| self.header_model.clone());
-                if let Some(model) = normalized {
-                    let label_model = label(Some(&model), 256);
-                    if !label_model.is_empty() { self.ctx.model = label_model; }
-                }
-                let Some(usage) = dsh_usage(Some(data), obj) else { continue; };
-                let Some(time_ms) = dsh_time_ms(obj, Some(data)) else { continue; };
-                if let Some(model) = bucket_model {
-                    self.builder.add_bucket(&model, time_ms, &usage);
-                }
-                let message_id = data.get("message").and_then(Value::as_object)
-                    .and_then(|m| m.get("id")).and_then(Value::as_str).filter(|s| !s.is_empty());
-                let detail_id = message_id.map(str::to_owned)
-                    .or_else(|| js_truthy_string(obj.get("seq")))
-                    .unwrap_or_else(|| line_number.to_string());
-                self.builder.add_token(&self.ctx, time_ms, &usage, &detail_id);
-                continue;
-            }
-
-            if typ == "tool/call" {
-                let Some(data) = data_obj else { continue; };
-                let Some(time_ms) = dsh_top_time_ms(obj) else { continue; };
-                let name = label(data.get("name").and_then(Value::as_str), 160);
-                if name.is_empty() { continue; }
-                let identity = js_truthy_string(data.get("callId"))
-                    .or_else(|| js_truthy_string(data.get("toolCallId")))
-                    .or_else(|| js_truthy_string(obj.get("seq")))
-                    .unwrap_or_else(|| line_number.to_string());
-                self.builder.add_call(&self.ctx, time_ms, "tool", &name, &identity);
-                if name == "skill" {
-                    let args = json_arguments(data.get("arguments"));
-                    let skill_name = args.as_ref().and_then(Value::as_object)
-                        .and_then(|a| a.get("name")).and_then(Value::as_str);
-                    let skill_name = label(skill_name, 160);
-                    if !skill_name.is_empty() {
-                        self.builder.add_call(&self.ctx, time_ms, "skill", &skill_name, &identity);
-                    }
-                }
-                continue;
-            }
-
-            if typ == "user/message" {
-                let Some(data) = data_obj else { continue; };
-                let Some(source) = data.get("source").and_then(Value::as_object) else { continue; };
-                if source.get("kind").and_then(Value::as_str) != Some("skill-invocation") { continue; }
-                let Some(time_ms) = dsh_top_time_ms(obj) else { continue; };
-                let name = label(source.get("name").and_then(Value::as_str), 160);
-                if name.is_empty() { continue; }
-                let identity = obj.get("seq").filter(|v| !v.is_null())
-                    .map(|v| match v {
-                        Value::Number(n) => n.to_string(),
-                        Value::String(s) => s.clone(),
-                        other => other.to_string(),
-                    })
-                    .unwrap_or_else(|| line_number.to_string());
-                self.builder.add_call(&self.ctx, time_ms, "skill", &name, &identity);
-            }
+            // A truncated frame can still have yielded a valid final record.
+            result?;
         }
-        self.lines += real as u64;
+        let bounded = input.into_inner();
+        let bytes = limit as u64 - bounded.limit();
+        if bounded.limit() == 0 && bounded.into_inner().read(&mut [0])? != 0 {
+            self.io_partial = true;
+        }
+        Ok((terminated && !self.io_partial).then_some(bytes))
+    }
+
+    fn ingest(&mut self, raw_line: &[u8]) {
+        let line_number = self.lines;
+        if raw_line.is_empty() { return; }
+        let Ok(text) = std::str::from_utf8(raw_line) else { self.builder.partial = true; return; };
+        let text = text.strip_prefix('\u{feff}').unwrap_or(text).trim();
+        if text.is_empty() { return; }
+        let line: Value = match serde_json::from_str(text) {
+            Ok(v) => v,
+            Err(_) => { self.builder.partial = true; return; }
+        };
+        let Some(obj) = line.as_object() else { self.builder.partial = true; return; };
+        let typ = obj.get("type").and_then(Value::as_str).unwrap_or("");
+        if typ.is_empty() { return; }
+        if let Some(seq) = integer_seq(obj.get("seq")) {
+            if self.incremental && self.last_seq.is_some_and(|last| seq <= last) {
+                return;
+            }
+            self.last_seq = Some(self.last_seq.map_or(seq, |last| last.max(seq)));
+        }
+        let data_obj = obj.get("data").and_then(Value::as_object);
+
+        if !self.seen_header && (typ == "session" || typ == "session/start") {
+            let raw_id = first_string([
+                data_obj.and_then(|d| d.get("id")).and_then(Value::as_str),
+                data_obj.and_then(|d| d.get("sessionId")).and_then(Value::as_str),
+                obj.get("id").and_then(Value::as_str),
+            ]);
+            if let Some(raw_id) = raw_id {
+                self.ctx.session_id = stable_id("dsh-session", raw_id);
+            }
+            let directory = first_string([
+                data_obj.and_then(|d| d.get("cwd")).and_then(Value::as_str),
+                obj.get("cwd").and_then(Value::as_str),
+                obj.get("workingDirectory").and_then(Value::as_str),
+                data_obj.and_then(|d| d.get("workingDirectory")).and_then(Value::as_str),
+            ]);
+            let (project, project_name) = project_of(directory);
+            self.ctx.project = project;
+            self.ctx.project_name = project_name;
+            let title_raw = first_string([
+                data_obj.and_then(|d| d.get("title")).and_then(Value::as_str),
+                obj.get("title").and_then(Value::as_str),
+            ]);
+            self.ctx.current_title = label(title_raw, 160);
+            self.inherited = inherited_count(obj);
+            let version_ok = obj.get("version").and_then(Value::as_f64).is_some_and(|v| v >= 2.0)
+                || obj.get("version").and_then(Value::as_str).and_then(|s| s.trim().parse::<f64>().ok()).is_some_and(|v| v >= 2.0);
+            self.waiting_for_seed = version_ok && obj.get("isSeeded") == Some(&Value::Bool(true));
+            self.seen_header = true;
+            return;
+        }
+
+        if self.waiting_for_seed {
+            if typ == "session/end-seed" && data_obj.and_then(|d| d.get("inherited")) == Some(&Value::Bool(true)) {
+                self.waiting_for_seed = false;
+            }
+            return;
+        }
+        let inherited_flag = data_obj.and_then(|d| d.get("inherited")) == Some(&Value::Bool(true));
+        let low_seq = integer_seq(obj.get("seq")).is_some_and(|s| s < 0 || (s as u64) < self.inherited);
+        if inherited_flag || low_seq { return; }
+
+        if typ == "request/header" {
+            let model_raw = data_obj
+                .and_then(|d| d.get("header")).and_then(Value::as_object)
+                .and_then(|h| h.get("config")).and_then(Value::as_object)
+                .and_then(|c| c.get("model")).and_then(Value::as_str);
+            if let Some(model) = normalize_model(model_raw) {
+                let label_model = label(Some(&model), 256);
+                self.header_model = Some(model);
+                if !label_model.is_empty() { self.ctx.model = label_model; }
+            }
+            return;
+        }
+
+        if typ == "session/title" {
+            let title = label(data_obj.and_then(|d| d.get("title")).and_then(Value::as_str), 160);
+            self.ctx.current_title = title;
+            self.builder.rows.remember(&self.ctx);
+            return;
+        }
+
+        if typ == "assistant/message" || typ == "message/assistant" {
+            let Some(data) = data_obj else { return; };
+            let source_model = data.get("message").and_then(Value::as_object)
+                .and_then(|m| m.get("source")).and_then(Value::as_object)
+                .and_then(|s| s.get("model")).and_then(Value::as_str)
+                .filter(|s| !s.is_empty());
+            let data_model = data.get("model").and_then(Value::as_str).filter(|s| !s.is_empty());
+            let selected_model = source_model.or(data_model);
+            let normalized = normalize_model(selected_model);
+            if let Some(model) = normalized.as_deref() {
+                let label_model = label(Some(model), 256);
+                if !label_model.is_empty() { self.ctx.model = label_model; }
+            }
+            let Some(usage) = dsh_usage(Some(data), obj) else { return; };
+            let Some(time_ms) = dsh_time_ms(obj, Some(data)) else { return; };
+            if let Some(model) = normalized.as_deref().or(self.header_model.as_deref()) {
+                self.builder.add_bucket(model, time_ms, &usage);
+            }
+            let message_id = data.get("message").and_then(Value::as_object)
+                .and_then(|m| m.get("id")).and_then(Value::as_str).filter(|s| !s.is_empty());
+            let detail_id = message_id.map(str::to_owned)
+                .or_else(|| js_truthy_string(obj.get("seq")))
+                .unwrap_or_else(|| line_number.to_string());
+            self.builder.add_token(&self.ctx, time_ms, &usage, &detail_id);
+            return;
+        }
+
+        if typ == "tool/call" {
+            let Some(data) = data_obj else { return; };
+            let Some(time_ms) = dsh_top_time_ms(obj) else { return; };
+            let name = label(data.get("name").and_then(Value::as_str), 160);
+            if name.is_empty() { return; }
+            let identity = js_truthy_string(data.get("callId"))
+                .or_else(|| js_truthy_string(data.get("toolCallId")))
+                .or_else(|| js_truthy_string(obj.get("seq")))
+                .unwrap_or_else(|| line_number.to_string());
+            self.builder.add_call(&self.ctx, time_ms, "tool", &name, &identity);
+            if name == "skill" {
+                let args = json_arguments(data.get("arguments"));
+                let skill_name = args.as_ref().and_then(Value::as_object)
+                    .and_then(|a| a.get("name")).and_then(Value::as_str);
+                let skill_name = label(skill_name, 160);
+                if !skill_name.is_empty() {
+                    self.builder.add_call(&self.ctx, time_ms, "skill", &skill_name, &identity);
+                }
+            }
+            return;
+        }
+
+        if typ == "user/message" {
+            let Some(data) = data_obj else { return; };
+            let Some(source) = data.get("source").and_then(Value::as_object) else { return; };
+            if source.get("kind").and_then(Value::as_str) != Some("skill-invocation") { return; }
+            let Some(time_ms) = dsh_top_time_ms(obj) else { return; };
+            let name = label(source.get("name").and_then(Value::as_str), 160);
+            if name.is_empty() { return; }
+            let identity = obj.get("seq").filter(|v| !v.is_null())
+                .map(|v| match v {
+                    Value::Number(n) => n.to_string(),
+                    Value::String(s) => s.clone(),
+                    other => other.to_string(),
+                })
+                .unwrap_or_else(|| line_number.to_string());
+            self.builder.add_call(&self.ctx, time_ms, "skill", &name, &identity);
+        }
     }
 }
 
@@ -406,23 +389,32 @@ impl Parser {
 /// scanner rule: seeded blocks, events marked inherited, and seq below the
 /// header's inherited count are excluded from both buckets and details.
 pub(crate) fn parse_for_scan(path: &Path) -> Result<ParsedSource, String> {
-    let (raw, io_partial) = read_capped(path, MAX_LOG_BYTES)?;
-    let zstd = is_zstd_name(path);
-    let mut decoded_partial = io_partial;
-    let bytes = if zstd {
-        decode_multiframe(&raw, MAX_TEXT_BYTES, &mut decoded_partial)
+    parse_with_limits(path, MAX_LOG_BYTES, MAX_TEXT_BYTES)
+        .map_err(|_| "DSH 会话日志无法读取".to_owned())
+}
+
+fn parse_with_limits(path: &Path, raw_limit: usize, text_limit: usize) -> io::Result<ParsedSource> {
+    let mut file = File::open(path)?;
+    let mut parser = Parser::new(path);
+    let offset = if is_zstd_name(path) {
+        // Preserve complete records from a broken compressed stream. A file
+        // system read failure must still let the scan reuse its last good cache.
+        if file.metadata()?.len() > 0 {
+            let mut raw = file.by_ref().take(raw_limit as u64);
+            let result = zstd::stream::read::Decoder::new(&mut raw)
+                .and_then(|reader| parser.feed(reader, text_limit, MAX_RECORD_BYTES));
+            if let Err(error) = result {
+                if error.raw_os_error().is_some() { return Err(error); }
+                parser.io_partial = true;
+            }
+            if raw.limit() == 0 && file.read(&mut [0])? != 0 { parser.io_partial = true; }
+        }
+        None
     } else {
-        raw
+        parser.feed(file, raw_limit, MAX_RECORD_BYTES)?
     };
-    let mut parser = Parser::new(path, decoded_partial);
-    parser.feed(&bytes);
-    let eligible = !zstd && !decoded_partial && !bytes.is_empty() && bytes.last() == Some(&b'\n');
-    let state = eligible
-        .then(|| serde_json::to_value(&parser).ok())
-        .flatten();
-    let offset = eligible.then_some(bytes.len() as u64);
-    let parsed = parser.finish();
-    Ok(ParsedSource { parsed, state, offset })
+    let state = offset.and_then(|_| serde_json::to_value(&parser).ok());
+    Ok(ParsedSource { parsed: parser.finish(), state, offset })
 }
 
 /// Continue a plain DSH JSONL log after the previously consumed prefix. The
@@ -431,7 +423,7 @@ pub(crate) fn continue_file(path: &Path, offset: u64, state: &Value) -> Option<(
     let (tail, new_offset) = super::scan::read_tail(path, offset, MAX_LOG_BYTES)?;
     let mut parser = Parser::deserialize(state).ok()?;
     parser.incremental = true;
-    parser.feed(&tail);
+    parser.feed(&tail[..], tail.len(), MAX_RECORD_BYTES).ok()??;
     let next = serde_json::to_value(&parser).ok()?;
     let parsed = parser.finish();
     Some((parsed, next, new_offset))
@@ -459,6 +451,92 @@ mod tests {
     }
 
     fn line(value: Value) -> String { serde_json::to_string(&value).unwrap() + "\n" }
+
+    fn token_line() -> String {
+        line(serde_json::json!({
+            "type":"assistant/message", "time":1773457800000i64,
+            "data":{"model":"test", "usage":{"inputTokens":7, "outputTokens":3}}
+        }))
+    }
+
+    #[test]
+    fn final_record_bom_and_line_numbers_survive_incremental_reads() {
+        let path = temp_file("session.v4.jsonl");
+        let row = token_line();
+        let text = format!("\n\u{feff}{}\r\n", row.trim_end());
+        fs::write(&path, &text).unwrap();
+        let parsed = parse_for_scan(&path).unwrap();
+        assert_eq!(parsed.offset, Some(text.len() as u64));
+        let state = parsed.state.unwrap();
+        assert_eq!(state["lines"], 2);
+        fs::write(&path, format!("{text}\n{row}")).unwrap();
+        let (appended, state, _) = continue_file(&path, text.len() as u64, &state).unwrap();
+        assert_eq!(state["lines"], 4);
+        assert_eq!(appended.sessions[0].totals.total_tokens, 20);
+        fs::write(&path, row.trim_end()).unwrap();
+        let parsed = parse_for_scan(&path).unwrap();
+        assert!(parsed.offset.is_none() && parsed.state.is_none() && !parsed.parsed.partial);
+        assert_eq!(parsed.parsed.buckets[0].totals.total_tokens, 10);
+        temp_cleanup(&path);
+    }
+
+    #[test]
+    fn incomplete_compressed_tail_keeps_earlier_frames_and_empty_inputs_are_complete() {
+        let path = temp_file("session.v4.jsonl.zstd");
+        fs::write(&path, b"").unwrap();
+        assert!(!parse_file(&path).unwrap().partial);
+        let row = token_line();
+        let mut compressed = zstd::stream::encode_all(row.as_bytes(), 1).unwrap();
+        let second = compressed.clone();
+        compressed.extend_from_slice(&second[..second.len() / 2]);
+        fs::write(&path, compressed).unwrap();
+        let result = parse_for_scan(&path).unwrap();
+        assert!(result.parsed.partial && result.offset.is_none() && result.state.is_none());
+        assert_eq!(result.parsed.buckets[0].totals.total_tokens, 10);
+        temp_cleanup(&path);
+    }
+
+    #[test]
+    fn log_and_decoder_budgets_preserve_exactly_the_allowed_prefix() {
+        let plain = temp_file("session.v4.jsonl");
+        let compressed = plain.with_extension("jsonl.zstd");
+        let row = token_line();
+        fs::write(&plain, &row).unwrap();
+        let plain_ok = parse_with_limits(&plain, row.len(), 1).unwrap();
+        assert_eq!(plain_ok.offset, Some(row.len() as u64));
+        assert!(!plain_ok.parsed.partial);
+        fs::write(&plain, row.repeat(2)).unwrap();
+        let frame = zstd::stream::encode_all(row.as_bytes(), 1).unwrap();
+        fs::write(&compressed, &frame).unwrap();
+        let exact = parse_with_limits(&compressed, frame.len(), row.len()).unwrap();
+        assert!(!exact.parsed.partial && exact.offset.is_none());
+        fs::write(&compressed, frame.repeat(2)).unwrap();
+        for result in [
+            parse_with_limits(&plain, row.len(), 1).unwrap(),
+            parse_with_limits(&compressed, frame.len(), row.len() * 3).unwrap(),
+            parse_with_limits(&compressed, frame.len() * 2, row.len()).unwrap(),
+        ] {
+            assert!(result.parsed.partial && result.offset.is_none() && result.state.is_none());
+            assert_eq!(result.parsed.sessions[0].totals.total_tokens, 10);
+        }
+        temp_cleanup(&plain);
+    }
+
+    #[test]
+    fn oversized_lines_skip_one_record_without_losing_the_next_line_or_cursor() {
+        let row = token_line();
+        let max = row.len() - 1;
+        let text = format!("{}\n\n{row}", "x".repeat(max * 4));
+        let mut parser = Parser::new(Path::new("fixture"));
+        assert_eq!(parser.feed(text.as_bytes(), text.len(), max).unwrap(), Some(text.len() as u64));
+        assert_eq!(parser.lines, 3);
+        let parsed = parser.finish();
+        assert!(parsed.partial);
+        assert_eq!(parsed.buckets[0].totals.total_tokens, 10);
+        let mut parser = Parser::new(Path::new("fixture"));
+        assert_eq!(parser.feed(&b"long line"[..], 10, 2).unwrap(), None);
+        assert_eq!(parser.lines, 1);
+    }
 
     #[test]
     fn zstd_multiframe_and_cross_hour_active_time() {
@@ -513,7 +591,7 @@ mod tests {
     fn plain_seeded_inheritance_is_excluded() {
         let path = temp_file("session.v2.jsonl");
         let base = 1_773_457_200_000i64;
-        let rows = vec![
+        let rows = [
             line(serde_json::json!({"type":"session","version":2,"id":"s-seed","cwd":"C:\\Work\\Seed","isSeeded":true,"seedLength":3})),
             line(serde_json::json!({"type":"tool/call","seq":1,"time":base,"data":{"name":"inherited_tool","callId":"x0"}})),
             line(serde_json::json!({"type":"assistant/message","seq":2,"time":base,"data":{"model":"vendor/parent-model","usage":{"inputTokens":999,"outputTokens":1}}})),
