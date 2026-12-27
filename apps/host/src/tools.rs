@@ -297,6 +297,7 @@ pub(super) fn game_mode(hwnd: HWND, enabled: bool) {
         tools.sync(&mut s.hotkey);
         s.game_mode = enabled;
     });
+    refresh_tip();
 }
 
 pub(super) fn reload_custom(hwnd: HWND) -> bool {
@@ -367,7 +368,7 @@ pub(super) fn action(hwnd: HWND, action: usize, previous: Option<Foreground>) {
         open_clipboard(previous);
         return;
     }
-    let icon = STATE.with_borrow_mut(|s| {
+    let changed = STATE.with_borrow_mut(|s| {
         if s.game_mode {
             return None;
         }
@@ -386,32 +387,35 @@ pub(super) fn action(hwnd: HWND, action: usize, previous: Option<Foreground>) {
             }
             _ => return None,
         };
+        Some(())
+    });
+    if changed.is_some() {
+        if action == AUTO_SELECTION {
+            preferences::save();
+        }
+        refresh_tip();
+    }
+}
+
+impl Tools {
+    pub(super) fn tray_summary(&self, hotkey: Option<bool>) -> String {
         let status = |binding| locale::tr(match binding {
             Some(true) => "开",
             Some(false) => "注册失败",
             None => "关",
         });
-        let tip = wide(&platform_win::tr_format!(
-            "Highlighter · 截图 {} · 划词 {} · 剪贴板 {}",
-            "Highlighter · Capture {} · Selection {} · Clipboard {}",
-            "Highlighter · 截圖 {} · 劃詞 {} · 剪貼簿 {}",
-            status(s.hotkey),
-            if tools.automatic.active() {
+        platform_win::tr_format!(
+            "截图键 {} · 划词 {} · 剪贴板键 {}",
+            "Capture key {} · Selection {} · Clipboard key {}",
+            "截圖鍵 {} · 劃詞 {} · 剪貼簿鍵 {}",
+            status(hotkey),
+            if self.automatic.active() {
                 status(Some(true))
             } else {
-                status(tools.selection)
+                status(self.selection)
             },
-            status(tools.clipboard_key)
-        ));
-        s.icon.szTip.fill(0);
-        s.icon.szTip[..tip.len()].copy_from_slice(&tip);
-        Some(s.icon)
-    });
-    if let Some(icon) = icon {
-        if action == AUTO_SELECTION {
-            preferences::save();
-        }
-        tray::tip_changed(icon.hWnd);
+            status(self.clipboard_key)
+        )
     }
 }
 

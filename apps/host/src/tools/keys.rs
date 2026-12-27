@@ -240,7 +240,7 @@ pub(crate) fn request(hwnd: HWND, command: usize) -> isize {
     if index >= N {
         return 0;
     }
-    STATE.with_borrow_mut(|s| {
+    let answer = STATE.with_borrow_mut(|s| {
         let Some(t) = s.tools.as_mut() else { return 0 };
         let op = command & (!0usize << 40);
         if op == SHORTCUT_SET && !s.game_mode && !t.keys.recording {
@@ -256,7 +256,11 @@ pub(crate) fn request(hwnd: HWND, command: usize) -> isize {
             return 0;
         }
         t.keys.answer(index, s.game_mode) as isize
-    })
+    });
+    if answer != 0 && command & (!0usize << 40) == SHORTCUT_SET {
+        crate::refresh_tip();
+    }
+    answer
 }
 pub(crate) fn recording(hwnd: HWND, enabled: bool) {
     STATE.with_borrow_mut(|s| {
@@ -272,6 +276,9 @@ pub(crate) fn recording(hwnd: HWND, enabled: bool) {
             t.sync(&mut s.hotkey);
         }
     });
+    if !enabled {
+        crate::refresh_tip();
+    }
 }
 
 fn pressed(lp: isize) -> bool {

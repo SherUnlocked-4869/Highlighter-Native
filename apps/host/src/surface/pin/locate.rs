@@ -39,14 +39,15 @@ impl Target {
 }
 
 struct Menu {
-    root: HMENU,
+    // WM_MENUSELECT reports the actual menu containing the leaf command.
+    owner: HMENU,
     rows: Vec<Target>,
     selected: Option<Target>,
 }
 
 impl Menu {
     fn target(&self, menu: HMENU, command: usize, flags: u32) -> Option<Target> {
-        if self.root != menu || flags & (MF_POPUP | MF_SEPARATOR | MF_DISABLED | MF_GRAYED) != 0 {
+        if self.owner != menu || flags & (MF_POPUP | MF_SEPARATOR | MF_DISABLED | MF_GRAYED) != 0 {
             return None;
         }
         self.rows.get(command.checked_sub(FIRST)?).copied()
@@ -64,7 +65,7 @@ thread_local! {
     static MENU: RefCell<Option<Menu>> = const { RefCell::new(None) };
 }
 
-pub(crate) fn begin(root: HMENU, pins: &[(u64, HWND, i32, i32)]) {
+pub(crate) fn begin(owner: HMENU, pins: &[(u64, HWND, i32, i32)]) {
     end();
     if pins.is_empty() {
         return;
@@ -74,7 +75,7 @@ pub(crate) fn begin(root: HMENU, pins: &[(u64, HWND, i32, i32)]) {
         .map(|&(id, window, _, _)| Target { id, window })
         .collect();
     MENU.set(Some(Menu {
-        root,
+        owner,
         rows,
         selected: None,
     }));
@@ -194,7 +195,7 @@ mod tests {
             window: 3usize as HWND,
         };
         let mut menu = Menu {
-            root,
+            owner: root,
             rows: vec![a, b],
             selected: None,
         };
@@ -210,6 +211,10 @@ mod tests {
         assert!(menu.target(8usize as HMENU, FIRST, 0).is_none());
         assert!(menu.target(root, FIRST - 1, 0).is_none());
         assert!(menu.target(root, FIRST + 2, 0).is_none());
+        menu.owner = 8usize as HMENU;
+        assert!(menu.target(root, FIRST, 0).is_none());
+        assert_eq!(menu.target(menu.owner, FIRST + 1, 0), Some(b));
+        assert!(menu.target(menu.owner, FIRST, MF_POPUP).is_none());
         assert_eq!(menu.select(None), Some((Some(b), None)));
     }
 
@@ -234,7 +239,7 @@ mod tests {
             window: 1usize as HWND,
         };
         MENU.set(Some(Menu {
-            root: null_mut(),
+            owner: null_mut(),
             selected: Some(target),
             rows: vec![target],
         }));

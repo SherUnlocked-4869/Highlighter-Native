@@ -2,6 +2,8 @@ use super::*;
 use windows_sys::Win32::Graphics::Gdi::*;
 
 mod recovery;
+mod menu;
+pub(super) use menu::{append_pins, return_focus};
 pub(super) use recovery::{RECOVER_TIMER, Registration, changed, recover, retry, start, tick, tip_changed};
 
 pub(super) const TIMER: usize = 21;
@@ -229,9 +231,10 @@ pub(super) fn event(hwnd: HWND, wp: usize, lp: isize) -> isize {
         }
         KEY_SELECT | WM_CONTEXTMENU | WM_RBUTTONUP if message != WM_RBUTTONUP || !v4 => {
             cancel(hwnd);
-            return menu(
+            return super::menu(
                 hwnd,
                 Some(anchor(hwnd, (v4 && message != KEY_SELECT).then_some(wp))),
+                menu::keyboard_invocation(message, v4, wp),
             );
         }
         _ => {}

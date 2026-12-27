@@ -209,6 +209,7 @@ struct Host {
     click: tray::Click,
     registration: tray::Registration,
     instant_capture: bool,
+    soak: bool,
     game_mode: bool,
     show_tray: bool,
     change: Option<settings::data::Change>,
@@ -315,7 +316,7 @@ fn caption(key: &str) -> Vec<u16> {
     wide(locale::tr(key))
 }
 
-fn menu(hwnd: HWND, anchor: Option<POINT>) -> isize {
+fn menu(hwnd: HWND, anchor: Option<POINT>, keyboard: bool) -> isize {
     // Keep the host return code independent of the visible menu entries.
     let (status, game) = STATE.with_borrow(|s| (s.hotkey, s.game_mode));
     unsafe {
@@ -330,17 +331,14 @@ fn menu(hwnd: HWND, anchor: Option<POINT>) -> isize {
             "区域截图"
         });
         let pins = surface::through_pins(hwnd);
+        let mut pin_menu = m;
         let pauses = tools::pause::snapshot();
         let valid = AppendMenuW(m, if game { MF_GRAYED } else { MF_STRING }, 4, capture.as_ptr()) != 0
             && surface::modes::append(m, game)
             && image_pin::file::append(m, game)
-            && pins.iter().enumerate().all(|(index, (id, _, w, h))| {
-                let label = wide(&platform_win::tr_format!(
-                    "贴图 #{id}  ·  {w} × {h}    退出穿透",
-                    "Pin #{id}  ·  {w} × {h}    Exit click-through",
-                    "貼圖 #{id}  ·  {w} × {h}    結束穿透"
-                ));
-                AppendMenuW(m, MF_STRING, surface::locate::FIRST + index, label.as_ptr()) != 0
+            && tray::append_pins(m, &pins).is_some_and(|owner| {
+                pin_menu = owner;
+                true
             })
             && (!surface::recovery_active(hwnd)
                 || AppendMenuW(
@@ -426,7 +424,7 @@ fn menu(hwnd: HWND, anchor: Option<POINT>) -> isize {
             let (point, alignment) = tray::menu_position(point);
             previous = tools::Foreground::current();
             SetForegroundWindow(hwnd);
-            surface::locate::begin(m, &pins);
+            surface::locate::begin(pin_menu, &pins);
             action = TrackPopupMenu(
                 m,
                 TPM_RETURNCMD | TPM_RIGHTBUTTON | TPM_WORKAREA | alignment,
@@ -437,6 +435,7 @@ fn menu(hwnd: HWND, anchor: Option<POINT>) -> isize {
                 std::ptr::null(),
             );
             surface::locate::end();
+            tray::return_focus(hwnd, keyboard, action);
             PostMessageW(hwnd, WM_NULL, 0, 0);
         }
         DestroyMenu(m);
@@ -489,24 +488,41 @@ fn menu(hwnd: HWND, anchor: Option<POINT>) -> isize {
     }
 }
 
-fn set_tip(icon: &mut NOTIFYICONDATAW, hotkey: Option<bool>, soak: bool, instant: bool) {
-    let tip = caption(if hotkey == Some(false) {
-        "Highlighter Native · 快捷键注册失败"
+fn tip_label(game: bool, soak: bool, instant: bool) -> &'static str {
+    if game {
+        "Highlighter · 游戏模式，双击打开主界面"
     } else if soak {
         "Highlighter Native · 托盘长测"
     } else if instant {
         "Highlighter · 单击立即截图，右键打开菜单"
     } else {
         "Highlighter · 单击截图，双击打开主界面"
-    });
+    }
+}
+
+fn set_tip(icon: &mut NOTIFYICONDATAW, text: &str) {
     icon.szTip.fill(0);
-    icon.szTip[..tip.len()].copy_from_slice(&tip);
+    let mut used = 0;
+    for ch in text.chars() {
+        if used + ch.len_utf16() >= icon.szTip.len() { break; }
+        used += ch.encode_utf16(&mut icon.szTip[used..]).len();
+    }
 }
 
 fn refresh_tip() {
     let icon = STATE.with_borrow_mut(|state| {
-        set_tip(&mut state.icon, state.hotkey, false, state.instant_capture);
-        state.show_tray.then_some(state.icon)
+        let before = state.icon.szTip;
+        let mut tip = locale::tr(tip_label(state.game_mode, state.soak, state.instant_capture)).to_owned();
+        if !state.game_mode && !state.soak {
+            if let Some(tools) = &state.tools {
+                tip.push('\n');
+                tip.push_str(&tools.tray_summary(state.hotkey));
+            } else if state.hotkey == Some(false) {
+                tip = locale::tr("Highlighter Native · 快捷键注册失败").to_owned();
+            }
+        }
+        set_tip(&mut state.icon, &tip);
+        (state.show_tray && before != state.icon.szTip).then_some(state.icon)
     });
     if let Some(icon) = icon {
         tray::tip_changed(icon.hWnd);
@@ -521,7 +537,7 @@ unsafe extern "system" fn callback(hwnd: HWND, msg: u32, wp: usize, lp: isize) -
                 refresh_tip();
                 surface::refresh_language();
             }
-            PROBE => return menu(hwnd, None),
+            PROBE => return menu(hwnd, None, false),
             todo::runtime::REQUEST | todo::runtime::TAKE => {
                 return todo::runtime::receive(hwnd, wp as HWND, msg, lp as usize);
             }
@@ -870,13 +886,20 @@ pub fn run(embedded: Option<async_channel::Sender<()>>) {
             ..Default::default()
         };
         let instant_capture = real_tray && settings::enabled(settings::TRAY_INSTANT);
-        set_tip(&mut icon, hotkey, soak, instant_capture);
+        let game = real_tray && settings::enabled(settings::GAME);
+        let tip = if !real_tray && hotkey == Some(false) {
+            "Highlighter Native · 快捷键注册失败"
+        } else {
+            tip_label(game, soak, instant_capture)
+        };
+        set_tip(&mut icon, locale::tr(tip));
         let restored = RegisterWindowMessageW(w!("TaskbarCreated"));
         STATE.set(Host {
             icon,
             click: tray::Click::default(),
             registration: tray::Registration::default(),
             instant_capture,
+            soak,
             game_mode: false,
             change: None,
             installer: None,
@@ -915,8 +938,10 @@ pub fn run(embedded: Option<async_channel::Sender<()>>) {
             preferences::restore(hwnd);
             proxy::startup();
             local_ocr::refresh(hwnd);
-            if settings::enabled(settings::GAME) {
+            if game {
                 tools::game_mode(hwnd, true);
+            } else {
+                refresh_tip();
             }
             reminders::start(hwnd);
             settings::log("start");
