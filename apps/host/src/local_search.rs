@@ -1022,25 +1022,8 @@ fn run_query_on(target: &TargetInfo, search: &str, max_results: u32, match_path:
         .map_err(|m| SearchError::new("bad-reply", format!("Everything 返回了无法解析的结果：{m}")))?;
     Ok(QueryResult { total, items })
 }
-/// Run one normalized Everything query against a cached live instance. Cached
-/// results are keyed by every parameter and capped at 24 entries.
-pub fn query(spec: QuerySpec) -> Result<QueryResult, SearchError> {
-    query_with_status(spec).map(|(result, _)| result)
-}
-
-/// Only a live, parsed reply can update connection state. A cached hit says
-/// nothing about whether Everything is still reachable.
-pub fn query_with_status(spec: QuerySpec) -> Result<(QueryResult, Option<Status>), SearchError> {
-    query_with_policy(spec, CachePolicy::Recent)
-}
-
-pub fn query_with_policy(
-    spec: QuerySpec,
-    policy: CachePolicy,
-) -> Result<(QueryResult, Option<Status>), SearchError> {
-    query_with_generation(spec, policy, CacheGeneration::current())
-}
-
+/// Run a normalized Everything query. Only a live parsed reply supplies
+/// connection status. A cached hit cannot confirm current availability.
 pub fn query_with_generation(
     mut spec: QuerySpec,
     policy: CachePolicy,
