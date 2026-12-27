@@ -467,6 +467,10 @@ impl Search {
             return;
         }
         match key {
+            // One physical press opens or closes one layer. Find and IME
+            // already handled their own text editing above.
+            "escape" if event.is_held => {}
+            "space" if plain && event.is_held && self.preview.is_some() => {}
             "f5" if plain && !mods.shift => self.refresh_results(cx),
             "escape" => {
                 if self.preview.is_some() {

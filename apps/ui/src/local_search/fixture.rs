@@ -122,6 +122,14 @@ fn key(cx: &mut VisualTestContext, key: &str) {
     cx.run_until_parked();
 }
 
+fn held(cx: &mut VisualTestContext, key: &'static str) {
+    cx.simulate_event(KeyDownEvent {
+        keystroke: gpui::Keystroke::parse(key).unwrap(),
+        is_held: true,
+        prefer_character_input: false,
+    });
+}
+
 fn query_focused(view: &Entity<Search>, cx: &mut VisualTestContext) {
     cx.update(|w, cx| {
         let s = view.read(cx);
@@ -269,6 +277,40 @@ fn review_wraps_to_the_last_name_and_exposes_its_collision_target() {
     click(cx, "same-name-127");
     center(cx, "name-row-0-true");
     key(cx, "escape");
+    query_focused(&view, cx);
+}
+
+#[test]
+fn holding_space_does_not_close_the_just_opened_preview() {
+    let files = Samples::new();
+    let mut app = TestAppContext::single();
+    let (view, cx) = files.panel(&mut app);
+    key(cx, "space");
+    center(cx, "preview-layout");
+    held(cx, "space");
+    center(cx, "preview-layout");
+    key(cx, "space");
+    cx.update(|_, cx| assert!(view.read(cx).preview.is_none()));
+    query_focused(&view, cx);
+}
+
+#[test]
+fn holding_escape_after_find_does_not_dismiss_the_preview() {
+    let files = Samples::new();
+    let mut app = TestAppContext::single();
+    let (view, cx) = files.panel(&mut app);
+    key(cx, "space");
+    key(cx, "ctrl-f");
+    center(cx, "preview-end-find");
+    key(cx, "escape");
+    held(cx, "escape");
+    center(cx, "preview-layout");
+    key(cx, "escape");
+    held(cx, "escape");
+    cx.update(|_, cx| {
+        let s = view.read(cx);
+        assert!(s.preview.is_none() && s.reclaim_task.is_none());
+    });
     query_focused(&view, cx);
 }
 
