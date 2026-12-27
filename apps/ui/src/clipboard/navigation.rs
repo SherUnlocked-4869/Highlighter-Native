@@ -4,8 +4,19 @@
 use super::*;
 use gpui::{Pixels, ScrollHandle};
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum Stop {
+// The ordinal used for handle lookup must always match the tab order.
+macro_rules! focus_stops {
+    ($($stop:ident),+ $(,)?) => {
+        #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+        pub(super) enum Stop { $($stop),+ }
+
+        impl Stop {
+            const ALL: &'static [Self] = &[$(Self::$stop),+];
+        }
+    };
+}
+
+focus_stops! {
     Listen,
     Close,
     PinnedJump,
@@ -46,64 +57,21 @@ pub(super) enum Stop {
 }
 
 pub(super) struct Navigation {
-    handles: Vec<(Stop, FocusHandle)>,
+    handles: Vec<FocusHandle>,
     pub(super) scroll: ScrollHandle,
     pub(super) palette: Palette,
 }
 
 impl Navigation {
     pub(super) fn new(search: FocusHandle, palette: Palette, cx: &mut Context<Panel>) -> Self {
-        use Stop::*;
-        let handles = [
-            Listen,
-            Close,
-            PinnedJump,
-            Repair,
-            Refresh,
-            Search,
-            Category,
-            Pinned,
-            Recent,
-            History,
-            Recognize,
-            Table,
-            DesktopPin,
-            KeepText,
-            CopyText,
-            Moment,
-            UnixSeconds,
-            UnixMillis,
-            MomentCopy,
-            MomentClose,
-            More,
-            Copy,
-            Paste,
-            Preview,
-            Todo,
-            Pin,
-            Remove,
-            Clear,
-            Merge,
-            MergeLine,
-            MergeBlank,
-            MergeSpace,
-            MergeComma,
-            MergeBack,
-            MergeReset,
-            MergeStart,
-            ClearBack,
-        ]
-        .into_iter()
-        .enumerate()
-        .map(|(index, stop)| {
-            let handle = if stop == Search {
+        let handles = Stop::ALL.iter().enumerate().map(|(index, &stop)| {
+            let handle = if stop == Stop::Search {
                 search.clone()
             } else {
                 cx.focus_handle()
             };
-            (stop, handle.tab_index(index as isize + 1).tab_stop(true))
-        })
-        .collect();
+            handle.tab_index(index as isize + 1).tab_stop(true)
+        }).collect();
         Self {
             handles,
             scroll: ScrollHandle::new(),
@@ -112,13 +80,14 @@ impl Navigation {
     }
 
     pub(super) fn handle(&self, stop: Stop) -> &FocusHandle {
-        &self.handles[stop as usize].1
+        &self.handles[stop as usize]
     }
 
     pub(super) fn focused(&self, w: &Window) -> Option<Stop> {
         self.handles
             .iter()
-            .find_map(|(stop, handle)| handle.is_focused(w).then_some(*stop))
+            .position(|handle| handle.is_focused(w))
+            .map(|index| Stop::ALL[index])
     }
 
     pub(super) fn track(&self, stop: Stop, element: Stateful<Div>) -> Stateful<Div> {
@@ -358,6 +327,16 @@ impl Panel {
             }
         }
         true
+    }
+}
+
+#[test]
+fn tab_order_matches_handle_indices_and_search_position() {
+    assert_eq!(Stop::ALL.len(), 37);
+    assert_eq!(Stop::ALL[5], Stop::Search);
+    assert_eq!(Stop::ALL.last(), Some(&Stop::ClearBack));
+    for (index, &stop) in Stop::ALL.iter().enumerate() {
+        assert_eq!(stop as usize, index);
     }
 }
 
