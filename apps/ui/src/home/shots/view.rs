@@ -187,7 +187,10 @@ impl Gallery {
                                 .text_size(px(12.5)).child(item.date.clone()))
                             .child(button(("todo-shot", token), "转为待办")
                                 .flex_none().h(px(22.)).px(px(5.)).tab_index(0)
-                                .on_click(handler(owner, item, Action::Todo))),
+                                .on_click(handler(owner, item, Action::Todo)))
+                            .child(button(("linked-tasks", token), platform_win::locale::pick("相关待办","Linked tasks","相關待辦"))
+                                .flex_none().h(px(22.)).px(px(5.)).tab_index(0)
+                                .on_click(handler(owner, item, Action::Linked))),
                     )
                     .child(
                         div()
@@ -498,6 +501,9 @@ impl Gallery {
 
 impl Render for Gallery {
     fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if let Some(related) = &self.linked {
+            return self.links_panel(related, cx);
+        }
         if self.comparison.is_some() {
             return self.compare_panel(cx);
         }

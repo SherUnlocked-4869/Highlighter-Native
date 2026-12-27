@@ -16,6 +16,7 @@ mod bookmark;
 mod capacity;
 mod compare;
 mod index;
+mod links;
 mod peek;
 mod pdf;
 mod thumbnails;
@@ -35,6 +36,7 @@ enum Removal {
 enum Action {
     Preview,
     Todo,
+    Linked,
     Copy,
     Address,
     Edit,
@@ -90,6 +92,7 @@ pub(super) struct Gallery {
     limit_mib: u32,
     space_options: bool,
     cleanup: Option<capacity::Review>,
+    linked: Option<links::Inspector>,
     viewer: viewer::Viewer,
     trail: motion::Trail,
     message: String,
@@ -263,6 +266,7 @@ impl Gallery {
             limit_mib: gallery::capacity_mib(),
             space_options: false,
             cleanup: None,
+            linked: None,
             viewer: Default::default(),
             trail: Default::default(),
             message: String::new(),
@@ -284,7 +288,9 @@ impl Gallery {
     }
 
     fn refresh(&mut self, after_capture: bool, cx: &mut Context<Self>) {
-        if self.pdf.is_some() || self.cleanup.is_some() || self.comparison.is_some() {
+        if self.pdf.is_some() || self.cleanup.is_some() || self.comparison.is_some()
+            || self.linked.is_some()
+        {
             self.refresh_pending = true;
             return;
         }
@@ -446,6 +452,14 @@ impl Gallery {
         cx.notify();
     }
     fn key(&mut self, e: &KeyDownEvent, w: &mut Window, cx: &mut Context<Self>) {
+        if self.linked.is_some() {
+            if e.keystroke.key == "escape" {
+                self.linked = None;
+                cx.stop_propagation();
+                cx.notify();
+            }
+            return;
+        }
         if self.comparison.is_some() {
             self.compare_key(e, cx);
             return;
@@ -539,6 +553,7 @@ impl Gallery {
         self.message.clear();
         match action {
             Action::Todo => self.todo_from_shot(&item, w),
+            Action::Linked => self.inspect_links(item, false, w, cx),
             Action::Ocr => {
                 if self.index.can_request(&item) {
                     self.enqueue_ocr(Some(id), cx);

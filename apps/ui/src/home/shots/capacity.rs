@@ -1,14 +1,58 @@
 use super::*;
-use platform_win::tr_format;
+use highlighter_host::todo::ingress::{CaptureLink, capture_links};
+use platform_win::{locale::pick, tr_format};
 
 const MIB: u64 = 1024 * 1024;
 const PAGE_SIZE: usize = 10;
 
+#[derive(Clone)]
 pub(super) struct Review {
     plan: gallery::Cleanup,
     page: usize,
     all: bool,
     goal: Option<u64>,
+    links: Result<Vec<CaptureLink>, String>,
+    changed: bool,
+    excluded: usize,
+}
+
+impl Review {
+    fn exclude_linked(&mut self) {
+        let Ok(links) = &mut self.links else { return };
+        let ids = links
+            .iter()
+            .map(|v| v.document.as_str())
+            .collect::<HashSet<_>>();
+        self.plan.exclude(&ids);
+        self.excluded += ids.len();
+        self.page = 0;
+        links.clear();
+    }
+
+    fn refresh(&mut self) -> Result<(), &'static str> {
+        let next = self.plan.recheck()?;
+        self.changed = next.is_some();
+        if let Some(plan) = next {
+            self.plan = plan;
+            self.page = 0;
+        }
+        let links = capture_links(self.plan.items(), false);
+        self.changed |= !same_links(&self.links, &links);
+        self.links = links;
+        Ok(())
+    }
+}
+
+// A failed read can never authorize a delete, even if both errors are equal.
+fn same_links(a: &Result<Vec<CaptureLink>, String>, b: &Result<Vec<CaptureLink>, String>) -> bool {
+    matches!((a,b),(Ok(old),Ok(new)) if old==new)
+}
+
+enum Checked {
+    Removed(HashSet<u64>),
+    Review(Review),
+    Cancelled,
+    Failed(&'static str),
 }
 
 fn excess(total: u64, limit: u32) -> Option<u64> {
@@ -135,27 +179,34 @@ impl Gallery {
         w.focus(&self.focus, cx);
         cx.spawn_in(w, async move |this, cx| {
             let plan = cx
-                .background_spawn(async move { gallery::Cleanup::preview(directory, items, goal) })
+                .background_spawn(async move {
+                    gallery::Cleanup::preview(directory, items, goal).map(|plan| {
+                        let links = capture_links(plan.items(), false);
+                        Review {
+                            plan,
+                            page: 0,
+                            all,
+                            goal,
+                            links,
+                            changed: false,
+                            excluded: 0,
+                        }
+                    })
+                })
                 .await;
             let _ = this.update_in(cx, |this, w, cx| {
                 this.busy = false;
                 this.message.clear();
                 match plan {
                     Err(reason) => this.message = tr(reason).into(),
-                    Ok(plan) if plan.items().is_empty() => {
+                    Ok(review) if review.plan.items().is_empty() => {
                         this.message =
                             tr("所选记录正在编辑、已变化或无法操作，请关闭编辑器并刷新。").into();
                         this.refresh_pending = true;
                     }
-                    Ok(plan) => {
-                        let review = Review {
-                            plan,
-                            page: 0,
-                            all,
-                            goal,
-                        };
-                        if single {
-                            this.confirm_cleanup(review.plan, w, cx);
+                    Ok(review) => {
+                        if single && review.links.as_ref().is_ok_and(Vec::is_empty) {
+                            this.confirm_cleanup(review, w, cx);
                         } else {
                             this.cleanup = Some(review);
                         }
@@ -172,6 +223,7 @@ impl Gallery {
         let review = self.cleanup.as_ref().unwrap();
         let plan = &review.plan;
         let ready = !self.busy;
+        let can_delete = ready && review.links.is_ok() && !plan.items().is_empty();
         let groups = plan.items().len().div_ceil(PAGE_SIZE);
         let mut rows = div()
             .id("capacity-items")
@@ -184,9 +236,20 @@ impl Gallery {
             .skip(review.page * PAGE_SIZE)
             .take(PAGE_SIZE)
         {
+            let matches = review
+                .links
+                .as_deref()
+                .map_or(&[][..], |rows| links::affected(rows, item.document_id()));
             let versions = (0..item.version_count())
                 .filter_map(|i| item.version_at(i))
-                .map(|v| format!("v{v}"))
+                .map(|v| {
+                    let n = matches.iter().filter(|link| link.version == v).count();
+                    if n == 0 {
+                        format!("v{v}")
+                    } else {
+                        tr_format!("v{v}（待办 {n}）", "v{v} ({n} tasks)", "v{v}（待辦 {n}）")
+                    }
+                })
                 .collect::<Vec<_>>()
                 .join(" · ");
             rows = rows.child(
@@ -209,7 +272,10 @@ impl Gallery {
                                 item.document_bytes() as f64 / MIB as f64
                             ))),
                     )
-                    .child(note(versions).text_size(px(12.))),
+                    .child(note(versions).text_size(px(12.)))
+                    .when(!matches.is_empty(), |d| {
+                        d.child(note(links::summary(matches)).text_color(rgb(0xa64620)))
+                    }),
             );
         }
         let step = |id: &'static str, text: &'static str, delta: isize, allowed: bool| {
@@ -239,15 +305,59 @@ impl Gallery {
                 "清理预览"
             })))
             .child(note(summary(plan)))
+            .when(review.changed, |v| {
+                v.child(
+                    note(pick(
+                        "记录或待办关联已变化，请重新核对清单。",
+                        "Captures or links changed. Review the updated list.",
+                        "記錄或待辦關聯已變更，請重新核對清單。",
+                    ))
+                    .text_color(rgb(0xb42318)),
+                )
+            })
+            .when(review.excluded != 0, |v| {
+                v.child(note(tr_format!(
+                    "已排除 {} 条关联记录，未自动补选。",
+                    "Excluded {} linked captures. No replacements were added.",
+                    "已排除 {} 筆關聯記錄，未自動補選。",
+                    review.excluded
+                )))
+            })
+            .child(match &review.links {
+                Err(reason) => note(links::failure(reason)).text_color(rgb(0xb42318)),
+                Ok(rows) if rows.is_empty() => note(pick(
+                    "未发现指向清单内版本的已保存待办。",
+                    "No saved task points to these versions.",
+                    "未發現指向清單內版本的已儲存待辦。",
+                )),
+                Ok(rows) => note(format!(
+                    "{} · {}",
+                    links::summary(rows),
+                    pick(
+                        "删除截图后待办仍保留，来源将失效。",
+                        "Tasks will remain but lose their source.",
+                        "刪除截圖後待辦仍保留，來源將失效。"
+                    )
+                ))
+                .text_color(rgb(0xb42318)),
+            })
             .child(note(
                 "仅删除以下记录及其全部版本、标签和文字索引。保留手动保存的文件。",
             ))
-            .when(review.goal.is_some_and(|goal| goal > plan.bytes()), |d| {
-                d.child(
-                    note("所选记录正在编辑、已变化或无法操作，请关闭编辑器并刷新。")
+            .when_some(
+                review.goal.filter(|goal| *goal > plan.bytes()),
+                |d, goal| {
+                    let missing = (goal - plan.bytes()).div_ceil(1024);
+                    d.child(
+                        note(tr_format!(
+                            "距目标还差 {missing} KiB",
+                            "Still {missing} KiB short of target",
+                            "距目標還差 {missing} KiB"
+                        ))
                         .text_color(rgb(0xb42318)),
-                )
-            })
+                    )
+                },
+            )
             .child(rows)
             .child(
                 div()
@@ -271,14 +381,45 @@ impl Gallery {
                             .child(note(format!("{} / {groups}", review.page + 1)))
                             .child(step("clean-next", "下一组", 1, review.page + 1 < groups))
                     })
+                    .when(
+                        review.links.as_ref().is_ok_and(|links| !links.is_empty()),
+                        |d| {
+                            d.child(
+                                action_button(
+                                    "skip-linked",
+                                    pick("排除关联记录", "Exclude linked", "排除關聯記錄").into(),
+                                    false,
+                                    ready,
+                                )
+                                .when(ready, |b| {
+                                    b.on_click(cx.listener(|this, _, _, cx| {
+                                        if let Some(review) = &mut this.cleanup {
+                                            review.exclude_linked();
+                                            cx.notify();
+                                        }
+                                    }))
+                                }),
+                            )
+                        },
+                    )
+                    .when(review.links.is_err(), |d| {
+                        d.child(
+                            action_button("cleanup-recheck", tr("重试").into(), false, ready).when(
+                                ready,
+                                |b| {
+                                    b.on_click(cx.listener(|this, _, _, cx| this.retry_cleanup(cx)))
+                                },
+                            ),
+                        )
+                    })
                     .child(div().flex_1())
                     .child(
-                        action_button("clean-execute", tr("确认删除").into(), false, ready)
+                        action_button("clean-execute", tr("确认删除").into(), false, can_delete)
                             .text_color(rgb(0xb42318))
-                            .when(ready, |v| {
+                            .when(can_delete, |v| {
                                 v.on_click(cx.listener(|this, _, w, cx| {
                                     if let Some(review) = &this.cleanup {
-                                        this.confirm_cleanup(review.plan.clone(), w, cx);
+                                        this.confirm_cleanup(review.clone(), w, cx);
                                     }
                                 }))
                             }),
@@ -286,18 +427,59 @@ impl Gallery {
             )
     }
 
-    fn confirm_cleanup(&mut self, plan: gallery::Cleanup, w: &mut Window, cx: &mut Context<Self>) {
+    fn retry_cleanup(&mut self, cx: &mut Context<Self>) {
         if self.busy {
             return;
         }
+        let Some(mut review) = self.cleanup.clone() else {
+            return;
+        };
+        self.busy = true;
+        cx.spawn(async move |this, cx| {
+            let review = cx
+                .background_spawn(async move {
+                    if let Err(e) = review.refresh() {
+                        review.links = Err(tr(e).into());
+                    }
+                    review
+                })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                this.busy = false;
+                this.cleanup = Some(review);
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    fn confirm_cleanup(&mut self, mut review: Review, w: &mut Window, cx: &mut Context<Self>) {
+        if self.busy || review.plan.items().is_empty() {
+            return;
+        }
+        let Ok(rows) = &review.links else { return };
+        let plan = &review.plan;
         let total = plan.items().len();
+        let linked = !rows.is_empty();
         let single =
             (total == 1 && self.cleanup.is_none()).then(|| plan.items()[0].thumbnail_token());
-        let text = format!(
+        let mut text = format!(
             "{}\n{}",
-            summary(&plan),
+            summary(plan),
             tr("原图、所有版本、文字索引和标签将被删除。手动保存的文件会保留。")
         );
+        if linked {
+            text.push_str(&format!(
+                "\n{}\n{}",
+                links::summary(rows),
+                pick(
+                    "继续删除会使这些待办的截图来源失效，待办本身保留。",
+                    "These tasks will remain but their screenshot links will break.",
+                    "繼續刪除會使這些待辦的截圖來源失效，待辦本身保留。"
+                )
+            ));
+        }
         let answer = w.prompt(
             gpui::PromptLevel::Warning,
             tr("确认删除清单内的全部版本？"),
@@ -308,42 +490,108 @@ impl Gallery {
         self.busy = true;
         cx.spawn(async move |this, cx| {
             let yes = matches!(answer.await, Ok(1)) && this.upgrade().is_some();
-            let removed = if yes {
-                cx.background_spawn(async move { plan.remove() }).await
+            let result = if yes {
+                cx.background_spawn(async move {
+                    match review.refresh() {
+                        Err(e) => Checked::Failed(e),
+                        Ok(()) if review.changed => Checked::Review(review),
+                        Ok(()) => Checked::Removed(review.plan.remove()),
+                    }
+                })
+                .await
             } else {
-                HashSet::new()
+                Checked::Cancelled
             };
-            let _ = this.update(cx, |this, cx| {
-                this.busy = false;
-                if yes {
-                    this.cleanup = None;
-                    if removed.len() == total {
-                        this.message = tr("已删除").into();
-                        if !cx.reduce_motion()
-                            && let Some(token) = single
-                            && this
-                                .shown()
-                                .iter()
-                                .any(|&i| this.items[i].thumbnail_token() == token)
-                        {
-                            this.departing = Some((token, std::time::Instant::now()));
+            let _ =
+                this.update(cx, |this, cx| {
+                    this.busy = false;
+                    match result {
+                        Checked::Cancelled => {}
+                        Checked::Review(review) => {
+                            this.cleanup = Some(review);
+                            this.refresh_pending = true;
                         }
-                    } else {
-                        this.message =
-                            tr("清理中断，部分记录可能正在编辑或已变化。请刷新核对。").into();
+                        Checked::Failed(e) => {
+                            this.cleanup = None;
+                            this.message = tr(e).into();
+                            this.force_refresh = true;
+                            this.refresh(false, cx);
+                        }
+                        Checked::Removed(removed) => {
+                            this.cleanup = None;
+                            if removed.len() == total {
+                                this.message = if linked {
+                                pick(
+                                    "截图已删除。相关待办仍保留，原图引用已失效。",
+                                    "Captures deleted. Linked tasks remain without their source.",
+                                    "截圖已刪除。相關待辦仍保留，原圖引用已失效。",
+                                )
+                            } else { tr("已删除") }.into();
+                                if !cx.reduce_motion()
+                                    && let Some(token) = single
+                                    && this
+                                        .shown()
+                                        .iter()
+                                        .any(|&i| this.items[i].thumbnail_token() == token)
+                                {
+                                    this.departing = Some((token, std::time::Instant::now()));
+                                }
+                            } else {
+                                this.message =
+                                    tr("清理中断，部分记录可能正在编辑或已变化。请刷新核对。")
+                                        .into();
+                            }
+                            if this.departing.is_none() && !removed.is_empty() {
+                                this.forget_removed(&removed, cx);
+                            }
+                            this.force_refresh = true;
+                            this.refresh(false, cx);
+                        }
                     }
-                    if this.departing.is_none() && !removed.is_empty() {
-                        this.forget_removed(&removed, cx);
-                    }
-                    this.force_refresh = true;
-                    this.refresh(false, cx);
-                }
-                cx.notify();
-            });
+                    cx.notify();
+                });
         })
         .detach();
         cx.notify();
     }
+}
+
+#[test]
+fn a_changed_revision_task_state_or_lookup_error_invalidates_confirmation() {
+    let link = CaptureLink {
+        document: "A".into(),
+        version: 1,
+        task: 1,
+        done: false,
+        trash: false,
+        title: None,
+    };
+    let before = Ok(vec![link.clone()]);
+    assert!(same_links(&before, &before));
+    for candidate in [
+        CaptureLink {
+            version: 2,
+            ..link.clone()
+        },
+        CaptureLink {
+            done: true,
+            ..link.clone()
+        },
+        CaptureLink {
+            trash: true,
+            ..link.clone()
+        },
+        CaptureLink {
+            task: 7,
+            ..link.clone()
+        },
+    ] {
+        assert!(!same_links(&before, &Ok(vec![candidate])));
+    }
+    assert!(!same_links(&before, &Ok(vec![])));
+    let locked = Err("locked".into());
+    assert!(!same_links(&before, &locked));
+    assert!(!same_links(&locked, &locked));
 }
 
 #[test]
