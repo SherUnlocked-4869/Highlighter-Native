@@ -155,14 +155,20 @@ fn row_action(
     id: (&'static str, usize), label: &'static str, mark: &'static str, rows: &Rows,
 ) -> Stateful<Div> {
     let p = rows.palette;
-    let button = div().id(id).role(Role::Button).aria_label(tr(label)).cursor_pointer()
+    let stage = id.0 == "local-search-stage";
+    let hint: gpui::SharedString = if stage {
+        format!("{} · Ctrl+Shift+A", tr(label)).into()
+    } else {
+        tr(label).into()
+    };
+    let button = div().id(id).role(Role::Button).aria_label(hint.clone()).cursor_pointer()
         .h(px(28.)).px(px(7.)).flex().items_center().justify_center().rounded(general::edge(6.))
         .text_size(px(11.)).text_color(p.muted)
         .hover(|d| d.bg(p.soft).text_color(p.accent))
+        .when(rows.compact || stage, |d| d.tooltip(move |_, cx| cx.new(|_| SearchHint(hint.to_string())).into()))
         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation());
     if rows.compact {
         button.w(px(28.)).font_family("Segoe Fluent Icons").text_size(px(14.)).child(mark)
-            .tooltip(move |_, cx| cx.new(|_| SearchHint(tr(label).to_owned())).into())
     } else {
         button.border_1().border_color(p.line).bg(p.surface).child(tr(label))
     }
