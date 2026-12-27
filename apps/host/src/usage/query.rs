@@ -589,10 +589,16 @@ pub fn heatmap(data: &UsageData, spec: &QuerySpec, weeks: usize) -> Result<Heatm
         models: BTreeMap<(Source, &'a str), u64>,
     }
     let first = time::parse_day(&from).ok_or(RangeError::Invalid)?;
-    let mut calendar = Calendar::new(spec.tz);
+    // Ledger rows are ordered by half-hour. A single exact match avoids
+    // allocating a month of slots even for a one-day filtered heatmap.
+    let mut last_epoch = None;
+    let mut day = 0;
     let mut days: BTreeMap<i64, DayAgg<'_>> = BTreeMap::new();
     for row in rows {
-        let Some((day, _)) = calendar.parts(row.hour_start) else { continue };
+        if last_epoch != Some(row.hour_start) {
+            day = time::zoned_day_index(row.hour_start, spec.tz);
+            last_epoch = Some(row.hour_start);
+        }
         let agg = days.entry(day).or_default();
         agg.billable = agg.billable.saturating_add(row.totals.billable_total_tokens);
         agg.total = agg.total.saturating_add(row.totals.total_tokens);
