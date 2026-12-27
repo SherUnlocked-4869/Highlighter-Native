@@ -79,13 +79,16 @@ impl Comparison {
         if stop.load(Ordering::Acquire) {
             return Err(STALE);
         }
-        if view.records[0] == view.records[1] {
-            return Ok(view);
-        }
         let mut keys = [Vec::new(), Vec::new()];
         let mut intern = HashMap::new();
         for (n, text) in view.records.iter().enumerate() {
-            let lines = split(text).ok_or("行数超过 8192，未完成比较。请缩小范围。")?;
+            let lines = split(text).ok_or_else(|| {
+                platform_win::locale::pick(
+                    "行数超过 8192，未完成比较。请缩小范围。",
+                    "Too many lines to compare. Choose records with up to 8192 lines each.",
+                    "行數超過 8192，未完成比較。請縮小範圍。",
+                )
+            })?;
             for range in &lines {
                 let value = intern.len();
                 keys[n].push(*intern.entry(&text[range.clone()]).or_insert(value));
@@ -93,6 +96,12 @@ impl Comparison {
             view.lines[n] = lines;
         }
         let [a, b] = &keys;
+        if stop.load(Ordering::Acquire) {
+            return Err(STALE);
+        }
+        if a == b {
+            return Ok(view);
+        }
         let prefix = a.iter().zip(b).take_while(|(l, r)| l == r).count();
         let suffix = a[prefix..]
             .iter()
@@ -320,6 +329,14 @@ mod tests {
         assert!(
             Comparison::new(["A\n".repeat(9000), "A".into()], &AtomicBool::new(false)).is_err()
         );
+        assert!(
+            Comparison::new(
+                ["A\n".repeat(8193), "A\n".repeat(8193)],
+                &AtomicBool::new(false)
+            )
+            .is_err()
+        );
+        assert_eq!(compare(&"A\n".repeat(8192), &"A\n".repeat(8192)).count(), 0);
         assert!(Comparison::new(["same".into(), "same".into()], &AtomicBool::new(true)).is_err());
     }
 }

@@ -13,7 +13,6 @@ pub(super) const STALE: &str = "记录或来源已变化，请重新选择";
 pub(super) const POLICY: &str = "剪贴板规则已变化，请重新合并";
 const EXCLUDED: &str = "无法核对来源或来源已被排除";
 const TOO_LARGE: &str = "含分隔符超过 256 KiB，请减少选择";
-const COMPARE_LIMIT: &str = "两条原文合计超过 256 KiB，未完成比较";
 const WRONG: &str = "仅支持 2 至 20 条纯文本";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
@@ -155,7 +154,17 @@ impl Order {
             bytes = bytes
                 .checked_add(size)
                 .filter(|&n| n <= LIMIT)
-                .ok_or(if join { TOO_LARGE } else { COMPARE_LIMIT })?;
+                .ok_or_else(|| {
+                    if join {
+                        TOO_LARGE
+                    } else {
+                        platform_win::locale::pick(
+                            "两条原文合计超过 256 KiB，未完成比较",
+                            "The two records exceed 256 KiB. Comparison unavailable.",
+                            "兩段原文合計超過 256 KiB，未完成比較",
+                        )
+                    }
+                })?;
             items.push(item.content.clone());
         }
         Ok(Request {

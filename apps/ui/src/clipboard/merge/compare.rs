@@ -129,6 +129,14 @@ impl Panel {
         let revision = self.intent;
         let n = view.count();
         let pos = view.current + 1;
+        let pair = view.page();
+        let kind = match pair {
+            Some([left, _]) if left.line.is_none() => pick("新增一行", "Line added", "新增一行"),
+            Some([_, right]) if right.line.is_none() => {
+                pick("删除一行", "Line removed", "刪除一行")
+            }
+            _ => pick("行内变化", "Line changed", "行內變化"),
+        };
         let status = if n == 0 {
             pick(
                 "两条原文完全一致",
@@ -138,18 +146,17 @@ impl Panel {
             .to_owned()
         } else if view.by_position {
             tr_format!(
-                "逐行比较 · 第 {pos} / {n} 处 · 未自动对齐",
-                "By line · {pos} of {n} · Not aligned",
-                "逐行比較 · 第 {pos} / {n} 處 · 未自動對齊"
+                "{kind} · {pos}/{n} · 未自动对齐",
+                "{kind} · {pos}/{n} · Not aligned",
+                "{kind} · {pos}/{n} · 未自動對齊"
             )
         } else {
             tr_format!(
-                "第 {pos} / {n} 处差异 · 只读",
-                "Change {pos} of {n} · Read only",
-                "第 {pos} / {n} 處差異 · 唯讀"
+                "{kind} · {pos}/{n} · 只读",
+                "{kind} · {pos}/{n} · Read only",
+                "{kind} · {pos}/{n} · 唯讀"
             )
         };
-        let pair = view.page();
         let wide = window_frame::breakpoint_width(w) >= px(620.);
         let mut content = div()
             .flex()

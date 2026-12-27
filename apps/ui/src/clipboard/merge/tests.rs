@@ -199,4 +199,10 @@ fn lost_part_changed_text_and_cancellation_never_prepare_partial_payload() {
     rows.corrupt(1);
     assert!(doc.checked(batch(), &alive).is_err());
     assert!(read(&o, &rows.saved).is_err());
+    assert!(
+        o.pair(&rows.saved, &policy())
+            .unwrap()
+            .read_pair(&alive)
+            .is_err()
+    );
 }
