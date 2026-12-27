@@ -37,6 +37,23 @@ pub struct OcrDraft {
 }
 
 impl OcrDraft {
+    #[cfg(feature = "ui-test-fixtures")]
+    pub fn synthetic(item: Item, text: String) -> Self {
+        let original = (item.width, item.height);
+        let sampled = scope::dimensions(item.width, item.height, true).unwrap();
+        Self {
+            item,
+            before: None,
+            text,
+            scope: OcrScope {
+                original,
+                sampled,
+                truncated: false,
+                careful: true,
+            },
+        }
+    }
+
     pub fn text(&self) -> &str {
         &self.text
     }

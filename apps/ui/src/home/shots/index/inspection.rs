@@ -1,6 +1,10 @@
 //! Explicit single-image review. No scan starts when the scope badge opens.
 use super::*;
 use gallery::{OcrDraft, OcrScope};
+#[cfg(all(test, todo_view_tests))]
+mod fixture;
+#[cfg(all(test, todo_view_tests))]
+use fixture::inspect;
 use platform_win::{
     locale::{pick, tr_error},
     tr_format,
@@ -113,6 +117,18 @@ fn snippet(text: &str, query: &str) -> Option<String> {
     Some(text[start..finish].to_owned())
 }
 
+#[cfg(not(all(test, todo_view_tests)))]
+fn inspect(
+    item: &mut Item,
+    draft: Option<Arc<OcrDraft>>,
+    stop: &AtomicBool,
+) -> Result<Option<OcrDraft>, &'static str> {
+    match draft {
+        Some(draft) => item.accept_text(&draft, stop).map(|_| None),
+        None => item.inspect_text(stop).map(Some),
+    }
+}
+
 impl Gallery {
     pub(crate) fn inspecting_text(&self) -> bool {
         self.index.inspection.is_some()
@@ -166,13 +182,12 @@ impl Gallery {
         cx.spawn(async move |this, cx| {
             let (item, result) = cx
                 .background_spawn(async move {
-                    let result = match draft {
-                        Some(draft) => item.accept_text(&draft, &stop).map(|_| None),
-                        None => item.inspect_text(&stop).map(|draft| {
+                    let result = inspect(&mut item, draft, &stop).map(|result| {
+                        result.map(|draft| {
                             let hit = snippet(draft.text(), &query);
-                            Some((Arc::new(draft), hit))
-                        }),
-                    };
+                            (Arc::new(draft), hit)
+                        })
+                    });
                     (item, result)
                 })
                 .await;
