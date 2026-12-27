@@ -2,34 +2,46 @@
 use super::*;
 use crate::home::panel_color as rgb;
 use gpui::{Div, HighlightStyle, KeyDownEvent, MouseButton, SharedString, StyledText};
+use highlighter_host::QrScan;
 use home::{control, note};
+use platform_win::locale::pick;
 use platform_win::locale::tr;
-use std::{io::Write, time::Duration};
+use std::{
+    io::Write,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+    time::Duration,
+};
+mod choices;
 
 pub(super) fn launch() {
     let Ok((width, height, bytes, mut ack)) = platform_win::session::split_source() else {
         return;
     };
     window_frame::run_tool(
-        "Highlighter 二维码识别", [640., 420.], [480., 320.], |_| {},
+        "Highlighter 二维码识别",
+        [640., 420.],
+        [480., 320.],
+        |_| {},
         move |w, cx| {
             window_frame::install(w, cx, Some("Highlighter 二维码识别"));
             let focus = cx.focus_handle();
             w.focus(&focus, cx);
+            let stop = Arc::new(AtomicBool::new(false));
+            let cancel = stop.clone();
             let job = cx.background_executor().spawn(async move {
-                std::panic::catch_unwind(move || {
-                    highlighter_host::decode_qr(width, height, &bytes)
-                })
-                .ok()
-                .flatten()
+                std::panic::catch_unwind(move || QrScan::read(width, height, &bytes, &cancel))
+                    .ok()
+                    .flatten()
             });
             cx.spawn(async move |view, cx| {
                 let result = job.await;
                 let _ = view.update(cx, |this: &mut ResultView, cx| {
                     this.loading = false;
-                    if let Some((text, url)) = result {
-                        this.text = text.into();
-                        this.link = url;
+                    if let Some(result) = result {
+                        this.install(result, cx);
                     }
                     cx.notify();
                 });
@@ -37,6 +49,8 @@ pub(super) fn launch() {
             .detach();
             ResultView {
                 focus,
+                stop,
+                choices: Default::default(),
                 loading: true,
                 waiting: Default::default(),
                 text: SharedString::default(),
@@ -57,6 +71,8 @@ pub(super) fn launch() {
 
 struct ResultView {
     focus: FocusHandle,
+    stop: Arc<AtomicBool>,
+    choices: choices::Choices,
     loading: bool,
     waiting: crate::motion::Waiting,
     text: SharedString,
@@ -66,6 +82,11 @@ struct ResultView {
     drag: bool,
     copied: Option<&'static str>,
     reset: Option<gpui::Task<()>>,
+}
+impl Drop for ResultView {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Release);
+    }
 }
 impl ResultView {
     fn copy(&mut self, all: bool, cx: &mut Context<Self>) {
@@ -97,6 +118,10 @@ impl ResultView {
     }
 
     fn key(&mut self, event: &KeyDownEvent, w: &mut Window, cx: &mut Context<Self>) {
+        if self.choice_key(event, cx) {
+            cx.stop_propagation();
+            return;
+        }
         match event.keystroke.key.as_str() {
             "escape" => w.remove_window(),
             "a" if event.keystroke.modifiers.control => {
@@ -165,6 +190,12 @@ impl Render for ResultView {
         let waiting = self.waiting.visible(self.loading, cx);
         let summary = if self.loading {
             "正在扫描二维码…"
+        } else if self.choosing() {
+            pick(
+                "按位置选择，确认后查看内容",
+                "Choose a position to read its content",
+                "按位置選擇，確認後查看內容",
+            )
         } else if self.text.is_empty() {
             "识别失败"
         } else if self.link.is_some() {
@@ -193,7 +224,10 @@ impl Render for ResultView {
                             .text_size(px(17.))
                             .child(tr("二维码识别")),
                     )
-                    .child(note(summary).when(!self.loading && self.text.is_empty(), |d| d.text_color(theme.danger))),
+                    .child(note(summary).when(
+                        !self.loading && !self.choosing() && self.text.is_empty(),
+                        |d| d.text_color(theme.danger),
+                    )),
             )
             .child(
                 note("本地识别")
@@ -217,7 +251,9 @@ impl Render for ResultView {
             .flex_col()
             .p(px(18.))
             .gap(px(14.));
-        if self.text.is_empty() {
+        if self.choosing() {
+            body = body.child(self.picker(cx));
+        } else if self.text.is_empty() {
             body = body
                 .items_center()
                 .justify_center()
@@ -228,7 +264,22 @@ impl Render for ResultView {
                     "未识别到二维码，请保持二维码完整并适当扩大选区"
                 }));
         } else {
-            let mut actions = div().flex().items_center().justify_end().gap(px(10.));
+            let mut actions = div()
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .justify_end()
+                .gap(px(8.));
+            if self.choices.count() > 1 {
+                actions = actions.child(
+                    control(
+                        "qr-change",
+                        pick("重选位置", "Pick again", "重選位置"),
+                        false,
+                    )
+                    .on_click(cx.listener(|this, _, _, cx| this.clear_choice(cx))),
+                );
+            }
             if let Some(link) = self.link.clone() {
                 actions = actions.child(
                     control("qr-link", "打开链接", false)
@@ -258,6 +309,9 @@ impl Render for ResultView {
                             .on_click(cx.listener(|this, _, _, cx| this.copy(true, cx))),
                     ),
                 );
+        }
+        if self.choices.count() > 0 {
+            body = body.child(self.scan_footer(cx));
         }
         div()
             .size_full()

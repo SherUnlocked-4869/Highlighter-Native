@@ -18,7 +18,11 @@ mod surface;
 pub mod table;
 pub mod todo;
 pub mod update;
-pub use surface::{gallery, qr::decode_qr, split::write_block};
+pub use surface::{
+    gallery,
+    qr::{QrCode, QrScan, decode_qr},
+    split::write_block,
+};
 
 mod tools;
 mod tray;
