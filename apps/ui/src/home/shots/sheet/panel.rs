@@ -146,12 +146,17 @@ impl Gallery {
                     .px(px(7.))
                     .text_size(px(12.))
                     .when(ready && on, |d| {
-                        d.on_click(cx.listener(move |this, e: &gpui::ClickEvent, _, cx| {
+                        d.on_click(cx.listener(move |this, e: &gpui::ClickEvent, w, cx| {
                             if this
                                 .sheet
                                 .as_ref()
                                 .is_some_and(|r| current_click(e.click_count(), &ticket, &r.ticket))
                             {
+                                // Retry vanishes. A remove button can vanish,
+                                // become disabled or refer to another image.
+                                if matches!(op, Step::Remove(_) | Step::Retry) {
+                                    w.focus(&this.focus, cx);
+                                }
                                 this.sheet_step(op, cx);
                             }
                         }))
