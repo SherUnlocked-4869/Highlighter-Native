@@ -61,6 +61,12 @@ cargo test --locked --offline -p highlighter-native --bin highlighter-native -- 
 
 未接入 Everything、Shell 图标、原生窗口或系统剪贴板。测试不覆盖真实输入法、Windows 自动重复速率、不同字体与缩放、读屏、原生拖放或跨进程交付。
 
+## D08　快捷键诊断菜单复验
+
+`04f7c40f` · [诊断](../../apps/ui/src/home/recorder/diagnostics.rs) · [离屏交互](../../apps/ui/src/home/recorder/diagnostics/fixture.rs)。在 360 × 255 的测试区挂载实际问题按钮和浮层，向其提供两项同键、一项无关且未注册的快照。打开同键菜单，消除同键问题，保留无关问题，再恢复原冲突。修复前已经消失的菜单会自行弹回。现按仍可见的触发按钮清除失效菜单，选择时另核对当前组合键与同组目标。
+
+`tools/test-todo-ui.ps1 -Suite Shortcuts` 修复前 2 过 1 败，修复后 3 项均通过。覆盖鼠标选择、Esc 归还焦点、方向键和 End、Enter 定位、录制键位期间不能打开菜单和问题恢复。通过测试回调核对请求定位的命令，未调用系统注册或完整主窗的滚动定位。搜索回归在 `1101c34a` 后共用独立 GPUI 外观设置。
+
 ## P01 合成容量复核
 
 单独运行 `cargo test --offline --locked -p highlighter-host --lib hidden_cache_pressure_and_release -- --nocapture --test-threads=1`。此用例已计入前述 95 项。下表为一次调试构建结果，路径部分用固定数量的 ASCII 字符生成，完整路径再加文件名。容量计入结果向量和每行六个字符串，不包含查询条件、合并列表、外部索引或分配器开销。
