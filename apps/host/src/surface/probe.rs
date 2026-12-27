@@ -48,11 +48,18 @@ impl State {
         }
     }
 
+    // Keep the cursor at A for keyboard refinement, but don't advertise
+    // a second point until the pointer moves or the user confirms it.
+    pub(super) fn preview_point(self) -> Option<Pixel> {
+        self.current
+            .filter(|p| self.locked || self.first.is_none_or(|a| a.0 != p.0))
+    }
+
     pub fn colors(self) -> Option<(u32, u32)> {
         if self.mode != Mode::Contrast {
             return None;
         }
-        Some((self.first?.1, self.current?.1))
+        Some((self.first?.1, self.preview_point()?.1))
     }
 
     pub(super) fn compact_label(self, editor: &Editor, color: u32) -> String {
@@ -68,6 +75,14 @@ impl State {
                 ratio_text(value),
                 threshold(value)
             );
+        }
+        if self.mode == Mode::Contrast {
+            let hint = if self.first.is_some() {
+                pick("点击第二点", "Pick the second pixel", "點擊第二點")
+            } else {
+                pick("点击第一点", "Pick the first pixel", "點擊第一點")
+            };
+            return format!("{}   {hint}", editor::hex(color));
         }
         if editor.can_compare() {
             return format!(
@@ -88,7 +103,10 @@ impl State {
     }
 
     pub(super) fn distance_label(self) -> String {
-        let (Some((a, _)), Some((b, _))) = (self.first, self.current) else {
+        let (Some((a, _)), Some((b, _))) = (self.first, self.preview_point()) else {
+            if self.first.is_some() {
+                return pick("点击第二点", "Pick the second pixel", "點擊第二點").to_owned();
+            }
             return pick(
                 "原图坐标差 · 点选两个位置",
                 "Source pixels · Pick two points",
@@ -166,11 +184,18 @@ pub(super) fn ratio(a: u32, b: u32) -> f64 {
 }
 
 pub(super) fn ratio_text(value: f64) -> String {
-    if [3., 4.5].iter().any(|n| value < *n && n - value < 0.005) {
-        format!("{value:.6}:1")
-    } else {
-        format!("{value:.2}:1")
+    for limit in [3., 4.5] {
+        if value < limit && limit - value <= 0.005 {
+            // A rounded number on its own is ambiguous when pasted into
+            // another app. Keep even extremely close misses below the line.
+            return if limit - value <= 0.000_000_5 {
+                format!("<{limit}:1")
+            } else {
+                format!("{value:.6}:1")
+            };
+        }
     }
+    format!("{value:.2}:1")
 }
 
 // Classify before formatting. These are reference thresholds for the two
@@ -188,6 +213,22 @@ pub(super) fn threshold(value: f64) -> &'static str {
 impl Editor {
     pub(super) fn can_compare(&self) -> bool {
         self.show_picker && !self.whiteboard && self.reedit.is_none() && !self.marked()
+    }
+
+    fn probe_copy(&self, pair: bool, shift: bool) -> Option<(String, bool)> {
+        let state = self.sampling?;
+        let text = if pair {
+            if !self.can_compare() {
+                return None;
+            }
+            state.summary()?
+        } else {
+            if state.mode == Mode::Distance {
+                return None;
+            }
+            editor::hex(state.current?.1)
+        };
+        Some((text, self.skip_history || shift))
     }
 }
 
@@ -268,13 +309,10 @@ impl Canvas {
     }
 }
 
-pub(super) fn copy_pair(hwnd: HWND, prior: Option<(u32, HWND)>, private: bool) {
-    let Some((image, text)) = CANVASES.with_borrow(|all| {
+pub(super) fn copy_color(hwnd: HWND, prior: Option<(u32, HWND)>, pair: bool, shift: bool) {
+    let Some((image, (text, private))) = CANVASES.with_borrow(|all| {
         let c = all.get(&hwnd)?;
-        if !c.editor.can_compare() {
-            return None;
-        }
-        Some((c.bmp, c.editor.sampling?.summary()?))
+        Some((c.bmp, c.editor.probe_copy(pair, shift)?))
     }) else {
         return;
     };
@@ -285,12 +323,21 @@ pub(super) fn copy_pair(hwnd: HWND, prior: Option<(u32, HWND)>, private: bool) {
             && CANVASES.with_borrow(|all| {
                 all.get(&hwnd).is_some_and(|c| {
                     c.bmp == image
-                        && c.editor.can_compare()
-                        && c.editor.sampling.and_then(State::summary).as_deref() == Some(&text)
+                        && c.editor
+                            .probe_copy(pair, shift)
+                            .is_some_and(|(still, skip)| still == text && skip == private)
                 })
             })
     });
-    feedback(hwnd, result, "已复制两色与比值");
+    feedback(
+        hwnd,
+        result,
+        if pair {
+            "已复制两色与比值"
+        } else {
+            "已复制颜色值"
+        },
+    );
 }
 
 fn feedback(hwnd: HWND, result: Result<(), &'static str>, success: &'static str) {
@@ -334,14 +381,14 @@ pub(super) fn key(hwnd: HWND, key: u16, first: bool) {
                 });
             }
         }
-        VK_RETURN
-            if unsafe { GetKeyState(VK_CONTROL.into()) } < 0 && state.mode == Mode::Contrast =>
-        {
-            execute(hwnd, Action::CopyContrast)
-        }
         VK_RETURN => {
-            if let Some((_, color)) = state.current {
-                feedback(hwnd, dib::Packed::color(hwnd, color), "已复制颜色值");
+            let shift = unsafe { GetKeyState(VK_SHIFT.into()) } < 0;
+            if unsafe { GetKeyState(VK_CONTROL.into()) } < 0 {
+                if state.mode == Mode::Contrast {
+                    dispatch(hwnd, Action::CopyContrast, None, shift);
+                }
+            } else {
+                copy_color(hwnd, None, false, shift);
             }
         }
         VK_TAB => update(hwnd, |c| {
@@ -361,9 +408,7 @@ pub(super) fn key(hwnd: HWND, key: u16, first: bool) {
         VK_F6 => {
             session::changed(hwnd);
             update(hwnd, |c| {
-                c.editor.sampling = None;
-                c.editor.hide_tools = false;
-                c.reframe(VK_F6, false);
+                c.reselect(hwnd);
                 unsafe {
                     InvalidateRect(hwnd, null_mut(), 0);
                 }
@@ -395,6 +440,10 @@ mod tests {
         assert!((borderline - 4.499803).abs() < 0.000001, "{borderline}");
         assert_eq!(threshold(borderline), "≥ 3:1  ·  < 4.5:1");
         assert!(ratio_text(borderline).starts_with("4.499"));
+        assert_eq!(ratio_text(ratio(white, 0xfa6559)), "<4.5:1");
+        assert_eq!(ratio_text(ratio(white, 0x309a98)), "<3:1");
+        assert_eq!(ratio_text(4.5), "4.50:1");
+        assert_eq!(ratio_text(3.), "3.00:1");
         assert_eq!(threshold(4.5), "≥ 4.5:1");
         assert_eq!(threshold(3.), "≥ 3:1  ·  < 4.5:1");
         assert_eq!(threshold(2.99999999), "< 3:1");
@@ -423,6 +472,96 @@ mod tests {
         s.point(b, true);
         assert_eq!(s.first, b);
         assert!(!s.locked && s.summary().is_none());
+    }
+
+    #[test]
+    fn keyboard_and_button_copy_respect_privacy_without_conflating_modes() {
+        let mut e = Editor::default();
+        e.show_picker = true;
+        let mut probe = State::default();
+        let a = Some(((3, 9), 0xfa6559));
+        let b = Some(((5, 9), 0xffffff));
+        probe.point(a, false);
+        e.sampling = Some(probe);
+        assert_eq!(e.probe_copy(false, false), Some(("#5965FA".into(), false)));
+        assert!(e.probe_copy(true, true).is_none());
+        probe.mode = Mode::Contrast;
+        probe.point(a, true);
+        probe.point(b, false);
+        e.sampling = Some(probe);
+        assert!(e.probe_copy(true, false).is_none());
+        probe.point(b, true);
+        e.sampling = Some(probe);
+        for skip in [true, false] {
+            e.skip_history = skip;
+            for shift in [true, false] {
+                let private = skip || shift;
+                assert_eq!(
+                    e.probe_copy(false, shift),
+                    Some(("#FFFFFF".into(), private))
+                );
+                assert_eq!(
+                    e.probe_copy(true, shift),
+                    Some(("#5965FA  #FFFFFF  <4.5:1".into(), private))
+                );
+            }
+        }
+        probe.mode = Mode::Distance;
+        e.sampling = Some(probe);
+        assert!(e.probe_copy(true, true).is_none() && e.probe_copy(false, true).is_none());
+    }
+
+    #[test]
+    fn first_point_keeps_keyboard_origin_without_showing_a_fake_second_point() {
+        let a = Some(((10, 20), 0));
+        for mode in [Mode::Contrast, Mode::Distance] {
+            let mut s = State {
+                mode,
+                ..Default::default()
+            };
+            s.point(a, true);
+            s.point(a, false);
+            assert!(s.preview_point().is_none() && s.colors().is_none());
+            assert_eq!(s.current, a);
+            assert!(!s.distance_label().contains("0.00"));
+            s.point(a, true);
+            assert_eq!(s.preview_point(), a);
+            if mode == Mode::Distance {
+                assert!(s.distance_label().contains("0.00"));
+            } else {
+                assert_eq!(s.summary().as_deref(), Some("#000000  #000000  1.00:1"));
+            }
+            s.point(a, true);
+            assert!(s.preview_point().is_none());
+        }
+    }
+
+    #[test]
+    fn reselect_from_each_probe_returns_to_framing_with_controls_visible() {
+        let screen = Area {
+            x: -800,
+            y: 0,
+            w: 800,
+            h: 600,
+        };
+        let mut c = Canvas::allocate_dib(screen, BitmapSource::Fill(0)).unwrap();
+        for mode in [Mode::Single, Mode::Contrast, Mode::Distance] {
+            c.editing = true;
+            c.selection = Area {
+                x: 30,
+                y: 10,
+                w: 70,
+                h: 120,
+            };
+            c.editor.sampling = Some(State {
+                mode,
+                ..Default::default()
+            });
+            c.editor.hide_tools = true;
+            c.reselect(null_mut());
+            assert!(c.editor.sampling.is_none() && !c.editor.hide_tools);
+            assert!(!c.editing && c.selection == Area::default());
+        }
     }
 
     #[test]

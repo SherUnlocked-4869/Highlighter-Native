@@ -500,10 +500,6 @@ impl Packed {
         self.guarded(host, prior, true, format, valid)
     }
 
-    pub(super) fn color(hwnd: HWND, color: u32) -> Result<(), &'static str> {
-        Self::text(hwnd, &editor::hex(color))
-    }
-
     pub(super) fn text(hwnd: HWND, value: &str) -> Result<(), &'static str> {
         let prior = unsafe { (GetClipboardSequenceNumber(), GetClipboardOwner()) };
         Self::text_if_current(hwnd, value, prior, false, || session::foreground(hwnd))

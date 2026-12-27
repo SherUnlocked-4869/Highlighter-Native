@@ -39,6 +39,19 @@ fn nudge(mut a: Area, screen: Area, key: u16, resize: bool) -> Area {
     a
 }
 impl Canvas {
+    pub(super) fn reselect(&mut self, hwnd: HWND) {
+        if self.editor.sampling.take().is_some() {
+            self.editor.hide_tools = false;
+        }
+        self.reframe(VK_F6, false);
+        if !self.editing
+            && self.anchor.is_none()
+            && let Some(s) = &mut self.smart
+        {
+            s.reset(hwnd);
+        }
+    }
+
     pub(super) fn reframe(&mut self, key: u16, resize: bool) {
         if self.pinned
             || self.editor.busy()

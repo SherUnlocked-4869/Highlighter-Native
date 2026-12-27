@@ -760,7 +760,7 @@ fn dispatch(hwnd: HWND, action: Action, copy_start: Option<(u32, HWND)>, private
                 update(hwnd, |c| c.switch_probe(action))
             }
             Action::CopyContrast => {
-                probe::copy_pair(hwnd, copy_start, private_copy);
+                probe::copy_color(hwnd, copy_start, true, private_copy);
                 return;
             }
             Action::Privacy | Action::ReviewCopy => {
@@ -1699,13 +1699,10 @@ unsafe extern "system" fn callback(hwnd: HWND, msg: u32, wp: usize, lp: isize) -
                     update(hwnd, |c| {
                         let shift = GetKeyState(VK_SHIFT.into()) < 0;
                         if !c.nudge_item(hwnd, wp as u16, shift) {
-                            c.reframe(wp as u16, shift);
-                            if wp == VK_F6 as usize
-                                && !c.editing
-                                && c.anchor.is_none()
-                                && let Some(s) = &mut c.smart
-                            {
-                                s.reset(hwnd);
+                            if wp == VK_F6 as usize {
+                                c.reselect(hwnd);
+                            } else {
+                                c.reframe(wp as u16, shift);
                             }
                             InvalidateRect(hwnd, null_mut(), 0);
                         }

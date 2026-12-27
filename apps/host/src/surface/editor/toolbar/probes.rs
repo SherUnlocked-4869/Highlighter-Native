@@ -35,7 +35,7 @@ fn ruler_line(state: probe::State) -> Option<(Pt, Pt, RECT)> {
         return None;
     }
     let a = state.first?.0;
-    let b = state.current?.0;
+    let b = state.preview_point()?.0;
     let bounds = RECT {
         left: a.0.min(b.0) - 1,
         top: a.1.min(b.1) - 1,
@@ -243,7 +243,7 @@ impl Panel {
             round(dc, edge, color, colorref(t.outline), s(6));
         };
         if self.state.mode == probe::Mode::Distance {
-            let points = match (self.state.first, self.state.current) {
+            let points = match (self.state.first, self.state.preview_point()) {
                 (Some(((x1, y1), _)), Some(((x2, y2), _))) => {
                     format!("A ({x1}, {y1})  →  B ({x2}, {y2})")
                 }
