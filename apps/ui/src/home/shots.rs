@@ -98,7 +98,17 @@ fn tile(data: image::RgbaImage) -> Tile {
     Arc::new(RenderImage::new([image::Frame::new(data)]))
 }
 fn decode(item: &Item) -> Result<image::RgbaImage, &'static str> {
+    decode_compat(item, || false)
+}
+
+fn decode_compat(
+    item: &Item,
+    cancelled: impl Fn() -> bool,
+) -> Result<image::RgbaImage, &'static str> {
     use image::ImageDecoder;
+    if cancelled() {
+        return Err("已取消");
+    }
     if item.bytes > 140 * 1024 * 1024 {
         return Err("图片文件过大");
     }
@@ -114,18 +124,31 @@ fn decode(item: &Item) -> Result<image::RgbaImage, &'static str> {
     if decoder.dimensions() != (item.width, item.height) {
         return Err("截图尺寸已改变");
     }
-    let mut image = image::DynamicImage::from_decoder(decoder)
-        .map_err(|_| "图片解码失败")?
-        .into_rgba8();
+    let image = image::DynamicImage::from_decoder(decoder).map_err(|_| "图片解码失败")?;
+    if cancelled() || item.original().is_none() {
+        return Err("截图版本已变更或损坏，请刷新");
+    }
+    opaque_bgra(image.into_rgba8(), cancelled)
+}
+
+fn opaque_bgra(
+    mut image: image::RgbaImage,
+    cancelled: impl Fn() -> bool,
+) -> Result<image::RgbaImage, &'static str> {
     // The capture history editor and CF_DIB expect opaque top-down BGRA.
-    for p in image.pixels_mut() {
-        let a = p[3] as u32;
-        p.0.swap(0, 2);
-        if a != 255 {
-            for c in &mut p.0[..3] {
-                *c = (255 - (255 - u32::from(*c)) * a / 255) as u8
+    for row in image.rows_mut() {
+        if cancelled() {
+            return Err("已取消");
+        }
+        for p in row {
+            let a = p[3] as u32;
+            p.0.swap(0, 2);
+            if a != 255 {
+                for c in &mut p.0[..3] {
+                    *c = (255 - (255 - u32::from(*c)) * a / 255) as u8
+                }
+                p[3] = 255;
             }
-            p[3] = 255;
         }
     }
     Ok(image)
@@ -176,6 +199,7 @@ impl Gallery {
                 cx.notify();
             } else {
                 this.thumbs.pause();
+                this.viewer.cancel_open();
                 this.compare_blur(cx);
             }
         })
@@ -498,6 +522,12 @@ impl Gallery {
         cx.notify();
     }
     fn act(&mut self, id: &str, action: Action, w: &mut Window, cx: &mut Context<Self>) {
+        if self.busy && action == Action::Preview && self.preview.is_none() {
+            if let Some(item) = self.items.iter().find(|item| item.id() == id) {
+                self.viewer.queue(id, item.thumbnail_token());
+            }
+            return;
+        }
         if self.busy || self.departing.is_some() || self.preview.is_some() {
             return;
         }
@@ -599,6 +629,13 @@ impl Gallery {
             let stop = opening.clone();
             let result = cx
                 .background_spawn(async move {
+                    let cancelled = || {
+                        stop.as_ref()
+                            .is_some_and(|s| s.load(std::sync::atomic::Ordering::Relaxed))
+                    };
+                    if cancelled() {
+                        return Err("已取消");
+                    }
                     let item = document
                         .preview_at(index)
                         .ok_or("截图版本已变更或损坏，请刷新")?;
@@ -608,26 +645,37 @@ impl Gallery {
                         })?;
                         return Ok((document, item, Loaded::Edit(job, degraded)));
                     }
-                    let image = if let Some(stop) = stop
-                        && viewer::oversized(item.width, item.height)
-                    {
-                        item.preview_overview(edge, || stop.load(std::sync::atomic::Ordering::Relaxed))
+                    let image = if stop.is_none() {
+                        decode(&item)?
+                    } else if viewer::oversized(item.width, item.height) {
+                        item.preview_overview(edge, cancelled)
                             .and_then(|(w, h, data)| image::RgbaImage::from_raw(w, h, data))
                             .ok_or("图片解码失败")?
+                    } else if let Some(data) = item.preview_native(cancelled)? {
+                        image::RgbaImage::from_raw(item.width, item.height, data)
+                            .ok_or("图片解码失败")?
                     } else {
-                        decode(&item)?
+                        decode_compat(&item, cancelled)?
                     };
                     Ok::<_, &'static str>((document, item, Loaded::Pixels(image)))
                 })
                 .await;
             let _ = this.update_in(cx, |this, w, cx| {
                 this.busy = false;
-                this.viewer.opening = None;
+                let queued = this.viewer.finish_open();
                 if (from_viewer && this.preview.is_none())
                     || opening.is_some_and(|flag| flag.load(std::sync::atomic::Ordering::Relaxed))
                 {
                     // Escape while decoding must not reopen the viewer or
                     // finish a clipboard action from a dismissed dialog.
+                    this.message.clear();
+                    if let Some((id, token)) = queued
+                        && w.is_visible()
+                        && w.is_window_active()
+                        && this.items.iter().any(|i| i.id() == id && i.thumbnail_token() == token)
+                    {
+                        this.act(&id, Action::Preview, w, cx);
+                    }
                     cx.notify();
                     return;
                 }

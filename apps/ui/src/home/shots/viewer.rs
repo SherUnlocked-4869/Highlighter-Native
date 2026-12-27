@@ -113,6 +113,7 @@ impl Region {
 #[derive(Default)]
 pub(super) struct Viewer {
     pub opening: Option<Arc<AtomicBool>>,
+    queued: Option<(String, u64)>,
     active: Option<Arc<AtomicBool>>,
     target: Option<Region>,
     shown: Option<(Region, Tile)>,
@@ -120,6 +121,29 @@ pub(super) struct Viewer {
 }
 
 impl Viewer {
+    pub(super) fn cancel_open(&mut self) {
+        self.queued = None;
+        if let Some(stop) = &self.opening {
+            stop.store(true, Ordering::Relaxed);
+        }
+    }
+
+    // The worker still owns the single decode slot until its reply arrives.
+    pub(super) fn queue(&mut self, id: &str, token: u64) {
+        if self
+            .opening
+            .as_ref()
+            .is_some_and(|s| s.load(Ordering::Relaxed))
+        {
+            self.queued = Some((id.to_owned(), token));
+        }
+    }
+
+    pub(super) fn finish_open(&mut self) -> Option<(String, u64)> {
+        self.opening = None;
+        self.queued.take()
+    }
+
     pub(super) fn begin(&mut self) -> Arc<AtomicBool> {
         self.cancel_region();
         let stop = Arc::new(AtomicBool::new(false));
@@ -222,9 +246,7 @@ impl Viewer {
 
 impl Gallery {
     pub(super) fn clear_preview(&mut self, mut w: Option<&mut Window>, cx: &mut App) {
-        if let Some(stop) = self.viewer.opening.take() {
-            stop.store(true, Ordering::Relaxed);
-        }
+        self.viewer.cancel_open();
         self.viewer.reset(w.as_deref_mut(), cx);
         if let Some(p) = self.preview.take() {
             cx.drop_image(p.image, w);
@@ -388,6 +410,48 @@ mod tests {
             let region = Region { x: 0, y: 0, w, h }.padded((20000, 20000));
             assert!(region.w >= w && region.h >= h && !oversized(region.w, region.h));
         }
+    }
+
+    #[test]
+    fn cancelling_keeps_one_decode_slot_and_only_the_latest_click() {
+        let mut viewer = Viewer::default();
+        for _ in 0..10 {
+            let current = viewer.begin();
+            viewer.queue("ignored", 1);
+            assert!(viewer.queued.is_none());
+            viewer.cancel_open();
+            viewer.queue("old", 2);
+            viewer.queue("new", 3);
+            assert!(current.load(Ordering::Relaxed));
+            assert!(Arc::ptr_eq(&current, viewer.opening.as_ref().unwrap()));
+            assert_eq!(viewer.finish_open(), Some(("new".into(), 3)));
+            assert!(viewer.opening.is_none());
+        }
+        viewer.begin();
+        viewer.cancel_open();
+        viewer.queue("dismissed", 4);
+        viewer.cancel_open();
+        assert!(viewer.finish_open().is_none());
+    }
+
+    #[test]
+    fn compatibility_conversion_can_stop_between_rows() {
+        let data =
+            image::RgbaImage::from_raw(1, 3, vec![255, 0, 0, 128, 42, 14, 35, 0, 1, 2, 3, 255])
+                .unwrap();
+        let calls = std::cell::Cell::new(0);
+        assert!(
+            opaque_bgra(data.clone(), || {
+                calls.set(calls.get() + 1);
+                calls.get() >= 2
+            })
+            .is_err()
+        );
+        assert_eq!(calls.get(), 2);
+        assert_eq!(
+            opaque_bgra(data, || false).unwrap().into_raw(),
+            [127, 127, 255, 255, 255, 255, 255, 255, 3, 2, 1, 255]
+        );
     }
 
     #[test]

@@ -1,10 +1,63 @@
 //! A physical-pixel crop for the history viewer. PNG rows above the viewport
 //! must still be inflated, but only the requested pixels survive the read.
-use super::{Item, thumbnail::png_bgr};
+use super::{
+    Item,
+    thumbnail::{ReadIssue, png_bgr},
+};
 
 impl Item {
     pub const PREVIEW_REGION_EDGE: u32 = 8192;
     pub const PREVIEW_REGION_PIXELS: u32 = 12_000_000;
+
+    /// Ok(None) is reserved for formats handled by the full-image codec.
+    /// Never re-decode a damaged or cancelled request through that fallback.
+    pub fn preview_native(
+        &self,
+        cancelled: impl Fn() -> bool,
+    ) -> Result<Option<Vec<u8>>, &'static str> {
+        const BAD: &str = "图片解码失败";
+        let check = || {
+            if cancelled() {
+                Err("已取消")
+            } else {
+                Ok(())
+            }
+        };
+        check()?;
+        let pixels = self.width.checked_mul(self.height).ok_or(BAD)?;
+        if !(1..=Self::PREVIEW_REGION_PIXELS).contains(&pixels)
+            || self.width.max(self.height) > Self::PREVIEW_REGION_EDGE
+        {
+            return Err(BAD);
+        }
+        let mut reader = match self.open_rows(true) {
+            Ok(reader) => reader,
+            Err(ReadIssue::Incompatible) => {
+                check()?;
+                return Ok(None);
+            }
+            Err(ReadIssue::Invalid) => return Err(BAD),
+        };
+        let mut bgra = Vec::new();
+        let channels = reader.channels;
+        for y in 0..self.height {
+            check()?;
+            let row = reader.next().ok_or(BAD)?;
+            if y == 0 {
+                check()?;
+                bgra.try_reserve_exact(pixels as usize * 4)
+                    .map_err(|_| BAD)?;
+            }
+            for pixel in row.chunks_exact(channels) {
+                let [b, g, r] = png_bgr(pixel);
+                bgra.extend([b, g, r, 255]);
+            }
+        }
+        check()?;
+        reader.finish(self, true).ok_or(BAD)?;
+        check()?;
+        Ok(Some(bgra))
+    }
 
     /// Read exactly this rectangle in original pixels, as opaque top-down BGRA.
     pub fn preview_region(
@@ -47,6 +100,61 @@ impl Item {
 mod tests {
     use super::super::{save, thumbnail::PngFixture};
     use std::cell::Cell;
+
+    #[test]
+    fn native_preview_checks_every_row_and_preserves_white_matte() {
+        let mut png = Vec::new();
+        let pixels = [7, 11, 39, 255, 23, 84, 51, 0, 255, 0, 0, 128].repeat(100);
+        save::encode_frame((3, 100, &pixels), true, true, &mut png).unwrap();
+        let sample = PngFixture::new(3, 100, &png);
+        let item = &sample.item;
+        let full = item.preview_native(|| false).unwrap().unwrap();
+        assert_eq!(
+            full,
+            [7, 11, 39, 255, 255, 255, 255, 255, 255, 127, 127, 255].repeat(100)
+        );
+        assert_eq!(item.preview_region(0, 0, 3, 100, || false).unwrap(), full);
+        for at in [1, 13, 93, 104] {
+            let calls = Cell::new(0);
+            assert_eq!(
+                item.preview_native(|| {
+                    calls.set(calls.get() + 1);
+                    calls.get() == at
+                }),
+                Err("已取消")
+            );
+            assert_eq!(calls.get(), at);
+        }
+        std::fs::write(&sample.path, &png[..png.len() - 5]).unwrap();
+        assert!(item.preview_native(|| false).is_err());
+    }
+
+    #[test]
+    fn native_preview_distinguishes_special_depth_from_broken_png() {
+        for depth in [png::BitDepth::Eight, png::BitDepth::Sixteen] {
+            let mut png = vec![];
+            {
+                let mut encoder = png::Encoder::new(&mut png, 1, 1);
+                encoder.set_color(png::ColorType::Grayscale);
+                encoder.set_depth(depth);
+                let mut writer = encoder.write_header().unwrap();
+                let data = if depth == png::BitDepth::Eight {
+                    &[73][..]
+                } else {
+                    &[73, 89][..]
+                };
+                writer.write_image_data(data).unwrap();
+            }
+            let sample = PngFixture::new(1, 1, &png);
+            let native = sample.item.preview_native(|| false).unwrap();
+            assert_eq!(
+                native,
+                (depth == png::BitDepth::Eight).then(|| vec![73, 73, 73, 255])
+            );
+        }
+        let bad = PngFixture::new(1, 1, &[0; 64]);
+        assert!(bad.item.preview_native(|| false).is_err());
+    }
 
     #[test]
     fn region_matches_source_pixels_and_flattens_alpha() {

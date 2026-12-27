@@ -14,6 +14,11 @@ pub(super) struct Expanded {
     path: std::path::PathBuf,
 }
 
+pub(super) enum ReadIssue {
+    Incompatible,
+    Invalid,
+}
+
 impl Expanded {
     pub(super) fn next(&mut self) -> Option<&[u8]> {
         let row = self.reader.next_row().ok()??.data();
@@ -296,21 +301,26 @@ impl Item {
     }
 
     pub(super) fn expanded(&self) -> Option<Expanded> {
+        self.open_rows(false).ok()
+    }
+
+    pub(super) fn open_rows(&self, native: bool) -> Result<Expanded, ReadIssue> {
+        use ReadIssue::{Incompatible, Invalid};
         if self.damaged
             || self.bytes > 140 * 1024 * 1024
             || self.width > 262_144
             || u64::from(self.width) * u64::from(self.height) > 33_554_432
         {
-            return None;
+            return Err(Invalid);
         }
-        let path = self.path("png").ok()?;
+        let path = self.path("png").map_err(|_| Invalid)?;
         let file = fs::File::options()
             .read(true)
             .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
             .open(&path)
-            .ok()?;
-        if Identity::read(&file, false).ok()? != (self.bytes, self.file) {
-            return None;
+            .map_err(|_| Invalid)?;
+        if Identity::read(&file, false).map_err(|_| Invalid)? != (self.bytes, self.file) {
+            return Err(Invalid);
         }
         let mut decoder = png::Decoder::new_with_limits(
             io::BufReader::new(file),
@@ -321,20 +331,24 @@ impl Item {
         decoder.set_ignore_text_chunk(true);
         decoder.set_ignore_iccp_chunk(true);
         decoder.set_transformations(png::Transformations::normalize_to_color8());
-        let header = decoder.read_header_info().ok()?;
-        if header.width != self.width || header.height != self.height || header.interlaced {
-            return None;
+        let header = decoder.read_header_info().map_err(|_| Invalid)?;
+        if header.width != self.width || header.height != self.height {
+            return Err(Invalid);
         }
-        let reader = decoder.read_info().ok()?;
+        // Preserve the full viewer's former 16-bit conversion and Adam7 support.
+        if header.interlaced || (native && header.bit_depth == png::BitDepth::Sixteen) {
+            return Err(Incompatible);
+        }
+        let reader = decoder.read_info().map_err(|_| Invalid)?;
         let (color, depth) = reader.output_color_type();
         if reader.info().animation_control.is_some()
             || depth != png::BitDepth::Eight
             || color == png::ColorType::Indexed
         {
-            return None;
+            return Err(Incompatible);
         }
         let channels = color.samples();
-        Some(Expanded {
+        Ok(Expanded {
             reader,
             channels,
             bytes: self.width as usize * channels,
