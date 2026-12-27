@@ -56,6 +56,16 @@ impl FrameSource {
         Self::locked(&valid_media_path(target)?).map(|(id, _)| id)
     }
 
+    /// Keep the analyzed file stable until the preview has acquired its
+    /// own guard, or until the proposed edits have been applied.
+    pub fn hold_if_current(self, target: &str) -> Result<impl Send + use<>, &'static str> {
+        let (actual, file) = Self::locked(&valid_media_path(target)?)?;
+        if self != actual {
+            return Err(CHANGED);
+        }
+        Ok(file)
+    }
+
     pub fn at(self, time: u64) -> FramePoint {
         FramePoint {
             source: self,

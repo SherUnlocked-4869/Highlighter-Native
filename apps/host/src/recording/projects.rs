@@ -8,6 +8,8 @@ mod audio_tests;
 mod storage_tests;
 mod store;
 mod frames;
+mod pauses;
+pub use pauses::{PauseCandidates, PauseInput, suggest_quiet_stills};
 mod steps;
 mod export_checks;
 pub use steps::{StepExport, StepProof, StepSpec};
@@ -1317,22 +1319,12 @@ fn parse_intervals(stderr: &str, duration_ms: u64, from: &str, to: &str) -> Vec<
 
 // Match the no-event-track path of the original editor. Only the source
 // soundtrack is examined; muting a track in the editor is not evidence of silence.
-fn silent_pauses(log: &str, duration: u64) -> Vec<IdleSuggestion> {
-    let mut merged: Vec<IdleSuggestion> = Vec::new();
-    for span in parse_intervals(log, duration, "silence_start:", "silence_end:") {
-        if span.end_ms.saturating_sub(span.start_ms) < 700 {
-            continue;
-        }
-        if let Some(prev) = merged.last_mut()
-            && span.start_ms.saturating_sub(prev.end_ms) <= 250
-        {
-            prev.end_ms = prev.end_ms.max(span.end_ms);
-        } else {
-            merged.push(span);
-        }
-    }
-    merged
+fn silent_pauses(raw: Vec<IdleSuggestion>) -> Vec<IdleSuggestion> {
+    // Never bridge a short audible gap. Each separate detection keeps its
+    // own word-boundary padding, even for a one millisecond cue.
+    raw
         .into_iter()
+        .filter(|span| span.end_ms.saturating_sub(span.start_ms) >= 700)
         .filter_map(|span| {
             let start_ms = span.start_ms.saturating_add(180);
             let end_ms = span.end_ms.saturating_sub(180);
@@ -1350,7 +1342,26 @@ pub fn suggest_idle_segments(
     audio: bool,
     cancel: &AtomicBool,
 ) -> Result<Vec<IdleSuggestion>, &'static str> {
+    let raw = detect_intervals(target, duration, audio, cancel)?;
+    if audio {
+        return Ok(silent_pauses(raw));
+    }
+    Ok(raw.into_iter()
+        .filter(|s| s.end_ms.saturating_sub(s.start_ms) >= 2000)
+        .take(60)
+        .collect())
+}
+
+fn detect_intervals(
+    target: &str,
+    duration: u64,
+    audio: bool,
+    cancel: &AtomicBool,
+) -> Result<Vec<IdleSuggestion>, &'static str> {
     const LIMIT: u64 = 4 * 1024 * 1024;
+    if cancel.load(Ordering::Acquire) {
+        return Err("已取消分析");
+    }
     let path = valid_media_path(target)?;
     let ffmpeg = media_ffmpeg()?;
     let filter = if audio {
@@ -1442,14 +1453,11 @@ pub fn suggest_idle_segments(
         return Err("无法分析空闲片段");
     }
     let log = String::from_utf8_lossy(&bytes);
-    if audio {
-        return Ok(silent_pauses(&log, duration));
-    }
-    Ok(parse_freezedetect(&log, duration)
-        .into_iter()
-        .filter(|s| s.end_ms.saturating_sub(s.start_ms) >= 2000)
-        .take(60)
-        .collect())
+    Ok(if audio {
+        parse_intervals(&log, duration, "silence_start:", "silence_end:")
+    } else {
+        parse_freezedetect(&log, duration)
+    })
 }
 
 /// Legacy files have no stored duration or track metadata.
