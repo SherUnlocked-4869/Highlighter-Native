@@ -7,11 +7,21 @@ use std::ops::Range;
 static DATES: LazyLock<Regex> = LazyLock::new(|| Regex::new(CALENDAR_DAY).unwrap());
 static ZONE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(concat!(
-        r"(?i-u:UTC|GMT|[ECMP][SD]T|[0-9]Z)|[时時][区區]|北京[时時][间間]",
-        r"|[0-9][ \t]*[+−-][0-9]{2}:?[0-9]{2}",
+        r"(?:^|[^a-zA-Z])(?i-u:UTC|GMT|[ECMP][SD]T|CEST|CET|EEST|EET|JST|KST|HKT|IST|BST|AEST|AEDT)(?:$|[^a-zA-Z])",
+        r"|[0-9][ \t]*[Zz](?:$|[^a-zA-Z])|[时時][区區]|北京[时時][间間]",
+        r"|[0-9][ \t]*[+−][0-9]{2}:?[0-9]{2}",
+        r"|[0-9][ \t]*-(?:0[0-9]|1[0-4]):?[0-9]{2}",
     ))
     .unwrap()
 });
+
+// Reuse the same conservative exclusion for local outage suggestions and for
+// matching a model's proposed minute. Never resolve an ambiguous abbreviation
+// using this computer's clock. Spaces around a dash distinguish a local range.
+pub(super) fn zoned(text: &str) -> bool {
+    ZONE.is_match(text)
+}
+
 static RELATIVE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(OFFSET.as_str().trim_start_matches('^')).unwrap());
 
@@ -87,7 +97,7 @@ impl TimeEvidence {
     }
 
     fn scan(&mut self, line: usize, text: &str) {
-        if ZONE.is_match(text) {
+        if zoned(text) {
             return;
         }
         let today = day(self.at);
@@ -204,5 +214,24 @@ mod tests {
         assert!(proof.matches(&t, false).unwrap().1.is_empty());
         assert_eq!(proof.matches(&t, true).unwrap().1.len(), 1);
         assert_eq!(proof.minutes[&at("2032-02-28 19:00")][0].line, 2);
+    }
+
+    #[test]
+    fn named_zones_do_not_become_local_matches_and_an_evening_range_is_not_an_offset() {
+        for zone in ["PDT", "JST", "CET", "CST", "Z", "-08:00", "+0800"] {
+            assert!(zoned(&format!("明日 12:00 {zone}")));
+        }
+        let t = Task {
+            id: 4,
+            due: Some(at("2032-02-28 18:00")),
+            ..Default::default()
+        };
+        let proof = TimeEvidence::new(
+            "今日 17:00-18:00 停服",
+            at("2032-02-28 16:00"),
+            &[t.clone()],
+            &HashSet::new(),
+        );
+        assert_eq!(proof.matches(&t, false).unwrap().1.len(), 1);
     }
 }

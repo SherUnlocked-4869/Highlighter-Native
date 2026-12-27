@@ -89,7 +89,7 @@ fn subject(prefix: &str) -> &str {
 }
 
 pub(crate) fn outage_drafts(text: &str, at: i64) -> Option<Vec<Task>> {
-    if text.chars().count() > 2048 || EXCLUDE.is_match(text) {
+    if text.chars().count() > 2048 || EXCLUDE.is_match(text) || times::zoned(text) {
         return None;
     }
     let impact = OUTAGE.find(text)?;
@@ -203,6 +203,8 @@ mod tests {
             "今日17点至12点，系统不可用",
             "今日27点至明日12点，系统不可用",
             "今日17点至明日12点 UTC，系统不可用",
+            "今日17点至明日12点 CST，系统不可用",
+            "今日17:00 至 明日12:00 JST，系统不可用",
             "今天至明天停服",
             "今天17点至18点，明天9点至12点，系统不可用",
             "今天17点至18点、20点至21点，系统不可用",
