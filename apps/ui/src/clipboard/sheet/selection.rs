@@ -87,6 +87,19 @@ impl Sheet {
         drag.edge = Some(now);
         true
     }
+
+    // Selection actions are hidden throughout a drag. Even releasing on the
+    // last painted character (or losing mouse-up) changes their visibility.
+    fn end_drag(&mut self, release: Option<(Position, &gpui::ScrollHandle)>) -> bool {
+        if self.drag.is_none() {
+            return false;
+        }
+        if let Some((position, scroll)) = release {
+            self.extend(position, scroll, true);
+        }
+        self.drag = None;
+        true
+    }
 }
 
 impl Panel {
@@ -96,9 +109,12 @@ impl Panel {
         _: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if e.pressed_button != Some(MouseButton::Left) {
-            self.sheet.drag = None;
-        } else if self.sheet.extend(e.position, &self.nav.scroll, false) {
+        let changed = if e.pressed_button == Some(MouseButton::Left) {
+            self.sheet.extend(e.position, &self.nav.scroll, false)
+        } else {
+            self.sheet.end_drag(None)
+        };
+        if changed {
             cx.notify();
         }
     }
@@ -109,10 +125,9 @@ impl Panel {
         _: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.sheet.extend(e.position, &self.nav.scroll, true) {
+        if self.sheet.end_drag(Some((e.position, &self.nav.scroll))) {
             cx.notify();
         }
-        self.sheet.drag = None;
     }
 
     // Re-hit the newly painted text as each scroll step changes its origin.
@@ -121,7 +136,9 @@ impl Panel {
         if self.sheet.drag.as_ref().is_some_and(|d| d.edge.is_some()) {
             cx.on_next_frame(w, |this, w, cx| {
                 if !w.is_window_active() {
-                    this.sheet.drag = None;
+                    if this.sheet.end_drag(None) {
+                        cx.notify();
+                    }
                 } else if let Some(pointer) = this
                     .sheet
                     .drag
@@ -134,5 +151,31 @@ impl Panel {
                 }
             });
         }
+    }
+}
+
+#[test]
+fn ending_a_drag_reveals_the_existing_selection_once_even_when_mouse_up_was_lost() {
+    let scroll = gpui::ScrollHandle::new();
+    let pointer = gpui::point(px(14.), px(10.));
+    for release in [Some((pointer, &scroll)), None] {
+        let mut sheet = Sheet {
+            text: "1798741800".into(),
+            caret: 10,
+            drag: Some(Drag {
+                // No new layout or caret movement since the double-click.
+                layout: Cell::new(None),
+                pointer,
+                origin: 0..10,
+                unit: Unit::Word,
+                edge: None,
+            }),
+            ..Default::default()
+        };
+        assert!(sheet.task_text().is_err());
+        assert!(sheet.end_drag(release));
+        assert_eq!(sheet.range(), 0..10);
+        assert_eq!(sheet.task_text(), Ok("1798741800"));
+        assert!(!sheet.end_drag(release));
     }
 }
