@@ -71,6 +71,27 @@ const SETTINGS: Directory = &[
     ]),
 ];
 
+#[test]
+fn directory_matches_route_ownership_and_resolves_links() {
+    let mut routes = std::collections::HashSet::new();
+    for (settings, directory) in [(false, MAIN), (true, SETTINGS)] {
+        for entry in directory.iter().flat_map(|(_, items)| items.iter()) {
+            if let Page(route) = entry.target {
+                assert!(routes.insert(route), "duplicate page: {}", entry.label);
+                assert_eq!(route.settings(), settings, "{}", entry.label);
+                assert_eq!(route.label(), entry.label);
+            }
+        }
+    }
+    for (route, label, anchor) in settings_links() {
+        assert!(routes.contains(&route) && !anchor.is_empty(), "{label}");
+    }
+    assert!(routes.contains(&Route(BATTERY_PAGE, 0)));
+    assert!(!Route(BATTERY_PAGE, 0).settings());
+    assert!(routes.contains(&Route(4, 0)) && Route(4, 0).settings());
+    assert!(routes.contains(&Route(PROXY_PAGE, 0)) && Route(PROXY_PAGE, 0).settings());
+}
+
 pub(super) fn pages() -> impl Iterator<Item = (Route, &'static str)> {
     MAIN.iter().chain(SETTINGS).flat_map(|(_, group)| group.iter()).filter_map(|entry| {
         if let Page(route) = entry.target { Some((route, entry.label)) } else { None }
