@@ -62,6 +62,11 @@ fn row(c: &Canvas, p: &paragraphs::Paragraph) -> Row {
         edited: !p.skipped && p.edited,
         busy: p.busy,
         restorable: !p.skipped && p.manual.is_some() && !p.edited,
+        audit: if p.busy || p.skipped || p.missing() {
+            None
+        } else {
+            p.audit.clone()
+        },
     }
 }
 
@@ -467,17 +472,22 @@ fn revise(hwnd: HWND, index: usize, text: Option<String>) {
         let Some(t) = &mut c.editor.recognition.translated else {
             return;
         };
-        let Some(p) = t.paragraphs.get(index).filter(|p| !p.busy && !p.skipped) else {
+        if !t
+            .paragraphs
+            .get(index)
+            .is_some_and(|p| !p.busy && !p.skipped)
+        {
             return;
-        };
-        let Some(value) = text.or_else(|| p.manual.clone()) else {
-            return;
-        };
-        if value.encode_utf16().count() <= 24_000 {
-            saved = t.revise(index, value.trim(), true);
-            if saved {
-                c.editor.recognition.translation_issue = None;
+        }
+        saved = match text {
+            Some(value) if value.encode_utf16().count() <= 24_000 => {
+                t.revise(index, value.trim(), true)
             }
+            Some(_) => false,
+            None => t.restore_edit(index),
+        };
+        if saved {
+            c.editor.recognition.translation_issue = None;
         }
     });
     if saved {

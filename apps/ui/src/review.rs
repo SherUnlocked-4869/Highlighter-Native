@@ -12,6 +12,7 @@ use windows_sys::Win32::{
     System::DataExchange::GetClipboardSequenceNumber,
     UI::WindowsAndMessaging::*,
 };
+mod audit;
 mod batch;
 pub(crate) mod image_translation;
 mod layout;
@@ -327,6 +328,7 @@ pub(super) fn launch() {
                     edit: None,
                     status: error.unwrap_or_default(),
                     batch: batch::Batch::default(),
+                    checks: audit::Checks::default(),
                     font: resume.map_or(16, |s| s.font.clamp(14, 26)),
                     source: resume.is_some_and(|s| s.source),
                     pending_scroll: false,
@@ -378,6 +380,7 @@ struct Review {
     edit: Option<Edit>,
     status: String,
     batch: batch::Batch,
+    checks: audit::Checks,
     font: u8,
     source: bool,
     pending_scroll: bool,
@@ -406,6 +409,8 @@ enum Op {
     Resume,
     RetryMissing,
     NextMissing,
+    NextAudit,
+    IgnoreAudit,
     ToggleSource,
     Font(i8),
     Copy(CopyMode),
@@ -528,6 +533,7 @@ impl Review {
             }
             Update::Rows { items, error } if !items.is_empty() && items.len() <= 2048 => {
                 self.pending_scroll = false;
+                self.checks.refresh(&self.items, &items);
                 self.batch.refresh(&items, error.is_none());
                 let mut top = self.list.logical_scroll_top();
                 let anchor = self.items.get(top.item_ix).map(|r| r.id);
@@ -572,6 +578,7 @@ impl Review {
                 {
                     self.selection.clear();
                 }
+                self.checks.changed(id);
                 self.items[i] = item;
                 self.batch.refresh(&self.items, error.is_none());
                 if checks == batch::visible(&self.items) {
@@ -813,6 +820,17 @@ impl Review {
                     self.reveal(next);
                 }
             }
+            Op::NextAudit if !editing => {
+                if let Some(next) = self.checks.next(&self.items, id) {
+                    self.selection.clear();
+                    self.focus_row(next, w, cx);
+                    self.reveal(next);
+                }
+            }
+            Op::IgnoreAudit if !editing && self.checks.flagged(item) => {
+                self.checks.ignore(item);
+                self.list.remeasure_items(i..i + 1);
+            }
             Op::Restore if can_change && !item.skipped && item.restorable => {
                 self.batch.pending = self.submit(Request::Restore(id));
             }
@@ -893,6 +911,7 @@ mod tests {
             skipped: false,
             edited: false,
             restorable: false,
+            audit: None,
         }
     }
 

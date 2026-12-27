@@ -17,6 +17,9 @@ pub(super) struct Paragraph {
     pub source: String,
     pub translated: Vec<u16>,
     pub manual: Option<String>,
+    pending_audit: Option<crate::comparison::audit::Input>,
+    pub audit: Option<crate::comparison::audit::Audit>,
+    manual_audit: Option<crate::comparison::audit::Audit>,
     pub edited: bool,
     pub busy: bool,
     pub skipped: bool,
@@ -221,6 +224,9 @@ fn groups(lines: &[Line], order: &[usize]) -> Vec<Paragraph> {
             source: String::new(),
             translated: Vec::new(),
             manual: None,
+            pending_audit: None,
+            audit: None,
+            manual_audit: None,
             edited: false,
             busy: false,
             skipped: false,
@@ -518,6 +524,20 @@ impl Translation {
         }
         let reselecting = self.scope.is_some();
         for p in &mut self.paragraphs {
+            // A retained translation or manual edit may belong to a different
+            // approved passage, even when its OCR id never changed.
+            let id = p.lines[0];
+            if !approved.contains(&id)
+                || self
+                    .scope
+                    .as_ref()
+                    .is_some_and(|s| !s.approved.contains(&id))
+                || self.scope.as_ref().and_then(|s| s.corrections.get(&id)) != corrections.get(&id)
+            {
+                p.audit = None;
+                p.manual_audit = None;
+            }
+            p.pending_audit = None;
             // Unchecked translations may stay on the screen, but they are
             // excluded from every request, context window and automatic retry.
             p.skipped = !approved.contains(&p.lines[0])
@@ -568,6 +588,29 @@ impl Translation {
                 .is_some_and(|p| !p.translated.is_empty())
     }
 
+    fn audit_input(&self, index: usize) -> Option<crate::comparison::audit::Input> {
+        let input = self.permitted_text(index)?;
+        crate::comparison::audit::Input::new(
+            input,
+            self.correction(self.paragraphs[index].lines[0]).is_some(),
+        )
+    }
+
+    // Called for non-empty outgoing spans only, alongside the request. An
+    // unsuccessful request never binds this input to an older translation.
+    pub fn audit_sent(&mut self, index: usize) {
+        let pending = self.audit_input(index);
+        if let Some(p) = self.paragraphs.get_mut(index) {
+            p.pending_audit = pending;
+        }
+    }
+
+    pub fn discard_pending_audits(&mut self) {
+        for p in &mut self.paragraphs {
+            p.pending_audit = None;
+        }
+    }
+
     pub fn eligible(&self) -> usize {
         self.paragraphs
             .iter()
@@ -609,6 +652,7 @@ impl Translation {
                 && p.skipped != skipped
             {
                 p.skipped = skipped;
+                p.pending_audit = None;
                 changed = true;
             }
         }
@@ -652,13 +696,41 @@ impl Translation {
         if total > Self::MAX {
             return false;
         }
+        let audit = if manual {
+            self.paragraphs[index]
+                .audit
+                .as_ref()
+                .and_then(|_| self.audit_input(index))
+        } else {
+            self.paragraphs[index].pending_audit.take()
+        }
+        .and_then(|input| input.check(value));
         let p = &mut self.paragraphs[index];
         if manual {
             p.manual = Some(value.to_owned());
+            p.manual_audit = audit.clone();
         }
+        p.audit = audit;
         p.edited = manual;
         p.translated = value.encode_utf16().collect();
         self.rebuild();
+        true
+    }
+
+    pub fn restore_edit(&mut self, index: usize) -> bool {
+        let Some(p) = self.paragraphs.get(index).filter(|p| !p.busy && !p.skipped) else {
+            return false;
+        };
+        let Some(value) = p.manual.clone() else {
+            return false;
+        };
+        let saved = p.manual_audit.clone();
+        if !self.revise(index, &value, true) {
+            return false;
+        }
+        let p = &mut self.paragraphs[index];
+        p.manual_audit = saved.clone();
+        p.audit = saved;
         true
     }
 
@@ -693,6 +765,7 @@ impl Translation {
             let extra = text.encode_utf16().count().saturating_sub(p.reserve());
             if extra <= free {
                 free -= extra;
+                p.audit = p.pending_audit.take().and_then(|input| input.check(&text));
                 p.translated = text.encode_utf16().collect();
                 p.edited = false;
             }

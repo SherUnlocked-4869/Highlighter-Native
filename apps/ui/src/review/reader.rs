@@ -148,6 +148,11 @@ impl Review {
     pub(super) fn progress(&self, owner: &WeakEntity<Self>, palette: Palette) -> gpui::Div {
         let id = self.active;
         let count = totals(&self.items);
+        let flagged = self
+            .items
+            .iter()
+            .filter(|row| self.checks.flagged(row))
+            .count();
         let all = self.items.len() - count.skipped;
         let (done, lost) = (count.translated, count.missing);
         let summary = tr_format!(
@@ -163,6 +168,25 @@ impl Review {
             .text_size(px(13.))
             .text_color(palette.muted)
             .when(all > 0, |v| v.child(summary))
+            .when(flagged > 0 && self.edit.is_none(), |v| {
+                let owner = owner.clone();
+                v.child(
+                    div()
+                        .id("review-next-audit")
+                        .role(Role::Button)
+                        .text_color(palette.danger)
+                        .underline()
+                        .cursor_pointer()
+                        .child(tr_format!(
+                            "待复核 {flagged} · 下一处",
+                            "Review {flagged} · Next",
+                            "待複核 {flagged} · 下一處"
+                        ))
+                        .on_click(move |_, w, cx| {
+                            let _ = owner.update(cx, |this, cx| this.act(id, Op::NextAudit, w, cx));
+                        }),
+                )
+            })
             .when(count.skipped > 0 && count.busy == 0, |v| {
                 let n = count.skipped;
                 v.child(tr_format!("已跳过 {n} 段", "{n} skipped", "已跳過 {n} 段"))
@@ -468,6 +492,43 @@ impl Review {
                     "已编辑"
                 },
             )));
+        }
+        if let Some(hint) = self.checks.hint(row) {
+            let flagged = self.checks.flagged(row);
+            body = body.child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .gap(px(6.))
+                    .w_full()
+                    .text_size(px(12.))
+                    .line_height(px(18.))
+                    .text_color(if flagged { p.danger } else { source_color })
+                    .child(div().min_w_0().child(hint))
+                    .when(flagged && self.edit.is_none(), |v| {
+                        let owner = owner.clone();
+                        v.child(
+                            div()
+                                .id(("ignore-audit", id))
+                                .role(Role::Button)
+                                .text_color(p.accent)
+                                .underline()
+                                .cursor_pointer()
+                                .child(platform_win::locale::pick(
+                                    "忽略本次",
+                                    "Dismiss",
+                                    "忽略本次",
+                                ))
+                                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                                .on_click(move |_, w, cx| {
+                                    let _ = owner.update(cx, |this, cx| {
+                                        this.act(id, Op::IgnoreAudit, w, cx)
+                                    });
+                                }),
+                        )
+                    }),
+            );
         }
         let display = if row.skipped {
             &row.source

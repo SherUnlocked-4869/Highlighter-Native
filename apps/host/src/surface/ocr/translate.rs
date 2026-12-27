@@ -84,9 +84,10 @@ fn translate(
     if cancelled.load(Ordering::Acquire) {
         return Err(FAILED);
     }
-    let (plan, initial) = paragraphs::Plan::new(source, supplements);
-    emit(Event::Begin(initial));
+    let (plan, mut initial) = paragraphs::Plan::new(source, supplements);
     let ranges = plan.ranges.into_iter().enumerate().collect::<Vec<_>>();
+    remember_inputs(&mut initial, &ranges);
+    emit(Event::Begin(initial));
     run(
         &plan.segments,
         &ranges,
@@ -99,6 +100,14 @@ fn translate(
 }
 
 type Span = (usize, std::ops::Range<usize>);
+
+fn remember_inputs(t: &mut paragraphs::Translation, ranges: &[Span]) {
+    for (index, range) in ranges {
+        if !range.is_empty() {
+            t.audit_sent(*index);
+        }
+    }
+}
 
 // A stable paragraph index may own multiple fragments spanning batches.
 // Publish each whole paragraph once, even if a later request fails.
@@ -222,7 +231,11 @@ pub(super) fn start(hwnd: HWND, id: u64) {
     unsafe { InvalidateRect(hwnd, null_mut(), 0) };
 }
 
-pub(super) fn start_selected(hwnd: HWND, id: u64, t: paragraphs::Translation) -> Result<(), Fault> {
+pub(super) fn start_selected(
+    hwnd: HWND,
+    id: u64,
+    mut t: paragraphs::Translation,
+) -> Result<(), Fault> {
     allowed(true)?;
     let target = t.destination().cloned().ok_or(FAILED)?;
     let indices = confirmed(&t);
@@ -234,6 +247,7 @@ pub(super) fn start_selected(hwnd: HWND, id: u64, t: paragraphs::Translation) ->
     {
         return Err("识别内容过长，已保留原文");
     }
+    remember_inputs(&mut t, &ranges);
     submit(hwnd, id, None, move |cancelled, emit| {
         Event::Finish(run(
             &segments,
@@ -355,6 +369,7 @@ fn start_retry(hwnd: HWND, id: u64, requested: Option<usize>) -> Result<(), Faul
     let retry = requested
         .map(Retry::One)
         .unwrap_or_else(|| Retry::Missing(indices.clone()));
+    let sent = ranges.clone();
     submit(hwnd, id, Some(retry), move |cancelled, emit| {
         let mut replacement = Vec::new();
         let outcome = run(
@@ -379,6 +394,7 @@ fn start_retry(hwnd: HWND, id: u64, requested: Option<usize>) -> Result<(), Faul
     update(hwnd, |c| {
         c.editor.recognition.translation_issue = None;
         if let Some(t) = c.editor.recognition.translated.as_mut() {
+            remember_inputs(t, &sent);
             for index in indices {
                 t.paragraphs[index].busy = true;
             }
@@ -472,6 +488,7 @@ fn clear_pending(view: &mut View) {
         view.show_translation = false;
     }
     if let Some(t) = &mut view.translated {
+        t.discard_pending_audits();
         for p in &mut t.paragraphs {
             p.busy = false;
         }
@@ -540,7 +557,8 @@ pub(super) fn poll() {
                     view.translating = false;
                     view.progress = None;
                     failure = result.err();
-                    if let Some(t) = &view.translated {
+                    if let Some(t) = &mut view.translated {
+                        t.discard_pending_audits();
                         if t.failed == t.eligible() {
                             failure = Some(failure.unwrap_or(FAILED));
                         } else if t.failed != 0 {
@@ -558,6 +576,7 @@ pub(super) fn poll() {
                         return;
                     };
                     failure = finish_retry(t, retry, result);
+                    t.discard_pending_audits();
                 }
             }
             view.translation_issue = failure;

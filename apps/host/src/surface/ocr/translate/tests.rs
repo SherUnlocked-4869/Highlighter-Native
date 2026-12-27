@@ -222,6 +222,81 @@ fn sample() -> paragraphs::Translation {
 }
 
 #[test]
+fn audit_uses_sent_correction_and_preserves_only_compatible_manual_edits() {
+    use crate::comparison::proofread::{Passage, Selection};
+    let mut t = paragraphs::Translation::grouped(
+        &[(
+            Area {
+                x: 0,
+                y: 0,
+                w: 200,
+                h: 20,
+            },
+            "150 {name}".encode_utf16().collect(),
+        )],
+        0,
+    );
+    let choose = |text: &str| Selection {
+        revision: 7,
+        items: vec![Passage {
+            id: 0,
+            text: text.to_owned(),
+        }],
+    };
+    let send = |t: &mut paragraphs::Translation| {
+        let (inputs, ranges) = retry_input(t, &confirmed(t));
+        remember_inputs(t, &ranges);
+        inputs
+    };
+    assert!(t.limit_to(choose("15 {name}"), recipient()));
+    assert_eq!(send(&mut t), ["15 {name}"]);
+    apply_progress(&mut t, None, 1, vec![(0, "{name} 15".into())]);
+    let matched = t.paragraphs[0].audit.as_ref().unwrap();
+    assert!(matched.corrected && !matched.differs());
+    assert!(t.revise(0, "150 {name}", true));
+    let issue = t.paragraphs[0].audit.clone().unwrap();
+    assert_eq!(issue.missing, [("15".into(), 1)]);
+    assert_eq!(issue.extra, [("150".into(), 1)]);
+    send(&mut t);
+    t.paragraphs[0].busy = true;
+    assert!(finish_retry(&mut t, &Retry::One(0), Ok(vec![(0, "15 {name}".into())])).is_none());
+    assert!(!t.paragraphs[0].audit.as_ref().unwrap().differs());
+    assert!(t.restore_edit(0));
+    assert_eq!(t.paragraphs[0].audit.as_ref(), Some(&issue));
+    assert!(t.limit_to(choose("16 {name}"), recipient()));
+    assert_eq!(send(&mut t), ["16 {name}"]);
+    t.paragraphs[0].busy = true;
+    assert!(finish_retry(&mut t, &Retry::One(0), Err(FAILED)).is_some());
+    assert_eq!(t.text, "150 {name}");
+    assert!(t.paragraphs[0].audit.is_none());
+    send(&mut t);
+    apply_progress(&mut t, None, 1, vec![(0, "16 {name}".into())]);
+    assert!(!t.paragraphs[0].audit.as_ref().unwrap().differs());
+    assert!(t.restore_edit(0));
+    assert!(t.paragraphs[0].audit.is_none());
+}
+
+#[test]
+fn audit_never_uses_skipped_or_unsubmitted_text() {
+    let mut t = sample();
+    remember_inputs(&mut t, &[(2, 0..1), (3, 1..1)]);
+    t.set_skipped(&[2], true);
+    apply_progress(&mut t, None, 2, vec![(2, "迟到".into()), (3, "3".into())]);
+    assert!(t.paragraphs[2].translated.is_empty());
+    assert!(t.paragraphs[2].audit.is_none() && t.paragraphs[3].audit.is_none());
+    t.set_skipped(&[2], false);
+    let (_, ranges) = retry_input(&t, &[2]);
+    remember_inputs(&mut t, &ranges);
+    apply_progress(&mut t, None, 1, vec![(2, "3".into())]);
+    let audit = t.paragraphs[2].audit.as_ref().unwrap();
+    assert!(!audit.corrected && audit.differs());
+    remember_inputs(&mut t, &[(3, 0..1)]);
+    t.discard_pending_audits();
+    assert!(t.revise(3, "3", false));
+    assert!(t.paragraphs[3].audit.is_none());
+}
+
+#[test]
 fn bulk_retry_excludes_manual_completed_and_inflight_paragraphs() {
     let mut t = sample();
     t.paragraphs[3].busy = true;

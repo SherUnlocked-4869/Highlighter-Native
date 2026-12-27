@@ -1,5 +1,6 @@
 //! A single review window owns both panes. The pipe carries text, paragraph
 //! bounds and a read-only child-local mapping handle, never image bytes.
+pub mod audit;
 pub mod image;
 use serde::{Deserialize, Serialize};
 use std::io::{self, Read, Write};
@@ -17,6 +18,8 @@ pub struct Row {
     pub busy: bool,
     pub edited: bool,
     pub restorable: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub audit: Option<audit::Audit>,
 }
 impl Row {
     pub fn missing(&self) -> bool {
@@ -132,7 +135,19 @@ mod tests {
             busy: false,
             edited: false,
             restorable: false,
+            audit: None,
         }
+    }
+
+    #[test]
+    fn older_rows_without_audit_remain_unchecked() {
+        let old = serde_json::json!({
+            "id": 14, "bounds": [0, 0, 10, 10], "kind": "body", "source": "100",
+            "translation": "10", "skipped": false, "busy": false, "edited": false,
+            "restorable": false
+        });
+        let row: Row = serde_json::from_value(old).unwrap();
+        assert!(row.audit.is_none());
     }
 
     #[test]
