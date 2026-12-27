@@ -1,5 +1,7 @@
 # 性能对照与历史记录
 
+[2026-12-27 用量账本修复与代码精简](optimization-20261227.md) · [28 个场景的中位数与 P95](optimization-20261227.csv)
+
 [工具栏对照图](../capture-toolbar/preview.jpg) · [主窗总览](../navigation-redesign/preview.png) · [分页面设计图](../navigation-redesign/) · [第二版设计图](../navigation-redesign/v2/)
 
 [早期 0.9.3 安装包路径和校验值](setup-093.csv)来自当时的交付记录。部分文件已不在本机。
