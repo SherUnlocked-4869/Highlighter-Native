@@ -101,11 +101,10 @@ mod tests {
             left -= size;
             h.next += 1;
             item.id = h.next;
-            h.bytes += item.cost;
-            h.items.push(item);
+            h.place(item);
         }
-        h.items.reverse();
         assert_eq!(h.bytes, MAX_BYTES);
+        assert_eq!(h.len(), n);
         h
     }
 
@@ -146,7 +145,8 @@ mod tests {
             h.pixels,
             h.items.iter().map(|i| i.id).collect::<Vec<_>>(),
         );
-        let text = Item::new(Content::Text("y".repeat(32768))).unwrap();
+        // One eligible row can cover RAM but not the reduced row budget.
+        let text = Item::new(Content::Text("y".repeat(16_384))).unwrap();
         assert!(h.store(text, |i| i.id != 2, "full", None).is_err());
         assert_eq!(
             before,
