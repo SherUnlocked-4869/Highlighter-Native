@@ -376,6 +376,7 @@ impl Usage {
 
     pub(super) fn leave(&mut self, cx: &mut Context<Self>) {
         self.visible = false;
+        self.jobs.leave();
         self.forget_page();
         self.heat_drag = None;
         self.heat_hover = None;

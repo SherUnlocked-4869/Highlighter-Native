@@ -16,6 +16,8 @@ mod detail;
 mod daily_scroll;
 #[path = "heatmap.rs"]
 mod heatmap;
+#[path = "transfers.rs"]
+mod transfers;
 #[path = "trend.rs"]
 mod trend;
 
@@ -349,7 +351,9 @@ impl Usage {
             let key = if status == husage::DetailStatus::Pending { "config.usage.dashboard.detail-pending" } else { "config.usage.dashboard.detail-partial" };
             root = root.child(div().text_size(px(12.)).text_color(muted()).child(u(key)));
         }
-        if let Some(message) = &self.message {
+        if let Some(note) = self.transfer_status(cx) {
+            root = root.child(note);
+        } else if let Some(message) = &self.message {
             root = root.child(div().text_size(px(11.5)).text_color(muted()).child(platform_win::locale::tr_error(message)));
         }
         let mut dashboard = div().flex().flex_col().gap(px(10.)).w_full().min_w_0();
@@ -1023,9 +1027,9 @@ impl Usage {
             .child(Self::price_input_cell(self.price_write.clone(), 76., errors.write))
             .child(Self::price_input_cell(self.price_output.clone(), 70., errors.output))
             .child(div().w(px(272.)).flex().gap(px(4.)).items_center()
-                .child(button("usage-price-save", u("config.usage.dashboard.price-save"), true, true)
+                .child(button("usage-price-save", u("config.usage.dashboard.price-save"), true, !self.jobs.busy())
                     .on_click(cx.listener(|this, _, w, cx| this.save_price_form(w, cx))))
-                .child(button("usage-price-cancel", tr("取消").to_owned(), false, true)
+                .child(button("usage-price-cancel", tr("取消").to_owned(), false, !self.jobs.busy())
                     .on_click(cx.listener(|this, _, _, cx| this.cancel_price_form(cx)))))
     }
 
@@ -1280,112 +1284,7 @@ impl Usage {
         wrapper.child(self.folded_prices.panel(Some(inner), jump))
     }
 }
-fn dialog_path(w: &mut Window, open: bool, title: &str, ext: &str, suggested: &str) -> Result<Option<std::path::PathBuf>, String> {
-    use std::os::windows::ffi::OsStringExt;
-    use windows_sys::Win32::UI::Controls::Dialogs::*;
-    let owner = handle(w).unwrap_or(std::ptr::null_mut());
-    let mut path = vec![0u16; 32768];
-    let suggested = platform_win::wide(suggested);
-    let count = suggested.len().min(path.len());
-    path[..count].copy_from_slice(&suggested[..count]);
-    let title = platform_win::wide(title);
-    let filter = platform_win::wide(&format!("{}\0*.{ext}\0\0", title_to_filter(ext)));
-    let ext = platform_win::wide(ext);
-    let mut dialog = OPENFILENAMEW {
-        lStructSize: std::mem::size_of::<OPENFILENAMEW>() as u32,
-        hwndOwner: owner,
-        lpstrTitle: title.as_ptr(), lpstrFilter: filter.as_ptr(),
-        lpstrFile: path.as_mut_ptr(), nMaxFile: path.len() as u32,
-        lpstrDefExt: ext.as_ptr(),
-        Flags: OFN_EXPLORER | OFN_NOCHANGEDIR | if open { OFN_FILEMUSTEXIST } else { OFN_PATHMUSTEXIST | OFN_OVERWRITEPROMPT },
-        ..Default::default()
-    };
-    let result = unsafe { if open { GetOpenFileNameW(&mut dialog) } else { GetSaveFileNameW(&mut dialog) } };
-    if result == 0 {
-        return if unsafe { CommDlgExtendedError() } == 0 { Ok(None) } else { Err(u("无法打开文件对话框").to_owned()) };
-    }
-    let n = path.iter().position(|&v| v == 0).ok_or_else(|| u("无效的文件名").to_owned())?;
-    Ok(Some(std::path::PathBuf::from(std::ffi::OsString::from_wide(&path[..n]))))
-}
-fn title_to_filter(ext: &str) -> String {
-    match ext { "json" => u("config.usage.dashboard.export-json-filter"), "csv" => u("config.usage.dashboard.export-csv-filter"), _ => ext.to_owned() }
-}
-
 impl Usage {
-    fn export_report(&mut self, w: &mut Window, cx: &mut Context<Self>, json: bool) {
-        let Some(store) = self.store.clone() else { return; };
-        let spec = match self.make_spec() { Ok(spec) => spec, Err(_) => { self.message = Some(u(RANGE_INVALID)); cx.notify(); return; } };
-        let data = match store.load() { Ok(data) => data, Err(error) => { self.message = Some(error.message().to_owned()); cx.notify(); return; } };
-        let report = match husage::exchange::build_report(&data, &spec, env!("CARGO_PKG_VERSION"), Self::now()) {
-            Ok(report) => report,
-            Err(error) => {
-                self.message = Some(error.message());
-                cx.notify();
-                return;
-            },
-        };
-        let ext = if json { "json" } else { "csv" };
-        let default_name = report.file_name(ext);
-        let owner_title = u("config.usage.dashboard.export-title");
-        let path = match dialog_path(w, false, &owner_title, ext, &default_name) { Ok(Some(path)) => path, Ok(None) => return, Err(error) => { self.message = Some(error); cx.notify(); return; } };
-        let text = if json { report.to_json() } else { report.to_csv() };
-        match std::fs::write(&path, text.as_bytes()) {
-            Ok(()) => {
-                let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or(default_name);
-                self.message = Some(uf("config.usage.dashboard.export-done", &[("file", name), ("rows", report.daily.len().to_string())]));
-            }
-            Err(_) => { self.message = Some(u("无法保存导出文件，请检查目标目录权限。")); }
-        }
-        cx.notify();
-    }
-
-    fn pick_import(&mut self, w: &mut Window, cx: &mut Context<Self>) {
-        let title = u("config.usage.dashboard.import-title");
-        let path = match dialog_path(w, true, &title, "json", "") { Ok(Some(path)) => path, Ok(None) => return, Err(error) => { self.message = Some(error); cx.notify(); return; } };
-        let meta = match std::fs::metadata(&path) { Ok(meta) => meta, Err(_) => { self.message = Some(u("config.usage.dashboard.import-read-failed")); cx.notify(); return; } };
-        if meta.len() > (husage::exchange::MAX_REPORT_BYTES * 3) as u64 {
-            let message = tr("导入的报告超过 8 MiB 上限。").to_owned();
-            self.import_preview = None; self.import_text = None;
-            self.import_error = Some(message.clone());
-            self.message = Some(message);
-            cx.notify(); return;
-        }
-        let bytes = match std::fs::read(&path) { Ok(bytes) => bytes, Err(_) => { self.message = Some(u("config.usage.dashboard.import-read-failed")); cx.notify(); return; } };
-        let text = match String::from_utf8(bytes) { Ok(text) => text, Err(_) => { self.import_preview = None; self.import_text = None; self.import_error = Some(u("config.usage.dashboard.import-invalid")); self.message = Some(u("config.usage.dashboard.import-invalid")); cx.notify(); return; } };
-        let Some(store) = self.store.clone() else { return; };
-        match husage::exchange::preview_import(&store, &text) {
-            Ok(preview) => { self.import_text = Some(text); self.import_preview = Some(preview); self.import_error = None; }
-            Err(error) => { let message = error.message(); self.import_preview = None; self.import_text = Some(text); self.import_error = Some(message); }
-        }
-        cx.notify();
-    }
-
-    fn confirm_import(&mut self, cx: &mut Context<Self>) {
-        let Some(text) = self.import_text.clone() else { return; };
-        let Some(store) = self.store.clone() else { return; };
-        match husage::exchange::commit_import(&store, &text, Self::now()) {
-            Ok(result) => {
-                if result.imported {
-                    self.message = Some(uf("config.usage.dashboard.import-done", &[("rows", result.total_rows.to_string())]));
-                } else if result.duplicate {
-                    self.message = Some(u("config.usage.dashboard.import-duplicate"));
-                } else {
-                    self.message = Some(u("config.usage.dashboard.import-overlap"));
-                }
-                self.import_text = None; self.import_preview = None; self.import_error = None;
-                self.queries.invalidate_cache();
-                self.reload_queries(cx);
-            }
-            Err(error) => { let message = error.message(); self.import_error = Some(message.clone()); self.message = Some(message); }
-        }
-        cx.notify();
-    }
-
-    fn cancel_import(&mut self, cx: &mut Context<Self>) {
-        self.import_text = None; self.import_preview = None; self.import_error = None;
-        cx.notify();
-    }
-
     fn snapshots_card(&mut self, _w: &Window, cx: &mut Context<Self>) -> Div {
         let head = div().flex().items_center().justify_between().gap(px(8.)).flex_wrap()
             .child(div().text_size(px(14.)).font_weight(gpui::FontWeight::SEMIBOLD).child(u("config.usage.dashboard.snapshots")))
@@ -1407,19 +1306,24 @@ impl Usage {
                 .child(div().text_size(px(11.5)).text_color(ink()).child(summary));
             if preview.duplicate { panel = panel.child(div().text_size(px(11.5)).text_color(rgb(0xc17e21)).child(u("config.usage.dashboard.import-duplicate"))); }
             else if !preview.mergeable { panel = panel.child(div().text_size(px(11.5)).text_color(rgb(0xb42318)).child(u("config.usage.dashboard.import-overlap"))); }
+            let available = !self.jobs.busy() && !self.clearing;
             let mut actions = div().flex().gap(px(6.)).items_center();
-            if preview.mergeable { actions = actions.child(button("usage-import-confirm", u("config.usage.dashboard.import-confirm"), true, true).on_click(cx.listener(|this, _, _, cx| this.confirm_import(cx)))); }
-            actions = actions.child(button("usage-import-cancel", u("config.usage.dashboard.import-cancel"), false, true).on_click(cx.listener(|this, _, _, cx| this.cancel_import(cx))));
+            if preview.mergeable {
+                actions = actions.child(button("usage-import-confirm", u("config.usage.dashboard.import-confirm"), true, available)
+                    .when(available, |d| d.on_click(cx.listener(|this, _, _, cx| this.confirm_import(cx)))));
+            }
+            actions = actions.child(button("usage-import-cancel", u("config.usage.dashboard.import-cancel"), false, available)
+                .when(available, |d| d.on_click(cx.listener(|this, _, _, cx| this.cancel_import(cx)))));
             panel = panel.child(actions);
             body = body.child(panel);
         }
         if self.snapshots.is_empty() {
             body = body.child(div().text_size(px(11.5)).text_color(muted()).child(u("config.usage.dashboard.snapshot-empty")));
         } else {
-            for snapshot in self.snapshots.clone() {
+            for snapshot in &self.snapshots {
                 let sources = snapshot.sources.iter().map(|s| UsageSource::parse(s).map(|v| v.label().to_owned()).unwrap_or_else(|| s.clone())).collect::<Vec<_>>().join(", ");
                 let line = uf("config.usage.dashboard.snapshot-row", &[
-                    ("sources", sources), ("from", snapshot.from), ("to", snapshot.to),
+                    ("sources", sources), ("from", snapshot.from.clone()), ("to", snapshot.to.clone()),
                     ("rows", snapshot.days.to_string()), ("tokens", compact(snapshot.total_tokens)),
                 ]);
                 body = body.child(div().text_size(px(11.5)).text_color(muted()).child(line));
