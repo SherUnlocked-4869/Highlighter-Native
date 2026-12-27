@@ -113,8 +113,8 @@ impl Gallery {
             .flex_col()
             .p_2()
             .gap_1()
-            .bg(rgb(0xffffff))
-            .rounded_lg();
+            .bg(gpui::rgb(general::colors().surface))
+            .rounded(general::edge(10.));
         if self.space_options {
             let mut choices = div()
                 .flex()
@@ -170,7 +170,7 @@ impl Gallery {
                             self.limit_mib,
                             goal as f64 / MIB as f64
                         ))
-                        .text_color(rgb(0xad5500)),
+                        .text_color(gpui::rgb(general::colors().warning)),
                     )
                     .child(
                         action_button("cap-oldest", tr("预览清理最旧记录").into(), false, ready)
@@ -294,8 +294,8 @@ impl Gallery {
                     .debug_selector(|| format!("cleanup-row-{index}"))
                     .p_2()
                     .mb_1()
-                    .rounded_md()
-                    .bg(rgb(0xffffff))
+                    .rounded(general::edge(6.))
+                    .bg(gpui::rgb(general::colors().surface))
                     .child(
                         div()
                             .flex()
@@ -312,7 +312,10 @@ impl Gallery {
                     )
                     .child(note(versions).text_size(px(12.)))
                     .when(!matches.is_empty(), |d| {
-                        d.child(note(links::summary(matches)).text_color(rgb(0xa64620)))
+                        d.child(
+                            note(links::summary(matches))
+                                .text_color(gpui::rgb(general::colors().warning)),
+                        )
                     }),
             );
         }
@@ -359,7 +362,7 @@ impl Gallery {
                         "Captures or links changed. Review the updated list.",
                         "記錄或待辦關聯已變更，請重新核對清單。",
                     ))
-                    .text_color(rgb(0xb42318)),
+                    .text_color(gpui::rgb(general::colors().danger)),
                 )
             })
             .when(review.excluded != 0, |v| {
@@ -371,7 +374,9 @@ impl Gallery {
                 )))
             })
             .child(match &review.links {
-                Err(reason) => note(links::failure(reason)).text_color(rgb(0xb42318)),
+                Err(reason) => {
+                    note(links::failure(reason)).text_color(gpui::rgb(general::colors().danger))
+                }
                 Ok(rows) if rows.is_empty() => note(pick(
                     "未发现指向清单内版本的已保存待办。",
                     "No saved task points to these versions.",
@@ -386,7 +391,7 @@ impl Gallery {
                         "刪除截圖後待辦仍保留，來源將失效。"
                     )
                 ))
-                .text_color(rgb(0xb42318)),
+                .text_color(gpui::rgb(general::colors().danger)),
             })
             .child(note(
                 "仅删除以下记录及其全部版本、标签和文字索引。保留手动保存的文件。",
@@ -401,7 +406,7 @@ impl Gallery {
                             "Still {missing} KiB short of target",
                             "距目標還差 {missing} KiB"
                         ))
-                        .text_color(rgb(0xb42318)),
+                        .text_color(gpui::rgb(general::colors().danger)),
                     )
                 },
             )
@@ -472,7 +477,7 @@ impl Gallery {
                     .child(div().flex_1())
                     .child(
                         action_button("clean-execute", tr("确认删除").into(), false, can_delete)
-                            .text_color(rgb(0xb42318))
+                            .text_color(gpui::rgb(general::colors().danger))
                             .when(can_delete, |v| {
                                 v.on_click(cx.listener(move |this, e: &gpui::ClickEvent, w, cx| {
                                     if let Some(review) = &this.cleanup

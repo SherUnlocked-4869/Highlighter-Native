@@ -112,7 +112,26 @@ impl Gallery {
                     .on_click(cx.listener(|this, _, w, cx| this.zoom_tone(w, cx))),
             )
             .child(note(format!("{percent}%")))
-            .when_some(view.sample, |d, s| d.child(note(s.color.label())))
+            .when_some(view.sample, |d, s| {
+                let t = general::colors();
+                // The swatch is image data. Do not run it through the UI palette.
+                d.child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .flex_none()
+                        .gap_1()
+                        .child(
+                            div()
+                                .size(px(16.))
+                                .rounded(general::edge(4.))
+                                .border_1()
+                                .border_color(gpui::rgb(t.outline))
+                                .bg(gpui::rgb(s.color.rgb())),
+                        )
+                        .child(note(s.color.label()).text_color(gpui::rgb(t.ink))),
+                )
+            })
             .child(div().flex_1())
             .child(
                 small(

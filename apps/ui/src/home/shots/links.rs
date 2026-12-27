@@ -151,6 +151,11 @@ impl Gallery {
             // silently hide the first tasks of every subsequent group.
             .id(("linked-list", page))
             .debug_selector(|| format!("linked-list-{page}"))
+            .p_3()
+            .rounded(general::edge(10.))
+            .border_1()
+            .border_color(gpui::rgb(general::colors().divider))
+            .bg(gpui::rgb(general::colors().surface))
             .flex_1()
             .min_h_0()
             .overflow_y_scroll();
@@ -181,11 +186,12 @@ impl Gallery {
                         "The capture has changed or is unavailable. Refresh the list and select the capture again.",
                         "截圖版本已變更或無法讀取。請返回並重新整理清單，再選擇要核對的截圖。",
                     ))
-                    .text_color(rgb(0xb42318)),
+                    .text_color(gpui::rgb(general::colors().danger)),
                 );
             }
             Some(Lookup::Failed(reason)) => {
-                body = body.child(note(failure(reason)).text_color(rgb(0xb42318)))
+                body = body
+                    .child(note(failure(reason)).text_color(gpui::rgb(general::colors().danger)))
             }
             Some(Lookup::Found(all)) => {
                 body = body.child(
@@ -248,7 +254,7 @@ impl Gallery {
                             div()
                                 .py_2()
                                 .border_b_1()
-                                .border_color(rgb(0xdce5ef))
+                                .border_color(gpui::rgb(general::colors().divider))
                                 .child(note(format!("v{} · {state}", link.version)))
                                 .child(div().child(title.to_owned())),
                         );

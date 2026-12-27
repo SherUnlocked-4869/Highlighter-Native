@@ -6,9 +6,13 @@
 pub(super) struct Color(pub [u8; 3]);
 
 impl Color {
-    pub(super) fn label(self) -> String {
+    pub(super) fn rgb(self) -> u32 {
         let [b, g, r] = self.0;
-        format!("#{r:02X}{g:02X}{b:02X}")
+        u32::from_be_bytes([0, r, g, b])
+    }
+
+    pub(super) fn label(self) -> String {
+        format!("#{:06X}", self.rgb())
     }
 }
 

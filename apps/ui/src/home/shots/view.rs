@@ -22,6 +22,7 @@ fn handler(
 }
 impl Gallery {
     fn card(&self, i: usize, owner: &WeakEntity<Self>, dpi: f32) -> Div {
+        let t = general::colors();
         let item = &self.items[i];
         let checked = self.selected.contains(item.document_id());
         let token = item.thumbnail_token();
@@ -38,7 +39,7 @@ impl Gallery {
             .aria_label(tr("预览原图"))
             .h(px(thumbnails::HEIGHT))
             .w_full()
-            .bg(rgb(0xeaf0f6))
+            .bg(gpui::rgb(t.rail))
             .overflow_hidden()
             .flex()
             .items_center()
@@ -72,22 +73,22 @@ impl Gallery {
                     .px(px(7.))
                     .py(px(1.))
                     .border_1()
-                    .border_color(rgb(if failed {
-                        0xbc3d3d
+                    .border_color(gpui::rgb(if failed {
+                        t.danger
                     } else if pending {
-                        0x2772b6
+                        t.link
                     } else {
-                        0xd5dfea
+                        t.divider
                     }))
-                    .text_color(rgb(if failed {
-                        0xac3535
+                    .text_color(gpui::rgb(if failed {
+                        t.danger
                     } else if pending {
-                        0x225d9b
+                        t.selected_ink
                     } else {
-                        0x516074
+                        t.secondary
                     }))
-                    .text_size(px(10.5))
-                    .bg(rgb(if pending { 0xe2eefe } else { 0xffffff }))
+                    .text_size(px(12.))
+                    .bg(gpui::rgb(if pending { t.selected } else { t.surface }))
                     .child(self.index.label(item))
                     .when(!pending, |v| v.cursor_pointer())
                     .on_click(move |e, w, cx| {
@@ -113,7 +114,8 @@ impl Gallery {
                     .px(px(7.))
                     .py(px(2.))
                     .rounded_full()
-                    .bg(rgb(0xeaf0fa))
+                    .bg(gpui::rgb(t.raised))
+                    .text_color(gpui::rgb(t.ink))
                     .text_size(px(11.))
                     .cursor_pointer()
                     .child(format!("{text}  ×"))
@@ -129,20 +131,20 @@ impl Gallery {
                     .max_w(gpui::relative(1.))
                     .px_1()
                     .border_1()
-                    .border_color(rgb(0x4d8ccb))
-                    .rounded_md()
+                    .border_color(gpui::rgb(t.link))
+                    .rounded(general::edge(6.))
                     .child(field.clone()),
             );
         } else if item.tags.len() < 8 {
             tags = tags.child(
                 div()
                     .id(("tag", i))
-                    .rounded_md()
+                    .rounded(general::edge(6.))
                     .border_1()
-                    .border_color(rgb(0xe0e7ef))
+                    .border_color(gpui::rgb(t.divider))
                     .px_2()
                     .py_1()
-                    .text_color(rgb(0x758599))
+                    .text_color(gpui::rgb(t.secondary))
                     .text_size(px(11.))
                     .cursor_text()
                     .child(tr("添加标签，回车确认"))
@@ -165,8 +167,8 @@ impl Gallery {
             actions = actions.child(
                 button((key, i), label)
                     .border_0()
-                    .bg(rgb(0xffffff))
-                    .when(act == Action::Delete, |v| v.text_color(rgb(0xad3635)))
+                    .bg(gpui::rgb(t.surface))
+                    .when(act == Action::Delete, |v| v.text_color(gpui::rgb(t.danger)))
                     .on_click(handler(owner, item, act)),
             );
         }
@@ -175,7 +177,7 @@ impl Gallery {
                 button(("ocr-shot", i), if failed { "重新识别" } else { "识别文字" })
                     .px(px(4.))
                     .border_0()
-                    .bg(rgb(0xffffff))
+                    .bg(gpui::rgb(t.surface))
                     .on_click(handler(owner, item, Action::Ocr)),
             );
         }
@@ -183,11 +185,11 @@ impl Gallery {
             .relative()
             .flex_1()
             .min_w_0()
-            .rounded_lg()
+            .rounded(general::edge(10.))
             .overflow_hidden()
             .border_1()
-            .border_color(rgb(if checked { 0x2978c8 } else { 0xdae3ed }))
-            .bg(rgb(0xffffff))
+            .border_color(gpui::rgb(if checked { t.link } else { t.divider }))
+            .bg(gpui::rgb(t.surface))
             .child(image)
             .child(
                 div()
@@ -268,9 +270,9 @@ impl Gallery {
                                         .px(px(6.))
                                         .py(px(1.))
                                         .border_1()
-                                        .border_color(rgb(0xd5e4f7))
-                                        .text_color(rgb(0x225d9a))
-                                        .bg(rgb(0xeaf3ff))
+                                        .border_color(gpui::rgb(t.divider))
+                                        .text_color(gpui::rgb(t.selected_ink))
+                                        .bg(gpui::rgb(t.selected))
                                         .text_size(px(11.))
                                         .child(platform_win::tr_format!(
                                             "版本 {}",
@@ -303,12 +305,12 @@ impl Gallery {
                     .flex()
                     .items_center()
                     .justify_center()
-                    .bg(rgb(if checked { 0x246ab8 } else { 0xffffff }))
+                    .bg(gpui::rgb(if checked { t.primary } else { t.surface }))
                     .border_1()
-                    .border_color(rgb(0xb7c8d9))
-                    .rounded_md()
+                    .border_color(gpui::rgb(t.outline))
+                    .rounded(general::edge(6.))
                     .cursor_pointer()
-                    .text_color(rgb(0xffffff))
+                    .text_color(gpui::rgb(t.on_primary))
                     .child(if checked { "✓" } else { "" })
                     .on_click(handler(owner, item, Action::Select)),
             )
@@ -449,7 +451,7 @@ impl Gallery {
             .flex()
             .items_center()
             .justify_center()
-            .bg(rgb(0xe9eff6))
+            .bg(gpui::rgb(general::colors().rail))
             .child(viewport);
         let root =
             div()
@@ -472,8 +474,8 @@ impl Gallery {
                         .flex_col()
                         .p_3()
                         .gap_2()
-                        .rounded_lg()
-                        .bg(rgb(0xffffff))
+                        .rounded(general::workspace_radius())
+                        .bg(gpui::rgb(general::colors().surface))
                         .shadow_lg()
                         .on_click(|_, _, cx| cx.stop_propagation())
                         .child(
@@ -697,7 +699,7 @@ impl Render for Gallery {
                     action_button("clear-gallery", tr("清空截图历史").into(), false, can_clear),
                 )
                 .when(can_clear, |d| {
-                    d.text_color(rgb(0xac4240)).on_click(cx.listener(
+                    d.text_color(gpui::rgb(general::colors().danger)).on_click(cx.listener(
                         |this, e: &gpui::ClickEvent, w, cx| {
                             if e.click_count() <= 1 {
                                 this.remove(Removal::History, w, cx);
@@ -837,14 +839,14 @@ impl Render for Gallery {
                 )
                 .child(
                     button("remove-selected", "删除选中项")
-                        .text_color(rgb(0xac4240))
+                        .text_color(gpui::rgb(general::colors().danger))
                         .on_click(cx.listener(|this, e: &gpui::ClickEvent, w, cx| {
                             if e.click_count() <= 1 { this.remove(Removal::Items(this.picked()), w, cx); }
                         })),
                 )
             })
             .when_some(self.index.job_error(&self.items), |v, warning| {
-                v.child(note(warning).text_color(rgb(0xac3535)))
+                v.child(note(warning).text_color(gpui::rgb(general::colors().danger)))
                     .child(button("dismiss-ocr-error", "关闭")
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.index.failed_job = None;

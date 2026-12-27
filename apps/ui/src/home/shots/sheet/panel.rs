@@ -126,6 +126,7 @@ impl Gallery {
 
     pub(in crate::home::shots) fn sheet_panel(&self, w: &Window, cx: &Context<Self>) -> Div {
         let review = self.sheet.as_ref().unwrap();
+        let t = general::colors();
         let save_ticket = review.ticket.clone();
         let back_ticket = review.ticket.clone();
         let detail = review.detail;
@@ -219,18 +220,20 @@ impl Gallery {
             );
             rows = rows.child(
                 div()
-                    .rounded_md()
+                    .rounded(general::edge(6.))
                     .px_2()
                     .py_1()
                     .mb_1()
                     .flex()
                     .flex_col()
                     .gap_1()
-                    .bg(rgb(if bad { 0xffede9 } else { 0xffffff }))
+                    .bg(gpui::rgb(if bad { t.danger_soft } else { t.surface }))
+                    .border_1()
+                    .border_color(gpui::rgb(if bad { t.danger } else { t.divider }))
                     .child(
                         note(desc)
                             .text_ellipsis()
-                            .when(bad, |d| d.text_color(rgb(0xb42318))),
+                            .when(bad, |d| d.text_color(gpui::rgb(t.danger))),
                     )
                     .child(
                         div()
@@ -270,9 +273,9 @@ impl Gallery {
             .flex_1()
             .min_w_0()
             .h_full()
-            .rounded_md()
+            .rounded(general::edge(6.))
             .overflow_hidden()
-            .bg(rgb(0xe9eff6))
+            .bg(gpui::rgb(t.rail))
             .flex()
             .items_center()
             .justify_center();
@@ -382,11 +385,11 @@ impl Gallery {
                         "Some images are very small. Send separately or use PDF.",
                         "部分截圖縮得較小，建議分開傳送或改用 PDF。",
                     ))
-                    .text_color(rgb(0xa64620)),
+                    .text_color(gpui::rgb(t.warning)),
                 )
             })
             .when(!self.message.is_empty(), |d| {
-                d.child(note(self.message.clone()).text_color(rgb(0xa64620)))
+                d.child(note(self.message.clone()).text_color(gpui::rgb(t.warning)))
             })
             .child(bar)
     }

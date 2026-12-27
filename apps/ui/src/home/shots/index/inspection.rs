@@ -252,12 +252,14 @@ impl Gallery {
         let enabled = idle && self.index.disabled.is_none();
         let mut body = div()
             .id("inspect-ocr-results")
+            .border_1()
+            .border_color(gpui::rgb(general::colors().divider))
             .flex_1()
             .min_h_0()
             .overflow_y_scroll()
             .p_3()
-            .rounded_lg()
-            .bg(rgb(0xffffff))
+            .rounded(general::edge(10.))
+            .bg(gpui::rgb(general::colors().surface))
             .flex()
             .flex_col()
             .gap_2();
@@ -278,10 +280,11 @@ impl Gallery {
             "索引最多儲存 20,000 個 UTF-16 單位。縮小會影響小字辨識，未截斷也可能有漏字。"
         )));
         if let Some(error) = self.index.disabled {
-            body = body.child(note(tr_error(error)).text_color(rgb(0xac3535)));
+            body =
+                body.child(note(tr_error(error)).text_color(gpui::rgb(general::colors().danger)));
         }
         if let Some(error) = &panel.warning {
-            body = body.child(note(error.clone()).text_color(rgb(0xac3535)));
+            body = body.child(note(error.clone()).text_color(gpui::rgb(general::colors().danger)));
         }
         if let Some(draft) = &panel.draft {
             let n = draft.text().encode_utf16().count();
@@ -293,22 +296,27 @@ impl Gallery {
                     "本次預覽 {n} 個單位，確認後取代這張圖的索引。"
                 )));
             if !self.search.is_empty() {
-                body = body.child(div().bg(rgb(0xeaf2ff)).rounded_md().p_2().child(
-                    if let Some(context) = &panel.snippet {
-                        tr_format!(
-                            "命中附近的原文\n{context}",
-                            "Matching text\n{context}",
-                            "命中附近的原文\n{context}"
-                        )
-                    } else {
-                        pick(
-                            "本次识别文字中未找到搜索词",
-                            "No match in this OCR result",
-                            "本次辨識文字中未找到搜尋詞",
-                        )
-                        .to_owned()
-                    },
-                ));
+                body = body.child(
+                    div()
+                        .bg(gpui::rgb(general::colors().selected))
+                        .text_color(gpui::rgb(general::colors().selected_ink))
+                        .rounded(general::edge(6.))
+                        .p_2()
+                        .child(if let Some(context) = &panel.snippet {
+                            tr_format!(
+                                "命中附近的原文\n{context}",
+                                "Matching text\n{context}",
+                                "命中附近的原文\n{context}"
+                            )
+                        } else {
+                            pick(
+                                "本次识别文字中未找到搜索词",
+                                "No match in this OCR result",
+                                "本次辨識文字中未找到搜尋詞",
+                            )
+                            .to_owned()
+                        }),
+                );
             }
             if draft.text().is_empty() {
                 body = body.child(
@@ -317,7 +325,7 @@ impl Gallery {
                         "No text found. Replacing clears the old index.",
                         "未辨識到文字。取代會清空原文字索引。",
                     ))
-                    .text_color(rgb(0xb42318)),
+                    .text_color(gpui::rgb(general::colors().danger)),
                 );
             } else {
                 body = body.child(

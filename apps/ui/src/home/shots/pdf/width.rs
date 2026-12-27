@@ -270,6 +270,7 @@ impl Gallery {
 
     fn band_view(&self, b: &Band, width: u32, line: u32, cx: &Context<Self>) -> Stateful<Div> {
         let zone = b.bounds.clone();
+        let t = general::colors();
         let image = b.tile.clone();
         let h = b.height;
         let relative = (line.saturating_sub(b.top) as f32 / h as f32).clamp(0., 1.);
@@ -288,13 +289,16 @@ impl Gallery {
             move |_, rect, w, _| {
                 let _ = w.paint_image(rect, rect, Default::default(), image, 0, false);
                 let edge = rect.top() + rect.size.height * relative;
-                w.paint_quad(gpui::fill(
-                    Bounds::new(
-                        point(rect.left(), edge - px(1.)),
-                        size(rect.size.width, px(2.)),
-                    ),
-                    gpui::rgba(0xe94222e0),
-                ));
+                // Preserve contrast on both light and dark source pixels.
+                for (half, color) in [(2., t.on_primary), (1., t.primary)] {
+                    w.paint_quad(gpui::fill(
+                        Bounds::new(
+                            point(rect.left(), edge - px(half)),
+                            size(rect.size.width, px(2. * half)),
+                        ),
+                        gpui::rgb(color),
+                    ));
+                }
             },
         )
         .size_full();
@@ -304,8 +308,8 @@ impl Gallery {
             .w_full()
             .flex_none()
             .h(px(224.))
-            .rounded_md()
-            .bg(rgb(0xe9eff6))
+            .rounded(general::edge(6.))
+            .bg(gpui::rgb(general::colors().rail))
             .cursor_pointer()
             .child(area)
             .on_mouse_down(
@@ -518,7 +522,7 @@ impl Gallery {
             .child(div().child(pick("按宽分页", "Fit width across pages", "按寬分頁")))
             .child(body)
             .when(!self.message.is_empty(), |d| {
-                d.child(note(self.message.clone()).text_color(rgb(0xa64620)))
+                d.child(note(self.message.clone()).text_color(gpui::rgb(general::colors().warning)))
             })
             .child(
                 div()
