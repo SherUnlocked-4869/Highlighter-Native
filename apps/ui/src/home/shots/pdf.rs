@@ -71,7 +71,7 @@ impl Gallery {
         if self.busy
             || self.loading
             || self.departing.is_some()
-            || self.pdf.is_some()
+            || self.review_active()
             || self.selected.is_empty()
         {
             return;
@@ -265,7 +265,11 @@ impl Gallery {
                 .px(px(8.))
                 .text_size(px(12.))
                 .when(ready && on, |v| {
-                    v.on_click(cx.listener(move |this, _, _, cx| this.pdf_step(op, cx)))
+                    v.on_click(cx.listener(move |this, e: &gpui::ClickEvent, _, cx| {
+                        if e.click_count() <= 1 || matches!(op, Step::Group(_)) {
+                            this.pdf_step(op, cx);
+                        }
+                    }))
                 })
         };
         let mut rows = div().id("pdf-pages").flex_1().min_h_0().overflow_y_scroll();
@@ -401,7 +405,11 @@ impl Gallery {
                             ready && missing == 0,
                         )
                         .when(ready && missing == 0, |v| {
-                            v.on_click(cx.listener(|this, _, w, cx| this.write_pdf(w, cx)))
+                            v.on_click(cx.listener(|this, e: &gpui::ClickEvent, w, cx| {
+                                if e.click_count() <= 1 {
+                                    this.write_pdf(w, cx);
+                                }
+                            }))
                         }),
                     ),
             )

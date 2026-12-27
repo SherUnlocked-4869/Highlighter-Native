@@ -9,6 +9,7 @@ pub(super) struct Inspector {
     titles: bool,
     data: Option<Result<Vec<CaptureLink>, String>>,
     task: Option<gpui::Task<()>>,
+    ticket: Arc<()>,
     page: usize,
 }
 
@@ -50,6 +51,8 @@ impl Gallery {
         self.thumbs.pause();
         w.focus(&self.focus, cx);
         let snapshot = item.clone();
+        let ticket = Arc::new(());
+        let request = ticket.clone();
         let task = cx.spawn(async move |this, cx| {
             let result = cx
                 .background_spawn(async move {
@@ -64,7 +67,11 @@ impl Gallery {
                 })
                 .await;
             let _ = this.update(cx, |this, cx| {
-                if let Some(view) = &mut this.linked {
+                // Even a reply for the same item is obsolete if titles were
+                // hidden in the meantime or the inspector was reopened.
+                if let Some(view) = &mut this.linked
+                    && Arc::ptr_eq(&request, &view.ticket)
+                {
                     view.data = Some(result);
                     view.task = None;
                     cx.notify();
@@ -76,6 +83,7 @@ impl Gallery {
             titles,
             data: None,
             task: Some(task),
+            ticket,
             page: 0,
         });
         cx.notify();
@@ -120,6 +128,7 @@ impl Gallery {
                 }
                 if !all.is_empty() {
                     let titles = !view.titles;
+                    let ticket = view.ticket.clone();
                     buttons = buttons.child(
                         control(
                             "links-titles",
@@ -130,11 +139,15 @@ impl Gallery {
                             },
                             false,
                         )
-                        .on_click(cx.listener(move |this, _, w, cx| {
-                            if let Some(s) = &this.linked {
-                                this.inspect_links(s.item.clone(), titles, w, cx);
-                            }
-                        })),
+                        .on_click(cx.listener(
+                            move |this, e: &gpui::ClickEvent, w, cx| {
+                                if let Some(s) = &this.linked
+                                    && current_click(e.click_count(), &ticket, &s.ticket)
+                                {
+                                    this.inspect_links(s.item.clone(), titles, w, cx);
+                                }
+                            },
+                        )),
                     );
                 }
                 if view.titles {
@@ -188,12 +201,17 @@ impl Gallery {
             }
         }
         if view.data.is_some() {
+            let ticket = view.ticket.clone();
             buttons = buttons.child(
-                control("links-refresh", "刷新", false).on_click(cx.listener(|this, _, w, cx| {
-                    if let Some(s) = &this.linked {
-                        this.inspect_links(s.item.clone(), s.titles, w, cx);
-                    }
-                })),
+                control("links-refresh", "刷新", false).on_click(cx.listener(
+                    move |this, e: &gpui::ClickEvent, w, cx| {
+                        if let Some(s) = &this.linked
+                            && current_click(e.click_count(), &ticket, &s.ticket)
+                        {
+                            this.inspect_links(s.item.clone(), s.titles, w, cx);
+                        }
+                    },
+                )),
             );
         }
         div().flex_1().min_h_0().flex().flex_col().gap_2().track_focus(&self.focus)

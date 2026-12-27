@@ -13,8 +13,11 @@ fn handler(
 ) -> impl Fn(&gpui::ClickEvent, &mut Window, &mut App) + use<> {
     let owner = owner.clone();
     let id = item.id().to_owned();
-    move |_, w, cx| {
-        let _ = owner.update(cx, |this, cx| this.act(&id, action, w, cx));
+    let token = item.thumbnail_token();
+    move |e, w, cx| {
+        if e.click_count() <= 1 {
+            let _ = owner.update(cx, |this, cx| this.act(&id, token, action, w, cx));
+        }
     }
 }
 impl Gallery {
@@ -59,9 +62,11 @@ impl Gallery {
                     .absolute()
                     .id(("ocr-scope", i))
                     .role(Role::Button)
-                    .aria_label(platform_win::locale::pick("识别范围","Recognition scope","辨識範圍"))
+                    .aria_label(self.index.label(item))
                     .left(px(8.))
                     .bottom(px(8.))
+                    .max_w(gpui::relative(0.92))
+                    .text_ellipsis()
                     .rounded_full()
                     .px(px(7.))
                     .py(px(1.))
@@ -83,10 +88,13 @@ impl Gallery {
                     .text_size(px(10.5))
                     .bg(rgb(if pending { 0xe2eefe } else { 0xffffff }))
                     .child(self.index.label(item))
-                    .when(!pending, |v| v.cursor_pointer().on_click(move |e,w,cx| {
+                    .when(!pending, |v| v.cursor_pointer())
+                    .on_click(move |e,w,cx| {
                         cx.stop_propagation();
-                        inspect(e,w,cx);
-                    })),
+                        if !pending {
+                            inspect(e,w,cx);
+                        }
+                    }),
             )
             .on_click(handler(owner, item, Action::Preview));
         let mut tags = div()
@@ -189,16 +197,17 @@ impl Gallery {
                     .gap_1()
                     .child(
                         div()
-                            .flex().items_center().gap(px(4.))
-                            .child(div().flex_1().min_w_0().text_ellipsis()
+                            .flex().flex_wrap().items_center().gap(px(4.))
+                            .child(div().flex_1().min_w(px(124.)).text_ellipsis()
                                 .font_weight(gpui::FontWeight::MEDIUM)
                                 .text_size(px(12.5)).child(item.date.clone()))
-                            .child(button(("todo-shot", token), "转为待办")
-                                .flex_none().h(px(22.)).px(px(5.)).tab_index(0)
-                                .on_click(handler(owner, item, Action::Todo)))
-                            .child(button(("linked-tasks", token), platform_win::locale::pick("相关待办","Linked tasks","相關待辦"))
-                                .flex_none().h(px(22.)).px(px(5.)).tab_index(0)
-                                .on_click(handler(owner, item, Action::Linked))),
+                            .child(div().flex().flex_wrap().gap(px(4.))
+                                .child(button(("todo-shot", token), "转为待办")
+                                    .flex_none().h(px(22.)).px(px(5.)).tab_index(0)
+                                    .on_click(handler(owner, item, Action::Todo)))
+                                .child(button(("linked-tasks", token), platform_win::locale::pick("相关待办","Linked tasks","相關待辦"))
+                                    .flex_none().h(px(22.)).px(px(5.)).tab_index(0)
+                                    .on_click(handler(owner, item, Action::Linked)))),
                     )
                     .child(
                         div()
@@ -299,6 +308,7 @@ impl Gallery {
         let index = p.index;
         let count = p.document.version_count();
         let current = p.item.clone();
+        let image_id = p.image.id;
         let dpi = w.scale_factor();
         let previous = p.scroll_dpi.replace(dpi);
         if p.zoom && previous != dpi {
@@ -356,6 +366,9 @@ impl Gallery {
             .when(detail, |v| v.child(self.viewer.overlay(p, cx)))
             .on_click(cx.listener(move |this, e: &gpui::ClickEvent, w, cx| {
                 cx.stop_propagation();
+                if e.click_count() > 1 || !this.preview.as_ref().is_some_and(|p| p.image.id == image_id) {
+                    return;
+                }
                 if this.preview.as_ref().is_some_and(|p| p.tone.is_some()) {
                     this.pick_tone(e.position(), cx);
                 } else {
@@ -419,6 +432,7 @@ impl Gallery {
                         .child(
                             div()
                                 .flex()
+                                .flex_wrap()
                                 .items_center()
                                 .gap_2()
                                 .child(div().flex_1().min_w_0().text_ellipsis().child(format!(
@@ -465,8 +479,8 @@ impl Gallery {
                                     )
                                 })
                                 .child(button("todo-viewer", "转为待办").tab_index(0).on_click(
-                                    cx.listener(move |this, _, w, cx| {
-                                        if !this.busy && this.preview.as_ref()
+                                    cx.listener(move |this, e: &gpui::ClickEvent, w, cx| {
+                                        if e.click_count() <= 1 && !this.busy && this.preview.as_ref()
                                             .is_some_and(|p| p.index == index && p.item.same_file(&current))
                                         {
                                             this.todo_from_shot(&current, w);
@@ -477,7 +491,11 @@ impl Gallery {
                                 .child(button("copy-viewer", if p.tone.is_some() {
                                     platform_win::locale::pick("复制成品（不含高亮）", "Copy without highlights", "複製成品（不含醒目標記）")
                                 } else { "复制" }).on_click(
-                                    cx.listener(|this, _, w, cx| this.copy_preview(w, cx)),
+                                    cx.listener(move |this, e: &gpui::ClickEvent, w, cx| {
+                                        if e.click_count() <= 1 && this.preview.as_ref().is_some_and(|p| p.image.id == image_id) {
+                                            this.copy_preview(w, cx);
+                                        }
+                                    }),
                                 ))
                                 .child(
                                     button("close-viewer", "关闭")
@@ -627,7 +645,9 @@ impl Render for Gallery {
                 search::mark(hit, &["清空截图历史"],
                     action_button("clear-gallery", tr("清空截图历史").into(), false, can_clear))
                     .when(can_clear, |d| d.text_color(rgb(0xac4240))
-                        .on_click(cx.listener(|this, _, w, cx| this.remove(Removal::History, w, cx)))),
+                        .on_click(cx.listener(|this, e: &gpui::ClickEvent, w, cx| {
+                            if e.click_count() <= 1 { this.remove(Removal::History, w, cx); }
+                        }))),
             );
         let filters = search::mark(hit, &["截图标签与搜索"], row())
             .flex_wrap()
@@ -761,8 +781,18 @@ impl Render for Gallery {
                 .child(
                     button("remove-selected", "删除选中项")
                         .text_color(rgb(0xac4240))
-                        .on_click(cx.listener(|this, _, w, cx| this.remove(Removal::Items(this.picked()), w, cx))),
+                        .on_click(cx.listener(|this, e: &gpui::ClickEvent, w, cx| {
+                            if e.click_count() <= 1 { this.remove(Removal::Items(this.picked()), w, cx); }
+                        })),
                 )
+            })
+            .when_some(self.index.job_error(&self.items), |v, warning| {
+                v.child(note(warning).text_color(rgb(0xac3535)))
+                    .child(button("dismiss-ocr-error", "关闭")
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.index.failed_job = None;
+                            cx.notify();
+                        })))
             })
             .when(!self.message.is_empty(), |v| {
                 let message = note(platform_win::locale::tr_error(&self.message));

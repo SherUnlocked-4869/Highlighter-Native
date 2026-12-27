@@ -260,7 +260,7 @@ impl Thumbnails {
 
 impl Gallery {
     pub(super) fn request_visible(&mut self, dpi: f32, cx: &mut Context<Self>) {
-        if self.busy || self.departing.is_some() || self.preview.is_some() || self.rows.is_empty() {
+        if self.busy || self.departing.is_some() || self.review_active() || self.rows.is_empty() {
             return;
         }
         let bounds = self.list.viewport_bounds();
@@ -316,7 +316,7 @@ impl Gallery {
     }
 
     pub(super) fn read_thumbnails(&mut self, cx: &mut Context<Self>) {
-        if self.thumbs.reading.is_some() || self.busy || self.preview.is_some() {
+        if self.thumbs.reading.is_some() || self.busy || self.review_active() {
             return;
         }
         if let Some(peek) = self.thumbs.peek.take()

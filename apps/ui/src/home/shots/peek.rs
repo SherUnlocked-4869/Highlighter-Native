@@ -71,7 +71,7 @@ pub(super) fn show(
         Peek::default()
     });
     let _ = gallery.update(cx, |this, cx| {
-        if this.busy || this.preview.is_some() || !w.is_visible() || !this.thumbs.visible(token) {
+        if this.busy || this.review_active() || !w.is_visible() || !this.thumbs.visible(token) {
             return;
         }
         let Some(item) = this

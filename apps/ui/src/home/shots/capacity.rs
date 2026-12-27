@@ -7,6 +7,7 @@ const PAGE_SIZE: usize = 10;
 
 #[derive(Clone)]
 pub(super) struct Review {
+    ticket: Arc<()>,
     plan: gallery::Cleanup,
     page: usize,
     all: bool,
@@ -24,12 +25,14 @@ impl Review {
             .map(|v| v.document.as_str())
             .collect::<HashSet<_>>();
         self.plan.exclude(&ids);
+        self.ticket = Arc::new(());
         self.excluded += ids.len();
         self.page = 0;
         links.clear();
     }
 
     fn refresh(&mut self) -> Result<(), &'static str> {
+        self.ticket = Arc::new(());
         let next = self.plan.recheck()?;
         self.changed = next.is_some();
         if let Some(plan) = next {
@@ -158,7 +161,7 @@ impl Gallery {
     }
 
     pub(super) fn remove(&mut self, scope: Removal, w: &mut Window, cx: &mut Context<Self>) {
-        if self.busy || self.loading || self.cleanup.is_some() || self.pdf.is_some() {
+        if self.busy || self.loading || self.review_active() {
             return;
         }
         let Some(directory) = self.directory.clone() else {
@@ -183,6 +186,7 @@ impl Gallery {
                     gallery::Cleanup::preview(directory, items, goal).map(|plan| {
                         let links = capture_links(plan.items(), false);
                         Review {
+                            ticket: Arc::new(()),
                             plan,
                             page: 0,
                             all,
@@ -221,6 +225,8 @@ impl Gallery {
 
     pub(super) fn cleanup_panel(&self, cx: &Context<Self>) -> Div {
         let review = self.cleanup.as_ref().unwrap();
+        let exclude_ticket = review.ticket.clone();
+        let confirm_ticket = review.ticket.clone();
         let plan = &review.plan;
         let ready = !self.busy;
         let can_delete = ready && review.links.is_ok() && !plan.items().is_empty();
@@ -392,8 +398,10 @@ impl Gallery {
                                     ready,
                                 )
                                 .when(ready, |b| {
-                                    b.on_click(cx.listener(|this, _, _, cx| {
-                                        if let Some(review) = &mut this.cleanup {
+                                    b.on_click(cx.listener(move |this, e: &gpui::ClickEvent, _, cx| {
+                                        if !this.busy && let Some(review) = &mut this.cleanup
+                                            && current_click(e.click_count(), &exclude_ticket, &review.ticket)
+                                        {
                                             review.exclude_linked();
                                             cx.notify();
                                         }
@@ -417,8 +425,10 @@ impl Gallery {
                         action_button("clean-execute", tr("确认删除").into(), false, can_delete)
                             .text_color(rgb(0xb42318))
                             .when(can_delete, |v| {
-                                v.on_click(cx.listener(|this, _, w, cx| {
-                                    if let Some(review) = &this.cleanup {
+                                v.on_click(cx.listener(move |this, e: &gpui::ClickEvent, w, cx| {
+                                    if let Some(review) = &this.cleanup
+                                        && current_click(e.click_count(), &confirm_ticket, &review.ticket)
+                                    {
                                         this.confirm_cleanup(review.clone(), w, cx);
                                     }
                                 }))

@@ -18,6 +18,7 @@ struct Rendered {
 }
 
 pub(super) struct Review {
+    ticket: Arc<()>,
     rows: Vec<Row>,
     columns: usize,
     numbered: bool,
@@ -50,6 +51,7 @@ fn rearrange<T>(rows: &mut Vec<T>, op: Step) {
 
 impl Review {
     fn reset(&mut self, cx: &mut App) {
+        self.ticket = Arc::new(());
         if let Some(job) = &self.worker {
             job.store(true, Ordering::Release);
         }
@@ -66,7 +68,7 @@ impl Gallery {
         if self.busy
             || self.loading
             || self.departing.is_some()
-            || self.sheet.is_some()
+            || self.review_active()
             || !(2..=9).contains(&self.selected.len())
         {
             return;
@@ -114,6 +116,7 @@ impl Gallery {
             });
         }
         self.sheet = Some(Review {
+            ticket: Arc::new(()),
             rows,
             columns: 2,
             numbered: true,

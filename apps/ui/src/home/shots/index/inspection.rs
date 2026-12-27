@@ -187,6 +187,7 @@ impl Gallery {
                     Ok(None) => {
                         this.index.inspection = None;
                         this.index.previous = None;
+                        this.index.failed_job.take_if(|(token, _)| *token == item.thumbnail_token());
                         if let Some(current) =
                             this.items.iter_mut().find(|entry| entry.same_file(&item))
                         {
@@ -219,6 +220,8 @@ impl Gallery {
     pub(crate) fn inspection_panel(&self, cx: &Context<Self>) -> Div {
         let panel = self.index.inspection.as_ref().unwrap();
         let item = &panel.item;
+        let read_token = panel.cancel.clone();
+        let save_token = panel.cancel.clone();
         let idle = panel.phase == Phase::Idle;
         let dismiss = panel.phase != Phase::Saving;
         let enabled = idle && self.index.disabled.is_none();
@@ -351,7 +354,13 @@ impl Gallery {
                             enabled,
                         )
                         .when(enabled, |v| {
-                            v.on_click(cx.listener(|this, _, _, cx| this.run_inspection(false, cx)))
+                            v.on_click(cx.listener(move |this, e: &gpui::ClickEvent, _, cx| {
+                                if this.index.inspection.as_ref().is_some_and(|p|
+                                    current_click(e.click_count(), &read_token, &p.cancel))
+                                {
+                                    this.run_inspection(false, cx);
+                                }
+                            }))
                         }),
                     )
                     .when(panel.draft.is_some(), |d| {
@@ -364,7 +373,13 @@ impl Gallery {
                             )
                             .when(enabled, |v| {
                                 v.on_click(
-                                    cx.listener(|this, _, _, cx| this.run_inspection(true, cx)),
+                                    cx.listener(move |this, e: &gpui::ClickEvent, _, cx| {
+                                        if this.index.inspection.as_ref().is_some_and(|p|
+                                            current_click(e.click_count(), &save_token, &p.cancel))
+                                        {
+                                            this.run_inspection(true, cx);
+                                        }
+                                    }),
                                 )
                             }),
                         )

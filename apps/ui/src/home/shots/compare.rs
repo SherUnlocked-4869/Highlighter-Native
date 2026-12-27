@@ -99,8 +99,7 @@ impl Gallery {
         if self.busy
             || self.loading
             || self.departing.is_some()
-            || self.preview.is_some()
-            || self.comparison.is_some()
+            || self.review_active()
         {
             return;
         }

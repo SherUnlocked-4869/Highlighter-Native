@@ -115,6 +115,7 @@ impl Gallery {
 
     pub(in crate::home::shots) fn sheet_panel(&self, w: &Window, cx: &Context<Self>) -> Div {
         let review = self.sheet.as_ref().unwrap();
+        let save_ticket = review.ticket.clone();
         let n = review.rows.len();
         let ready = !self.busy;
         let preview = review.preview.as_ref();
@@ -126,12 +127,21 @@ impl Gallery {
                 .all(|r| !r.field.read(cx).composing() && r.field.read(cx).query() == r.text);
         let button =
             |id: &'static str, i: usize, title: &'static str, op: Step, on: bool, active: bool| {
+                let ticket = review.ticket.clone();
                 action_button((id, i), title.into(), active, ready && on)
                     .h(px(27.))
                     .px(px(7.))
                     .text_size(px(12.))
                     .when(ready && on, |d| {
-                        d.on_click(cx.listener(move |this, _, _, cx| this.sheet_step(op, cx)))
+                        d.on_click(cx.listener(move |this, e: &gpui::ClickEvent, _, cx| {
+                            if this
+                                .sheet
+                                .as_ref()
+                                .is_some_and(|r| current_click(e.click_count(), &ticket, &r.ticket))
+                            {
+                                this.sheet_step(op, cx);
+                            }
+                        }))
                     })
             };
         let mut controls = div()
@@ -311,7 +321,13 @@ impl Gallery {
                     can_save,
                 )
                 .when(can_save, |b| {
-                    b.on_click(cx.listener(|this, _, w, cx| this.write_sheet(w, cx)))
+                    b.on_click(cx.listener(move |this, e: &gpui::ClickEvent, w, cx| {
+                        if this.sheet.as_ref().is_some_and(|r| {
+                            current_click(e.click_count(), &save_ticket, &r.ticket)
+                        }) {
+                            this.write_sheet(w, cx);
+                        }
+                    }))
                 }),
             );
         div()

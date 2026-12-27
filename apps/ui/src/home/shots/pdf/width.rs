@@ -363,6 +363,7 @@ impl Gallery {
     pub(super) fn pages_panel(&self, s: &State, cx: &Context<Self>) -> Div {
         let ready = !self.busy;
         let ok = ready && s.band.is_some() && s.drag.is_none();
+        let token = s.token.clone();
         let mut body = div()
             .id("pdf-width-body")
             .flex_1()
@@ -482,10 +483,19 @@ impl Gallery {
                         }),
                     )
                     .child(
-                        action_button("pdf-save-width", tr("导出 PDF").into(), true, ok)
-                            .when(ok, |b| {
-                                b.on_click(cx.listener(|this, _, w, cx| this.write_width(w, cx)))
-                            }),
+                        action_button("pdf-save-width", tr("导出 PDF").into(), true, ok).when(
+                            ok,
+                            |b| {
+                                b.on_click(cx.listener(move |this, e: &gpui::ClickEvent, w, cx| {
+                                    if this.width_edit().is_some_and(|s| {
+                                        s.drag.is_none()
+                                            && current_click(e.click_count(), &token, &s.token)
+                                    }) {
+                                        this.write_width(w, cx);
+                                    }
+                                }))
+                            },
+                        ),
                     ),
             )
     }

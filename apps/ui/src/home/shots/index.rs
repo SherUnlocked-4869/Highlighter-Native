@@ -20,6 +20,9 @@ pub(super) struct State {
     inspection: Option<inspection::Panel>,
     // Never identify a transient status by a translated prefix.
     queued_message: Option<String>,
+    // A batch may finish while an unrelated export or review needs its own
+    // message. Keep the latest error with the exact failing image instead.
+    pub(super) failed_job: Option<(u64, &'static str)>,
 }
 impl Drop for State {
     fn drop(&mut self) {
@@ -59,6 +62,16 @@ impl State {
     }
     pub(super) fn queued(&self, item: &Item) -> bool {
         self.pending.contains(item.id())
+    }
+    pub(super) fn job_error(&self, items: &[Item]) -> Option<String> {
+        let (token, reason) = self.failed_job?;
+        let item = items.iter().find(|i| i.thumbnail_token() == token)?;
+        Some(format!(
+            "{} · {} · {}",
+            item.date,
+            tr("识别失败"),
+            platform_win::locale::tr_error(reason)
+        ))
     }
     pub(super) fn label(&self, item: &Item) -> String {
         if self.pending.contains(item.id()) {
@@ -167,7 +180,7 @@ impl Gallery {
         .detach();
     }
     pub(super) fn enqueue_ocr(&mut self, id: Option<&str>, cx: &mut Context<Self>) {
-        if self.busy {
+        if self.busy || self.review_active() {
             return;
         }
         if let Some(reason) = self.index.disabled {
@@ -194,6 +207,9 @@ impl Gallery {
                 "已加入 {count} 項文字辨識"
             )
         };
+        if count > 0 {
+            self.index.failed_job = None;
+        }
         self.index.queued_message = (count > 0).then(|| self.message.clone());
         self.next_ocr(cx);
         cx.notify();
@@ -244,7 +260,7 @@ impl Gallery {
                                 this.filter_items(false);
                             }
                             Ok(_) => {}
-                            Err(e) => this.message = e.into(),
+                            Err(e) => this.index.failed_job = Some((item.thumbnail_token(), e)),
                         }
                     }
                     if disabled.is_some() {

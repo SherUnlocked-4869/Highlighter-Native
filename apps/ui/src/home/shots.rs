@@ -28,6 +28,17 @@ pub(super) use bookmark::Bookmark;
 const PAGE: usize = 40;
 type Tile = Arc<RenderImage>;
 type Field = Entity<input::TextInput>;
+
+// Repeated activation at the same coordinates may hit a different button
+// after a list shrinks or a review replaces it. A keyboard click has no count.
+fn current_click<T>(count: usize, shown: &Arc<T>, current: &Arc<T>) -> bool {
+    count <= 1 && Arc::ptr_eq(shown, current)
+}
+
+fn repeated_action(key: &str, control: bool) -> bool {
+    matches!(key, "escape" | "enter") || (key == "c" && control)
+}
+
 enum Removal {
     Items(Vec<Item>),
     History,
@@ -300,12 +311,18 @@ impl Gallery {
         cx.notify();
     }
 
-    fn refresh(&mut self, after_capture: bool, cx: &mut Context<Self>) {
-        if self.pdf.is_some() || self.cleanup.is_some() || self.comparison.is_some()
+    // A deferred list callback can still fire after a modal review has paused
+    // the grid. All grid work and entry points share the same exclusion.
+    fn review_active(&self) -> bool {
+        self.preview.is_some() || self.pdf.is_some() || self.cleanup.is_some()
+            || self.comparison.is_some()
             || self.sheet.is_some()
             || self.linked.is_some()
             || self.inspecting_text()
-        {
+    }
+
+    fn refresh(&mut self, after_capture: bool, cx: &mut Context<Self>) {
+        if self.review_active() {
             self.refresh_pending = true;
             return;
         }
@@ -467,6 +484,13 @@ impl Gallery {
         cx.notify();
     }
     fn key(&mut self, e: &KeyDownEvent, w: &mut Window, cx: &mut Context<Self>) {
+        if e.is_held
+            && (self.review_active() || self.viewer.opening.is_some())
+            && repeated_action(&e.keystroke.key, e.keystroke.modifiers.control)
+        {
+            cx.stop_propagation();
+            return;
+        }
         if self.inspecting_text() {
             if e.keystroke.key == "escape" {
                 self.leave_inspection(cx);
@@ -565,19 +589,19 @@ impl Gallery {
         w.focus(&self.focus, cx);
         cx.notify();
     }
-    fn act(&mut self, id: &str, action: Action, w: &mut Window, cx: &mut Context<Self>) {
-        if self.busy && action == Action::Preview && self.preview.is_none() {
-            if let Some(item) = self.items.iter().find(|item| item.id() == id) {
-                self.viewer.queue(id, item.thumbnail_token());
+    fn act(&mut self, id: &str, token: u64, action: Action, w: &mut Window, cx: &mut Context<Self>) {
+        if self.departing.is_some() || self.review_active() {
+            return;
+        }
+        let Some(i) = self.items.iter().position(|item| item.id() == id && item.thumbnail_token() == token) else {
+            return;
+        };
+        if self.busy {
+            if action == Action::Preview {
+                self.viewer.queue(id, token);
             }
             return;
         }
-        if self.busy || self.departing.is_some() || self.preview.is_some() {
-            return;
-        }
-        let Some(i) = self.items.iter().position(|item| item.id() == id) else {
-            return;
-        };
         self.position = None;
         let item = self.items[i].clone();
         self.message.clear();
@@ -665,6 +689,9 @@ impl Gallery {
     ) {
         let from_viewer = self.preview.is_some();
         let opening = (action == Action::Preview).then(|| self.viewer.begin());
+        if opening.is_some() {
+            w.focus(&self.focus, cx);
+        }
         let edge = viewer::overview_edge(w.viewport_size(), w.scale_factor());
         enum Loaded {
             Edit(ImagePin, bool),
@@ -720,9 +747,8 @@ impl Gallery {
                     if let Some((id, token)) = queued
                         && w.is_visible()
                         && w.is_window_active()
-                        && this.items.iter().any(|i| i.id() == id && i.thumbnail_token() == token)
                     {
-                        this.act(&id, Action::Preview, w, cx);
+                        this.act(&id, token, Action::Preview, w, cx);
                     }
                     cx.notify();
                     return;
@@ -807,7 +833,7 @@ impl Gallery {
     }
     fn export(&mut self, cx: &mut Context<Self>) {
         let items = self.picked();
-        if self.busy || items.is_empty() {
+        if self.busy || self.review_active() || items.is_empty() {
             return;
         }
         let picker = cx.prompt_for_paths(gpui::PathPromptOptions {
@@ -863,4 +889,27 @@ impl Gallery {
         .detach();
         cx.notify();
     }
+}
+
+#[test]
+fn a_second_click_or_an_old_review_cannot_accept_the_next_screen() {
+    let first = Arc::new(());
+    let newer = Arc::new(());
+    assert!(current_click(0, &first, &first));
+    assert!(current_click(1, &first, &first.clone()));
+    assert!(!current_click(2, &first, &first));
+    assert!(!current_click(1, &first, &newer));
+    assert!(!current_click(0, &first, &newer));
+    let initial = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let refreshed = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    assert!(!current_click(1, &initial, &refreshed));
+}
+
+#[test]
+fn holding_escape_cannot_close_both_color_mode_and_its_underlying_preview() {
+    assert!(repeated_action("escape", false));
+    assert!(repeated_action("enter", false));
+    assert!(repeated_action("c", true));
+    assert!(!repeated_action("c", false));
+    assert!(!repeated_action("space", false));
 }
