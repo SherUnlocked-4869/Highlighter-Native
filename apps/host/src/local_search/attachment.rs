@@ -19,8 +19,8 @@ pub struct HandoffGuard {
 }
 
 fn inspect(path: &str, delivering: bool) -> Result<(FileVersion, fs::File), &'static str> {
-    // Search import uses UTF-16 loss replacement. Don't guess which file
-    // was intended when a path contains an ambiguous replacement character.
+    // Search decodes UTF-16 strictly. The separate attachment API still
+    // rejects any ambiguous replacement character at its own boundary.
     if path.contains(char::REPLACEMENT_CHARACTER) {
         return Err(UNAVAILABLE);
     }

@@ -719,7 +719,7 @@ fn parse_reply(data: &[u8], expected_flags: u32) -> Result<(u32, Vec<SearchItem>
     // LIST2 has one independent byte offset per row. Decode from the back
     // so a short row cannot consume a later valid record, and an invalid
     // offset inside a good record cannot truncate it. Restore result order.
-    let mut offsets: Vec<_> = headers.chunks_exact(8).take(5000).enumerate()
+    let mut offsets: Vec<_> = headers.as_chunks::<8>().0.iter().take(5000).enumerate()
         .filter_map(|(i, header)| {
             let start = u32::from_le_bytes(header[4..].try_into().ok()?) as usize;
             (payload..data.len()).contains(&start).then_some((std::cmp::Reverse(start), i))
