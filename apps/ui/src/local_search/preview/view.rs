@@ -3,7 +3,8 @@
 use super::{Context, PreviewState, Search};
 use super::super::{Palette, format_size, format_time, tr};
 use crate::home::note;
-use gpui::{Div, Role, Stateful, StyledText, div, prelude::*, px};
+use gpui::{Div, Focusable, Role, Stateful, div, prelude::*, px};
+use highlighter_host::local_search::JsonLayout;
 
 enum MarkBlock {
     Heading(u8, String),
@@ -312,16 +313,16 @@ impl Search {
         column
     }
 
-    fn render_code(&self, text: &str, extension: &str, p: Palette) -> Div {
-        let lines: Vec<&str> = text.lines().collect();
-        let max_lines = 4000usize;
+    fn render_code(&self, state: &PreviewState, text: &str, extension: &str, p: Palette) -> Div {
+        let count = text.lines().count();
+        let max_lines = super::find::CODE_LINES;
         let mut column = div().flex().flex_col().gap(px(2.)).flex_none();
         let label = if extension.is_empty() {
             platform_win::tr_format!(
                 "{count} 行",
                 "{count} lines",
                 "{count} 行",
-                count = lines.len()
+                count = count
             )
         } else {
             platform_win::tr_format!(
@@ -329,7 +330,7 @@ impl Search {
                 "{ext} · {count} lines",
                 "{ext} · {count} 行",
                 ext = extension.to_uppercase(),
-                count = lines.len()
+                count = count
             )
         };
         column = column.child(
@@ -338,10 +339,10 @@ impl Search {
                 .text_color(p.muted)
                 .child(label),
         );
-        let width = lines.len().min(max_lines).to_string().len().max(2);
-        for (index, line) in lines.iter().take(max_lines).enumerate() {
+        let width = count.min(max_lines).to_string().len().max(2);
+        let mut start = 0;
+        for (index, line) in text.lines().take(max_lines).enumerate() {
             let number = format!("{:>width$}", index + 1);
-            let text = line.replace('\t', "    ");
             column = column.child(
                 div()
                     .flex()
@@ -356,18 +357,19 @@ impl Search {
                             .text_color(p.muted)
                             .child(number),
                     )
-                    .child(
+                    .child(state.highlighted(
                         div()
                             .flex_1()
                             .min_w_0()
                             .font_family("Consolas")
                             .text_size(px(11.5))
-                            .line_height(px(18.))
-                            .child(text),
-                    ),
+                            .line_height(px(18.)),
+                        line, start, p,
+                    )),
             );
+            start += line.len() + 1;
         }
-        if lines.len() > max_lines {
+        if count > max_lines {
             column = column.child(note(tr("代码过长，仅显示前 4000 行")));
         }
         column
@@ -431,7 +433,10 @@ impl Search {
                     .text_color(p.muted)
                     .hover(|d| d.bg(p.hover).text_color(p.text))
                     .child("✕")
-                    .on_click(cx.listener(|this, _, _, cx| this.close_preview(cx))),
+                    .on_click(cx.listener(|this, _, w, cx| {
+                        this.close_preview(cx);
+                        w.focus(&this.input.focus_handle(cx), cx);
+                    })),
             );
         let mut content = div()
             .id("local-search-preview-body")
@@ -440,6 +445,7 @@ impl Search {
             .flex()
             .flex_col()
             .overflow_y_scroll()
+            .track_scroll(&state.scroll)
             .px(px(14.))
             .py(px(10.));
         if state.loading {
@@ -506,23 +512,29 @@ impl Search {
                 if payload.truncated {
                     block = block.child(note("内容过大，仅显示前 512 KiB"));
                 }
-                block = block.child(self.render_code(&payload.text, &payload.extension, p));
+                block = block.child(self.render_code(state, &payload.text, &payload.extension, p));
                 content = content.child(block);
             } else {
                 let mut text_block = div().flex().flex_col().flex_none().gap(px(8.));
-                if payload.kind == "json" && !payload.formatted {
-                    text_block = text_block.child(note("不是有效的 JSON，按原文显示"));
-                }
                 if payload.truncated {
-                    text_block = text_block.child(note("内容过大，仅显示前 512 KiB"));
+                    text_block = text_block.child(note("仅预览前 512 KiB，未核验完整文件"));
                 }
-                text_block = text_block.child(
+                let issue = match payload.json {
+                    JsonLayout::Invalid => Some("已读完整文件，无法按 JSON 排版"),
+                    JsonLayout::TooLong => Some("排版结果过长，按原文显示"),
+                    JsonLayout::TooDeep => Some("嵌套过深，按原文显示"),
+                    _ => None,
+                };
+                if let Some(issue) = issue {
+                    text_block = text_block.child(note(issue));
+                }
+                text_block = text_block.child(state.highlighted(
                     div()
                         .font_family("Consolas")
                         .text_size(px(11.5))
-                        .line_height(px(17.25))
-                        .child(StyledText::new(payload.text.clone())),
-                );
+                        .line_height(px(17.25)),
+                    state.shown(), 0, p,
+                ));
                 content = content.child(text_block);
             }
         }
@@ -533,7 +545,9 @@ impl Search {
             .map(|payload| {
                 let size = format_size(payload.size);
                 let time = format_time(payload.modified_at);
-                [size, time]
+                let decoding = if payload.lossy { tr("含无法解码的字符") }
+                    else if payload.normalized { tr("已统一换行") } else { "" };
+                [decoding.to_owned(), size, time]
                     .into_iter()
                     .filter(|part| !part.is_empty())
                     .collect::<Vec<_>>()
@@ -553,7 +567,9 @@ impl Search {
             .text_size(px(11.))
             .text_color(p.muted)
             .child(div().min_w_0().text_ellipsis().child(footer_meta))
-            .child(div().flex_none().child(tr("按空格键关闭预览")));
+            .child(div().flex_none().child(tr(if state.find.is_some() {
+                "Enter 下一处 · Shift+Enter 上一处 · Esc 关闭查找"
+            } else { "按空格键关闭预览" })));
         Some(
             div()
                 .id("local-search-preview")
@@ -572,6 +588,7 @@ impl Search {
                 .flex()
                 .flex_col()
                 .child(header)
+                .when_some(self.find_bar(state, cx), |d, bar| d.child(bar))
                 .child(content)
                 .child(footer),
         )

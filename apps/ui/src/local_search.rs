@@ -404,7 +404,9 @@ impl Search {
 
 
     fn key(&mut self, event: &KeyDownEvent, w: &mut Window, cx: &mut Context<Self>) {
-        if self.input.read(cx).composing() || self.sort_picker.is_open() {
+        if self.input.read(cx).composing() || self.sort_picker.is_open()
+            || self.handle_find_key(event, w, cx)
+        {
             return;
         }
         let key = event.keystroke.key.as_str();

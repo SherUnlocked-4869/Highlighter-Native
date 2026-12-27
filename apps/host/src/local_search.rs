@@ -1251,7 +1251,9 @@ pub struct Preview {
     pub size: u64,
     pub modified_at: u64,
     pub text: String,
-    pub formatted: bool,
+    pub json: JsonLayout,
+    pub normalized: bool,
+    pub lossy: bool,
     pub truncated: bool,
     pub limit_bytes: u64,
     pub image: Option<Vec<u8>>,
@@ -1365,41 +1367,8 @@ fn preview_kind(extension: &str, name: &str) -> &'static str {
         },
     }
 }
-fn decode_preview_text(bytes: &[u8]) -> Option<String> {
-    if bytes.is_empty() {
-        return Some(String::new());
-    }
-    if bytes.len() >= 2 && bytes[0] == 0xff && bytes[1] == 0xfe {
-        let units: Vec<u16> = bytes[2..].chunks_exact(2).map(|p| u16::from_le_bytes([p[0], p[1]])).collect();
-        return Some(String::from_utf16_lossy(&units));
-    }
-    if bytes.len() >= 2 && bytes[0] == 0xfe && bytes[1] == 0xff {
-        let units: Vec<u16> = bytes[2..].chunks_exact(2).map(|p| u16::from_be_bytes([p[0], p[1]])).collect();
-        return Some(String::from_utf16_lossy(&units));
-    }
-    let slice = if bytes.len() >= 3 && bytes[0] == 0xef && bytes[1] == 0xbb && bytes[2] == 0xbf { &bytes[3..] } else { bytes };
-    if slice.contains(&0) {
-        return None;
-    }
-    Some(String::from_utf8_lossy(slice).into_owned())
-}
-fn format_json_preview(text: &str) -> (String, bool) {
-    match serde_json::from_str::<serde_json::Value>(text) {
-        Ok(value) => match serde_json::to_string_pretty(&value) {
-            Ok(pretty) => (pretty, true),
-            Err(_) => (text.to_owned(), false),
-        },
-        Err(_) => (text.to_owned(), false),
-    }
-}
-fn cap_chars(mut text: String, max: usize) -> (String, bool) {
-    if let Some((index, _)) = text.char_indices().nth(max) {
-        text.truncate(index);
-        (text, true)
-    } else {
-        (text, false)
-    }
-}
+mod text;
+pub use text::JsonLayout;
 // The file may have grown or been replaced after metadata(). Never hand a
 // partial image to a codec. One sentinel byte detects growth even at the cap.
 fn read_image(file: impl Read, expected: u64) -> Result<Vec<u8>, &'static str> {
@@ -1444,25 +1413,8 @@ pub fn preview_file(target: &str) -> Preview {
         };
     }
 
-    let mut bytes = Vec::with_capacity((preview.size as usize).min(PREVIEW_TEXT_MAX));
-    let read_result = std::fs::File::open(&path).and_then(|file| {
-        file.take(PREVIEW_TEXT_MAX as u64).read_to_end(&mut bytes)
-    });
-    if read_result.is_err() { return preview.unreadable(); }
-    let Some(decoded) = decode_preview_text(&bytes) else { return preview.info("binary") };
-    let normalized = decoded.replace("\r\n", "\n").replace('\r', "\n");
-    if normalized.trim().is_empty() { return preview.info("empty"); }
-    let (text, formatted) = if kind == "json" {
-        format_json_preview(&normalized)
-    } else {
-        (normalized, false)
-    };
-    let (text, capped) = cap_chars(text, PREVIEW_TEXT_MAX);
-    Preview {
-        kind, text, formatted,
-        truncated: capped || preview.size > PREVIEW_TEXT_MAX as u64,
-        ..preview
-    }
+    let Ok(file) = std::fs::File::open(&path) else { return preview.unreadable() };
+    text::read(file, kind, preview)
 }
 
 pub const PANEL_PROPERTY: *const u16 = windows_sys::core::w!("Highlighter.Native.LocalSearchPanel");
@@ -1701,13 +1653,5 @@ mod tests {
         assert_eq!(preview_kind("rs", "main.rs"), "code");
         assert_eq!(preview_kind("", "README"), "text");
         assert_eq!(preview_kind("bin", "data.bin"), "info");
-        assert_eq!(decode_preview_text(&[0xff, 0xfe, b'A', 0, b'B', 0]).unwrap(), "AB");
-        assert_eq!(decode_preview_text(&[0xfe, 0xff, 0, b'A', 0, b'B']).unwrap(), "AB");
-        assert_eq!(decode_preview_text(b"\xef\xbb\xbfhi").unwrap(), "hi");
-        assert!(decode_preview_text(b"a\0b").is_none());
-        assert_eq!(format_json_preview("{\"a\":1}"), ("{\n  \"a\": 1\n}".to_owned(), true));
-        assert_eq!(format_json_preview("nope"), ("nope".to_owned(), false));
-        assert_eq!(cap_chars("中文ab".to_owned(), 2), ("中文".to_owned(), true));
-        assert_eq!(cap_chars("中文".to_owned(), 2), ("中文".to_owned(), false));
     }
 }

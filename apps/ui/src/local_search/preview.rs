@@ -1,6 +1,7 @@
 //! One background reader/decoder per search window. Cancelling a GPUI task
 //! does not stop a synchronous codec, so only its completion frees the slot.
 mod image;
+mod find;
 mod view;
 
 use super::{Context, Search, search};
@@ -17,6 +18,9 @@ pub(super) struct PreviewState {
     loading: bool,
     payload: Option<Preview>,
     image: Option<Arc<RenderImage>>,
+    pretty: bool,
+    find: Option<find::Find>,
+    scroll: gpui::ScrollHandle,
 }
 
 #[derive(Default)]
@@ -88,6 +92,10 @@ impl Job {
     }
 
     fn prepare(&self, mut payload: Preview) -> (Preview, Option<Arc<RenderImage>>) {
+        // Match exactly what is rendered, including expanded code tabs.
+        if payload.kind == "code" && payload.text.contains('\t') {
+            payload.text = payload.text.replace('\t', "    ");
+        }
         let image = payload.image.take().and_then(|bytes| {
             // No encoded data enters GPUI's asset cache or the window state.
             match image::decode(&payload.extension, &bytes, self.size, &self.cancelled) {
@@ -128,6 +136,9 @@ impl Search {
             loading: true,
             payload: None,
             image: None,
+            pretty: false,
+            find: None,
+            scroll: Default::default(),
         });
         let first = self.preview_jobs.request(item.full_path.clone());
         cx.notify();
