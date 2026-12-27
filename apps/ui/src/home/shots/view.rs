@@ -32,6 +32,7 @@ impl Gallery {
         let failed = item.ocr == gallery::Ocr::Failed && !pending;
         let image = div()
             .id(("capture-preview", token))
+            .debug_selector(move || format!("capture-preview-{i}"))
             .relative()
             .role(Role::Button)
             .aria_label(tr("预览原图"))
@@ -391,6 +392,7 @@ impl Gallery {
         );
         let capture = div()
             .id("history-image-zoom")
+            .debug_selector(|| "history-image-zoom".into())
             .relative()
             .flex_none()
             .cursor_pointer()
@@ -421,6 +423,7 @@ impl Gallery {
             }));
         let viewport = div()
             .id("history-viewport")
+            .debug_selector(|| "history-viewport".into())
             .size_full()
             .min_h_0()
             .min_w_0()

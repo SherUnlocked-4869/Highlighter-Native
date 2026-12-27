@@ -15,6 +15,8 @@ use windows_sys::Win32::System::DataExchange::GetClipboardSequenceNumber;
 mod bookmark;
 mod capacity;
 mod compare;
+#[cfg(all(test, todo_view_tests))]
+mod fixture;
 mod index;
 mod links;
 mod peek;
@@ -246,13 +248,27 @@ impl Gallery {
             this.release_sheet(cx);
         })
         .detach();
+        let mut result = Self::empty(w, cx, resume, query, gallery::capacity_mib());
+        result.refresh(false, cx);
+        result
+    }
+
+    // Build the page independently of native notifications, preferences and
+    // the first disk scan. TestPlatform supplies only in-memory inputs here.
+    fn empty(
+        w: &mut Window,
+        cx: &mut Context<Self>,
+        resume: Option<Bookmark>,
+        query: Field,
+        limit_mib: u32,
+    ) -> Self {
         let list = ListState::new(0, ListAlignment::Top, px(50.));
         let owner = cx.weak_entity();
         list.set_scroll_handler(move |_, _, cx| {
             // A late OCR match must never move the list after a manual scroll.
             let _ = owner.update(cx, |this, _| this.position = None);
         });
-        let mut result = Self {
+        Self {
             directory: None,
             resume,
             position: None,
@@ -285,16 +301,14 @@ impl Gallery {
             comparison: None,
             pdf: None,
             sheet: None,
-            limit_mib: gallery::capacity_mib(),
+            limit_mib,
             space_options: false,
             cleanup: None,
             linked: None,
             viewer: Default::default(),
             trail: Default::default(),
             message: String::new(),
-        };
-        result.refresh(false, cx);
-        result
+        }
     }
     pub(super) fn locate(&mut self, name: &'static str, w: &mut Window, cx: &mut Context<Self>) {
         self.filters.close();

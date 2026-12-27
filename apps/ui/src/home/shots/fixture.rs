@@ -1,0 +1,399 @@
+//! TestPlatform only. The real gallery controls receive anonymous IDs, synthetic
+//! pixels and an empty page. No catalog lookup, native window, clipboard or save.
+use super::*;
+use gallery::storyboard::{Problem, Sheet};
+use gpui::{Bounds, MouseButton, Pixels, TestAppContext, VisualTestContext, point, size};
+use std::sync::atomic::{AtomicBool, Ordering};
+
+struct Frame(Entity<Gallery>);
+
+impl Render for Frame {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div().size_full().flex().flex_col().child(self.0.clone())
+    }
+}
+
+// Preserve the production grid, dimensions, worker cancellation and hit tests.
+// Nothing in this fixture decodes history files or draws platform fonts.
+pub(super) fn synthetic_sheet(
+    cells: Vec<(Item, String)>,
+    columns: usize,
+    numbered: bool,
+    stop: &AtomicBool,
+) -> Result<(Sheet, Vec<u8>), Problem> {
+    if stop.load(Ordering::Acquire) {
+        return Err("已取消拼图".into());
+    }
+    let labelled = numbered || cells.iter().any(|(_, caption)| !caption.trim().is_empty());
+    let plan = Sheet::synthetic(
+        cells.into_iter().map(|(item, _)| item).collect(),
+        columns,
+        labelled,
+    )?;
+    let (width, height) = plan.size();
+    Ok((plan, vec![255; 4 * width as usize * height as usize]))
+}
+
+pub(super) fn page(
+    app: &mut TestAppContext,
+    width: f32,
+    height: f32,
+) -> (Entity<Gallery>, &mut VisualTestContext) {
+    app.update(input::bind);
+    let (frame, cx) = app.add_window_view(|w, cx| {
+        let page = cx.new(|cx| {
+            let query = input::field(cx, w, "搜索截图", "搜索截图", 2, String::new());
+            let view = Gallery::empty(w, cx, None, query, 0);
+            w.focus(&view.focus, cx);
+            view
+        });
+        Frame(page)
+    });
+    cx.simulate_resize(size(px(width), px(height)));
+    cx.run_until_parked();
+    let gallery = cx.update(|_, cx| frame.read(cx).0.clone());
+    (gallery, cx)
+}
+
+pub(super) fn bounds(cx: &mut VisualTestContext, id: &'static str) -> Bounds<Pixels> {
+    cx.run_until_parked();
+    let area = cx
+        .debug_bounds(id)
+        .unwrap_or_else(|| panic!("missing {id}"));
+    let viewport = cx.update(|w, _| w.viewport_size());
+    assert!(
+        area.size.width > px(3.) && area.size.height > px(3.),
+        "collapsed {id}: {area:?}"
+    );
+    assert!(
+        area.left() >= px(-1.)
+            && area.top() >= px(-1.)
+            && area.right() <= viewport.width + px(1.)
+            && area.bottom() <= viewport.height + px(1.),
+        "{id}: {area:?} outside {viewport:?}"
+    );
+    area
+}
+
+pub(super) fn click(cx: &mut VisualTestContext, id: &'static str) {
+    let at = bounds(cx, id).center();
+    cx.simulate_click(at, Default::default());
+    cx.run_until_parked();
+}
+
+pub(super) fn escape(cx: &mut VisualTestContext) {
+    cx.simulate_keystrokes("escape");
+    cx.simulate_event(gpui::KeyUpEvent {
+        keystroke: gpui::Keystroke::parse("escape").unwrap(),
+    });
+}
+
+const BASE: [u8; 4] = [0, 0, 200, 255];
+const LIGHT: [u8; 4] = [100, 100, 220, 255];
+const OTHER: [u8; 4] = [0, 200, 0, 255];
+
+fn open_preview(app: &mut TestAppContext) -> (Entity<Gallery>, &mut VisualTestContext) {
+    let (view, cx) = page(app, 680., 448.);
+    cx.update(|w, cx| {
+        view.update(cx, |g, cx| {
+            let (width, height) = (450, 210);
+            let item = Item::synthetic("stripes", width, height);
+            let data = image::RgbaImage::from_fn(width, height, |x, _| {
+                image::Rgba([BASE, LIGHT, OTHER][x as usize / 150])
+            });
+            g.preview = Some(Preview {
+                document: item.clone(),
+                item,
+                index: 0,
+                width,
+                height,
+                image: tile(data),
+                tone: None,
+                zoom: false,
+                scroll: Default::default(),
+                scroll_dpi: std::cell::Cell::new(w.scale_factor()),
+            });
+            w.focus(&g.focus, cx);
+            cx.notify();
+        })
+    });
+    cx.run_until_parked();
+    (view, cx)
+}
+
+fn stripes(view: &Entity<Gallery>, cx: &mut VisualTestContext) -> [[u8; 4]; 3] {
+    cx.update(|_, cx| {
+        let p = view.read(cx).preview.as_ref().unwrap();
+        let image = p.displayed_image();
+        let bytes = image.as_bytes(0).unwrap();
+        [75, 225, 375].map(|x| {
+            let i = 4 * (105 * 450 + x);
+            bytes[i..i + 4].try_into().unwrap()
+        })
+    })
+}
+
+#[test]
+fn pick_on_the_rendered_image_hold_outside_and_escape_two_layers() {
+    let mut app = TestAppContext::single();
+    let (view, cx) = open_preview(&mut app);
+    let original = [BASE, LIGHT, OTHER];
+    assert_eq!(stripes(&view, cx), original);
+    click(cx, "tone-enter");
+    assert!(
+        stripes(&view, cx)
+            .iter()
+            .all(|c| c[0] == c[1] && c[1] == c[2])
+    );
+    let image = bounds(cx, "history-image-zoom");
+    let at = point(image.left() + image.size.width / 6., image.center().y);
+    cx.simulate_click(at, Default::default());
+    cx.run_until_parked();
+    let similar = stripes(&view, cx);
+    assert_eq!(&similar[..2], &original[..2]);
+    assert_ne!(similar[2], OTHER);
+    click(cx, "tone-exact");
+    let exact = stripes(&view, cx);
+    assert_eq!(exact[0], BASE);
+    assert_ne!(exact[1], LIGHT);
+    let at = bounds(cx, "tone-hold").center();
+    cx.simulate_mouse_down(at, MouseButton::Left, Default::default());
+    assert_eq!(stripes(&view, cx), original);
+    cx.simulate_mouse_up(image.center(), MouseButton::Left, Default::default());
+    assert_eq!(stripes(&view, cx), exact);
+    escape(cx);
+    assert_eq!(stripes(&view, cx), original);
+    assert!(cx.debug_bounds("tone-enter").is_some());
+    escape(cx);
+    cx.update(|_, cx| assert!(view.read(cx).preview.is_none()));
+}
+
+#[test]
+fn immediate_escape_after_entering_colors_returns_to_the_original() {
+    let mut app = TestAppContext::single();
+    let (view, cx) = open_preview(&mut app);
+    click(cx, "tone-enter");
+    escape(cx);
+    assert_eq!(stripes(&view, cx), [BASE, LIGHT, OTHER]);
+    assert!(cx.debug_bounds("tone-enter").is_some());
+}
+
+#[test]
+fn narrow_preview_zoom_and_reset_keep_the_output_pixels() {
+    let mut app = TestAppContext::single();
+    let (view, cx) = open_preview(&mut app);
+    cx.simulate_scale_factor_change(1.5);
+    cx.simulate_resize(size(px(480.), px(320.)));
+    click(cx, "tone-enter");
+    let gray = stripes(&view, cx);
+    let image = bounds(cx, "history-image-zoom");
+    let port = bounds(cx, "history-viewport");
+    assert!(
+        image.bottom() <= port.bottom() + px(1.),
+        "fit image {image:?} clipped by {port:?}"
+    );
+    let at = point(image.right() - image.size.width / 6., image.center().y);
+    cx.simulate_click(at, Default::default());
+    assert_eq!(stripes(&view, cx)[2], OTHER);
+    let image = bounds(cx, "history-image-zoom");
+    let port = bounds(cx, "history-viewport");
+    assert!(
+        image.bottom() <= port.bottom() + px(1.),
+        "sample legend clips image {image:?} in {port:?}"
+    );
+    click(cx, "tone-zoom");
+    cx.update(|_, cx| assert!(view.read(cx).preview.as_ref().unwrap().zoom));
+    click(cx, "tone-reset");
+    assert_eq!(stripes(&view, cx), gray);
+    click(cx, "tone-exit");
+    assert_eq!(stripes(&view, cx), [BASE, LIGHT, OTHER]);
+    escape(cx);
+    cx.update(|_, cx| assert!(view.read(cx).preview.is_none()));
+}
+
+fn open_sheet(app: &mut TestAppContext) -> (Entity<Gallery>, &mut VisualTestContext) {
+    let (view, cx) = page(app, 790., 540.);
+    cx.update(|_, cx| {
+        view.update(cx, |g, cx| {
+            g.items = ["north", "east", "west"]
+                .map(|id| Item::synthetic(id, 160, 120))
+                .into();
+            g.selected = g
+                .items
+                .iter()
+                .map(|item| item.document_id().to_owned())
+                .collect();
+            // Leave grid rows empty. There is nothing on disk to thumbnail.
+            cx.notify();
+        })
+    });
+    click(cx, "export-sheet");
+    (view, cx)
+}
+
+#[test]
+fn captions_follow_reordering_and_removal_without_changing_the_list_selection() {
+    let mut app = TestAppContext::single();
+    let (view, cx) = open_sheet(&mut app);
+    let first = bounds(cx, "sheet-down-0");
+    cx.simulate_click(
+        point(first.center().x, first.bottom() + px(15.)),
+        Default::default(),
+    );
+    cx.simulate_input("North 北");
+    click(cx, "sheet-down-0");
+    cx.update(|_, cx| {
+        let rows = view.read(cx).sheet.as_ref().unwrap().captions(cx);
+        assert_eq!(
+            rows[1],
+            ("north".into(), "North 北".into(), "North 北".into())
+        );
+    });
+    click(cx, "sheet-columns-3");
+    click(cx, "sheet-labels-0");
+    click(cx, "sheet-remove-0");
+    cx.update(|_, cx| {
+        let review = view.read(cx).sheet.as_ref().unwrap();
+        assert_eq!(review.test_layout(), (2, false));
+        assert_eq!(
+            review.captions(cx)[0],
+            ("north".into(), "North 北".into(), "North 北".into())
+        );
+    });
+    escape(cx);
+    cx.executor()
+        .advance_clock(std::time::Duration::from_secs(1));
+    cx.run_until_parked();
+    cx.update(|_, cx| {
+        let g = view.read(cx);
+        assert!(g.sheet.is_none());
+        assert_eq!(
+            g.picked()
+                .into_iter()
+                .map(|i| i.id().to_owned())
+                .collect::<Vec<_>>(),
+            ["north", "east", "west"]
+        );
+    });
+}
+
+#[test]
+fn removing_the_last_row_preserves_escape_when_its_button_disappears() {
+    let mut app = TestAppContext::single();
+    let (view, cx) = open_sheet(&mut app);
+    click(cx, "sheet-remove-2");
+    cx.update(|_, cx| assert_eq!(view.read(cx).sheet.as_ref().unwrap().captions(cx).len(), 2));
+    escape(cx);
+    cx.update(|_, cx| assert!(view.read(cx).sheet.is_none()));
+}
+
+#[test]
+fn removing_a_second_row_keeps_back_available_with_only_one_image() {
+    let mut app = TestAppContext::single();
+    let (view, cx) = open_sheet(&mut app);
+    click(cx, "sheet-remove-2");
+    click(cx, "sheet-remove-0");
+    cx.update(|_, cx| assert_eq!(view.read(cx).sheet.as_ref().unwrap().captions(cx).len(), 1));
+    assert!(cx.debug_bounds("sheet-preview").is_none());
+    escape(cx);
+    cx.update(|_, cx| assert!(view.read(cx).sheet.is_none()));
+}
+
+#[test]
+fn a_cell_click_and_escape_return_to_the_same_sheet_before_leaving() {
+    let mut app = TestAppContext::single();
+    let (view, cx) = open_sheet(&mut app);
+    cx.simulate_resize(size(px(480.), px(360.)));
+    let stage = bounds(cx, "sheet-preview");
+    let at = stage.center() - point(stage.size.width / 4., stage.size.width / 14.);
+    cx.simulate_click(at, Default::default());
+    cx.update(|_, cx| assert_eq!(view.read(cx).sheet.as_ref().unwrap().test_detail(), Some(0)));
+    escape(cx);
+    cx.update(|_, cx| assert_eq!(view.read(cx).sheet.as_ref().unwrap().test_detail(), None));
+    click(cx, "sheet-back");
+    cx.update(|_, cx| assert!(view.read(cx).sheet.is_none()));
+}
+
+#[test]
+fn double_click_on_a_cell_does_not_dismiss_the_detail() {
+    let mut app = TestAppContext::single();
+    let (view, cx) = open_sheet(&mut app);
+    let stage = bounds(cx, "sheet-preview");
+    let at = stage.center() - point(stage.size.width / 4., stage.size.width / 14.);
+    cx.simulate_click(at, Default::default());
+    cx.update(|_, cx| assert_eq!(view.read(cx).sheet.as_ref().unwrap().test_detail(), Some(0)));
+    second_click(cx, at);
+    cx.update(|_, cx| assert_eq!(view.read(cx).sheet.as_ref().unwrap().test_detail(), Some(0)));
+}
+
+fn second_click(cx: &mut VisualTestContext, at: gpui::Point<Pixels>) {
+    cx.simulate_event(gpui::MouseDownEvent {
+        position: at,
+        button: MouseButton::Left,
+        modifiers: Default::default(),
+        click_count: 2,
+        first_mouse: false,
+    });
+    cx.simulate_event(gpui::MouseUpEvent {
+        position: at,
+        button: MouseButton::Left,
+        modifiers: Default::default(),
+        click_count: 2,
+    });
+}
+
+#[test]
+fn double_click_on_back_returns_to_the_sheet_and_keeps_unsaved_changes() {
+    let mut app = TestAppContext::single();
+    let (view, cx) = open_sheet(&mut app);
+    click(cx, "sheet-labels-0");
+    let stage = bounds(cx, "sheet-preview");
+    let at = stage.center() - point(stage.size.width / 4., stage.size.width / 14.);
+    cx.simulate_click(at, Default::default());
+    cx.update(|_, cx| assert_eq!(view.read(cx).sheet.as_ref().unwrap().test_detail(), Some(0)));
+    let back = bounds(cx, "sheet-back");
+    let at = point(back.right() - px(12.), back.center().y);
+    cx.simulate_click(at, Default::default());
+    assert!(bounds(cx, "sheet-back").contains(&at));
+    second_click(cx, at);
+    cx.update(|_, cx| {
+        let sheet = view
+            .read(cx)
+            .sheet
+            .as_ref()
+            .expect("back discarded unsaved sheet");
+        assert_eq!(sheet.test_layout(), (2, false));
+        assert_eq!(sheet.test_detail(), None);
+    });
+}
+
+#[test]
+fn escape_cancels_an_in_flight_preview_without_freeing_the_decode_slot() {
+    let mut app = TestAppContext::single();
+    let (view, cx) = page(&mut app, 880., 660.);
+    let token = cx.update(|w, cx| {
+        view.update(cx, |g, cx| {
+            g.items = vec![Item::synthetic("later", 8, 8)];
+            g.busy = true;
+            // A busy viewer can receive another card click, but it never
+            // requests thumbnails until the background job has finished.
+            g.rows = vec![0];
+            g.layout(false);
+            w.focus(&g.focus, cx);
+            cx.notify();
+            g.viewer.begin()
+        })
+    });
+    cx.run_until_parked();
+    escape(cx);
+    assert!(token.load(Ordering::Relaxed));
+    cx.update(|_, cx| assert!(view.read(cx).busy));
+    click(cx, "capture-preview-0");
+    cx.update(|_, cx| {
+        view.update(cx, |g, _| {
+            assert!(g.busy && g.viewer.opening.is_some());
+            assert_eq!(g.viewer.finish_open(), Some(("later".to_owned(), 0)));
+            assert!(g.preview.is_none());
+        })
+    });
+}

@@ -223,13 +223,17 @@ impl Gallery {
             let stop = token.clone();
             let result = cx
                 .background_spawn(async move {
-                    Sheet::render(cells, columns, numbered, || stop.load(Ordering::Acquire))
-                        .and_then(|(plan, pixels)| {
-                            let (w, h) = plan.size();
-                            let data = image::RgbaImage::from_raw(w, h, pixels)
-                                .ok_or("无法生成拼图预览")?;
-                            Ok((plan, data))
-                        })
+                    #[cfg(not(all(test, todo_view_tests)))]
+                    let rendered =
+                        Sheet::render(cells, columns, numbered, || stop.load(Ordering::Acquire));
+                    #[cfg(all(test, todo_view_tests))]
+                    let rendered = super::fixture::synthetic_sheet(cells, columns, numbered, &stop);
+                    rendered.and_then(|(plan, pixels)| {
+                        let (w, h) = plan.size();
+                        let data =
+                            image::RgbaImage::from_raw(w, h, pixels).ok_or("无法生成拼图预览")?;
+                        Ok((plan, data))
+                    })
                 })
                 .await;
             let _ = this.update(cx, |this, cx| {
@@ -309,6 +313,30 @@ impl Gallery {
         })
         .detach();
         cx.notify();
+    }
+}
+
+#[cfg(all(test, todo_view_tests))]
+impl Review {
+    pub(super) fn captions(&self, cx: &App) -> Vec<(String, String, String)> {
+        self.rows
+            .iter()
+            .map(|r| {
+                (
+                    r.item.id().into(),
+                    r.field.read(cx).query().into(),
+                    r.text.clone(),
+                )
+            })
+            .collect()
+    }
+
+    pub(super) fn test_detail(&self) -> Option<usize> {
+        self.detail
+    }
+
+    pub(super) fn test_layout(&self) -> (usize, bool) {
+        (self.columns, self.numbered)
     }
 }
 
