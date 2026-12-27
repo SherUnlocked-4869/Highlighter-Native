@@ -9,9 +9,9 @@
 | 项目 | 本地提交 | 关键落点 |
 |---|---|---|
 | [P02](plan-gallery.md#p02) | `0825335` | [普通图逐行读取](../../apps/host/src/surface/gallery/region.rs) · [取消与排队](../../apps/ui/src/home/shots/viewer.rs) |
-| [V01](plan-gallery.md#v01) | `1c3f7f9`、`87eb224` | [切口与版本核验](../../apps/host/src/surface/gallery/pagination.rs) · [分页写入](../../apps/host/src/surface/export/pdf.rs) · [切口面板](../../apps/ui/src/home/shots/pdf/width.rs) |
-| [R04](plan-gallery.md#r04) | `71230e9`、`5ce8c11` | [按版本反查待办](../../apps/host/src/todo/ingress/links.rs) · [查看关联](../../apps/ui/src/home/shots/links.rs) · [核对删除](../../apps/ui/src/home/shots/capacity.rs) |
-| [V02](plan-gallery.md#v02) | `020a3c1` | [拼图与输出](../../apps/host/src/surface/gallery/storyboard.rs) · [排序、说明、核图](../../apps/ui/src/home/shots/sheet.rs) |
+| [V01](plan-gallery.md#v01) | `1c3f7f9`、`87eb224`、`0c1378c`、`ea29fd0`、`c5d143d` | [切口与版本核验](../../apps/host/src/surface/gallery/pagination.rs) · [分页写入](../../apps/host/src/surface/export/pdf.rs) · [整图回退](../../apps/host/src/surface/gallery/pdf_batch.rs) · [切口面板](../../apps/ui/src/home/shots/pdf/width.rs) |
+| [R04](plan-gallery.md#r04) | `71230e9`、`5ce8c11`、`f8de0cc` | [按版本反查待办](../../apps/host/src/todo/ingress/links.rs) · [查看关联](../../apps/ui/src/home/shots/links.rs) · [核对删除](../../apps/ui/src/home/shots/capacity.rs) |
+| [V02](plan-gallery.md#v02) | `020a3c1`、`0c1378c`、`c5d143d` | [拼图与输出](../../apps/host/src/surface/gallery/storyboard.rs) · [保存目标核验](../../apps/host/src/surface/export/file.rs) · [排序、说明、核图](../../apps/ui/src/home/shots/sheet.rs) |
 | [U05](plan-gallery.md#u05) | `de09544` | [只读取样与释放](../../apps/ui/src/home/shots/tone.rs) · [近似选色与外轮廓](../../apps/ui/src/home/shots/tone/filter.rs) |
 | 交叉核验 | `dc7c0f8`、`65cf829`、`3e7044d`、`d2ba2ef` | [繁英文案](../../crates/platform-win/src/locale/experience/gallery.rs) · [共享操作、焦点与过期事件](../../apps/ui/src/home/shots.rs) · [卡片布局](../../apps/ui/src/home/shots/view.rs) |
 
@@ -29,10 +29,12 @@
 
 按宽模式最多 50 页。超过上限可保留整图或先拆图。按源图明暗平坦区试排，未识别文字。「需核对」应检查是否切过文字或关键细节。窄图放大不增加细节。输出只读当前合成图，按行写入，透明区域铺白。该模式采用原批量 PDF 的静态 8 位 RGB、RGBA PNG 解码范围。多选 PDF 及截图工具栏原有导出流程保留。
 
+最初只选一张长图时，按宽分页和「整图一页」都在开始写入前与临时文件同步完成后复查当前版本。若版本 1 仍能打开但已出现版本 2，返回「整图一页」也不能继续输出版本 1，需返回列表重新选择。多选后移除到只剩一页、分卷失败后仅剩一页，都沿用原批量核对时选中的版本。
+
 <a id="r04"></a>
 ### R04 查看关联及清理前核验
 
-在截图卡片点「相关待办」，核对现存各版本关联的未完成、已完成和回收站条数。点「展开标题」按组查看，开启隐藏标题时只显示隐藏提示。未保存的草稿、已失效的引用、同名替换文件不计入。旁边的「转为待办」仍用于创建草稿。
+在截图卡片点「相关待办」，核对现存各版本关联的未完成、已完成和回收站条数。点「展开标题」按组查看，开启隐藏标题时只显示隐藏提示。未保存的草稿、已失效的引用、同名替换文件不计入。旁边的「转为待办」仍用于创建草稿。 若截图在查询前或查询期间换版，点「返回并刷新列表」后重新选择。若仅待办库读取失败，仍可在原图上重试。
 
 单删、多选删除、清空和空间管理清理都会核验。涉及关联时可返回、排除整条关联记录或确认继续。「排除关联记录」重算版本、字节与剩余缺口，不补选其他记录。查库失败可重试，未核实或清单为空时禁止删除。最终确认后再查版本和引用，有变化时停止并要求重新核对。删除后保留待办，失去原截图来源。两个数据源之间没有跨库事务，重查不能锁住之后新增的引用。自动淘汰和修订上限维持原逻辑。
 
@@ -41,7 +43,9 @@
 
 在「截图历史」勾选 2–9 张，点「拼成一张」。初始顺序沿用历史列表。选单列、双列或三列网格，可切换编号、填写单行说明、上移、下移或移除。每格说明最多 40 个字符，实际宽度不足还要缩短。点预览中的格子，按导出像素的 100% 核对，点图或「返回全图」退出细看。面板显示最终尺寸、每格版本和缩放比例。
 
-点「导出 PNG」生成一张白底平面图，上限 2400 × 3000 像素。说明跟随图片移动，不自动读取任务标题或图中文字。过长截图建议单独发送或改用 PDF。移除只改拼图，保留历史勾选。缺图、换库、换版或不支持的格式会阻止输出，需重试、移除问题格或返回重选。已存在的普通文件须经另存对话框确认，禁止覆盖受管历史文件。
+点「导出 PNG」生成一张白底平面图，上限 2400 × 3000 像素。说明跟随图片移动，不自动读取任务标题或图中文字。过长截图建议单独发送或改用 PDF。移除只改拼图，保留历史勾选。缺图、换库、换版或不支持的格式会阻止输出，需重试、移除问题格或返回重选。已存在的普通文件须经另存对话框确认。[受管名称保护](../../apps/host/src/surface/gallery.rs)仅覆盖当前历史目录里属于该库命名空间的截图和修订。旧库、备份或其他目录里的同名文件仍可能在确认后被替换，请核对目录或另选文件名。
+
+**另存时的同名文件保护**适用于拼图 PNG、按宽 PDF 和上述单张长图的「整图一页」。对话框返回时记录目标状态。新文件名使用不允许覆盖的系统移动操作。临时文件编码并同步完成后，再次核对所有源图是否仍为当前版本。对已存在的目标复查卷标识、文件编号、大小和时间。目标已改动、换成其他文件、消失或无法可靠核对时停止，提示重选文件名。进程内串行处理这几个入口的替换核验和改名。最后一次复查与实际改名是两个系统调用，仍存在其他进程在这之间新增修订或更换目标的短暂窗口。
 
 <a id="u05"></a>
 ### U05 按颜色看
@@ -52,19 +56,21 @@
 
 ## 自动化证据
 
-在 Windows 工作区用默认目标目录、离线锁定依赖和隔离样本执行。只列对应筛选范围，同一条测试多次通过只计一次。
+在 Windows 工作区用默认目标目录、离线锁定依赖和隔离样本执行。本轮复核共 91 项通过。只列对应筛选范围，同一条测试多次通过只计一次。 P02 新增的全帧与逐行解码对照、单独的 Release 计时均由总表另记，本组筛选不计入这两项。
 
 ```powershell
-cargo test --locked --offline -p highlighter-host --lib -- surface::gallery::pagination:: surface::gallery::tests::pdf_review surface::gallery::region:: surface::gallery::capacity:: surface::gallery::tests::cleanup surface::gallery::tests::todo surface::gallery::tests::capture_links surface::gallery::storyboard:: surface::gallery::thumbnail:: surface::gallery::comparison:: surface::gallery::index:: --test-threads=1
+cargo test --locked --offline -p highlighter-host --lib -- surface::gallery::pagination:: surface::gallery::tests::export_target:: surface::gallery::tests::file_export_cannot_replace_a_managed_version surface::gallery::tests::pdf_review surface::gallery::region:: surface::gallery::capacity:: surface::gallery::tests::cleanup surface::gallery::tests::todo surface::gallery::tests::capture_links surface::gallery::storyboard:: surface::gallery::thumbnail:: surface::gallery::comparison:: surface::gallery::index:: --skip surface::gallery::region::compatibility:: --test-threads=1
 cargo test --locked --offline -p highlighter-native --bin highlighter-native home::shots:: -- --test-threads=1
 cargo test --locked --offline -p platform-win --lib -- locale::experience::gallery:: --test-threads=1
 ```
 
 | 检查 | 结果 | 关键断言 |
 |---|---|---|
-| 主机图库 | 39 通过 | 4000 × 3000 合成 PNG 于 300、2700 行取消，灰度、RGB、透明、16 位、Adam7、截断及换库。PDF 回解 540、1080 像素宽样本逐行核对，另生成 10、50 页并拒绝 51 页，原 51 页多选分卷保留。拼图回读 RGBA 像素、编号边距、9 与 10 张、损坏和换版。待办覆盖旧版和新版、隐藏标题、回收站、同名替换、排除后不补选。含 R02 识字范围和替换保护回归。 |
-| 图库界面逻辑 | 43 通过 | 取消后只留最后一次点击、版本切换、双击与过期确认、键盘重复、分页坐标、复用切口预览时拒绝旧保存、希腊词尾及多字符小写展开、拼图移除与说明随图移动、灰度和近似、外轮廓不越行、同色文字与交叉、100% 和 150% 缩放坐标、对照不改源像素。 |
-| 词条查询 | 1 通过 | 复核字段占位、分页、拼图、关联核验和识字错误的共享繁英查询。 |
+| 主机图库 | 45 通过 | 4000 × 3000 合成 PNG 于 300、2700 行取消，灰度、RGB、透明、16 位、Adam7、截断及换库。PDF 回解 540、1080 像素宽样本逐行核对，另生成 10、50 页并拒绝 51 页，原 51 页多选分卷保留。拼图回读 RGBA 像素、编号边距、9 与 10 张、损坏和换版。待办覆盖旧版和新版、隐藏标题、回收站、同名替换、排除后不补选。含 R02 识字范围和替换保护回归。 |
+| 图库界面逻辑 | 45 通过 | 取消后只留最后一次点击、版本切换、关联查询中换版和可重试的查库错误、双击与过期确认、键盘重复、分页坐标、复用切口预览时拒绝旧保存、希腊词尾及多字符小写展开、拼图移除与说明随图移动、灰度和近似、外轮廓不越行、同色文字与交叉、100% 和 150% 缩放坐标、对照不改源像素。 |
+| 词条查询 | 1 通过 | 复核字段占位、分页、拼图、保存目标变化、关联核验和识字错误的共享繁英查询。 |
+
+[保存目标回归](../../apps/host/src/surface/gallery/tests/export_target.rs)在仓库临时目录内模拟编码时另一程序创建同名文件、确认替换后原文件改名并出现等长新文件、原地改写、删除、重复使用旧确认及编码失败，逐次核对保留内容和临时文件清理。成功写入仅用 PDF 后缀，以免更改用户的 PNG 导出目录偏好。另测版本 1 进入分页后出现版本 2，单图退回被拒绝，批量清单只剩一项仍按原版本写入。在临时写入句柄关闭后模拟出现新修订，验证新文件未创建、旧文件未覆盖，且临时文件清理完毕。[受管名称用例](../../apps/host/src/surface/gallery/tests.rs)验证当前库原图和修订受保护，同库普通文件名及其他目录同名文件不在保护范围内。
 
 交叉复核覆盖 [R02 识字范围](development-plan.md#r02)。单图复查曾在检索 `ΠΕΡΙΟΧΟΣ` 的小写 `περιοχος` 时命中却不显示上下文，新增测试先复现，改为整串转小写并按原文定位后通过。后台识字错误单列并绑定原图，避免覆盖其他核对面板的提示。待办操作在窄卡片允许换行，识字徽标的点击不会传给原图。离开列表后，延迟到达的缩略图请求不应重新启动。核验、排版和删除的确认按钮均核对当前操作，旧回复、双击第二下和按键连发不能沿用刚才的确认。
 
@@ -72,7 +78,7 @@ cargo test --locked --offline -p platform-win --lib -- locale::experience::galle
 
 1. 用合成图在窄窗口和不同 DPI 下检查卡片日期、双语按钮、识字徽标、长标题、焦点、输入法和切回原列表的位置。快速连点「相关待办」「转为待办」及识字范围，确认彼此不串页。
 2. 记录 4K 普通图首次预览和 Esc 后下一次可用的 P50、P95，观察切换、隐藏和返回时的占用。真实设备与图形资源未量测。
-3. 核对打印分页和窄图可读性，检查同名确认、只读目录、失焦、拖动中断、导出期间新增修订、任务库占用及取消确认。合成测试未操作系统另存对话框和真实待办库。
+3. 核对打印分页和窄图可读性，检查同名确认、只读目录、失焦、拖动中断、导出期间新增修订、任务库占用及取消确认。合成测试未操作系统另存对话框和真实待办库。 用两个测试目录核对另存时同名文件被同步程序创建或替换后的提示，检查旧目标与修订保留情况。
 4. 核对多图文字字体、遮挡成品和实际输出尺寸。用不同 DPI 和滚动位置核对读图轮廓、按住对照、颜色切换与系统剪贴板成品。尚未验收真实点击、打印或剪贴板写入。
 
-开发过程中出现过拼图字体模块路径、测试解码器、按钮参数和像素通道断言问题，已修复并在上述范围复验。并行编辑器重构期间出现过临时编译错误，待依赖恢复后复跑通过。本分项记录不代替整个工作区的发布构建、安装或实机确认。
+开发过程中出现过拼图字体模块路径、测试解码器、按钮参数和像素通道断言问题，已修复并在上述范围复验。并行编辑器重构与 PDF 主机接口切换期间出现过临时编译错误。接口补齐后，R04 关联和空间管理的 5 项定向测试通过，已包含在上方 45 项界面回归中。本分项记录不代替整个工作区的发布构建、安装或实机确认。
