@@ -4,10 +4,15 @@
 
 ## 新会话从这里接手
 
-<a id="todo-transfer-feedback-20261227"></a>
-**2026-12-27 · 待办转入实机反馈已处理，后续源码未制包。** 用户核对实测版本为下方 0.9.4.7。停服通知分析返回空清单，转入页展开「所属清单」会挤动布局。后续代码调整通知提取，在模型明确返回空清单时可按单一停服时段提供标明来源的本机建议，转入页也改用悬浮选择器。保留手动与 AI 两条路径，增加逐项勾选、前置搜索、星标和近七天直接筛选、「今日完成」明细。[待办交接](todo/handoff.md#start) · [开发与离线验证](progress.md#todo-transfer-feedback-20261227) · [待用户复验](todo/validation.md#todo-transfer-feedback-20261227)
-
 <a id="latest-build"></a>
+<a id="todo-transfer-feedback-20261227"></a>
+**2026-12-27 14:41 · 0.9.4.8 待办转入修复版已制包，用户自行安装。** [Windows x64 安装包](../dist/history/0.9.4-20261227.1437.00008/Highlighter-Native-Setup-0.9.4-x64.exe) · [SHA-256](../dist/history/0.9.4-20261227.1437.00008/Highlighter-Native-Setup-0.9.4-x64.exe.sha256) · [构建清单](../dist/history/0.9.4-20261227.1437.00008/build.json)。构建号 **`20261227.1437.00008`**，源码 `86f641d91a7b`。未签名，可手选安装目录。[制包核验](progress.md#todo-transfer-setup-20261227)
+
+**本版待复验**　针对 0.9.4.7 的实机反馈，转入页「所属清单」已改为悬浮选择器。AI 从收件人角度提取通知行动，模型返回空清单时可按明确的停服时段提供标明来源的本机建议。保留手动与 AI 转入，支持草稿勾选、前置搜索、星标与近七天筛选和「今日完成」明细。[待办交接](todo/handoff.md#start) · [开发与离线验证](progress.md#todo-transfer-feedback-20261227) · [实机复验清单](todo/validation.md#todo-transfer-feedback-20261227)
+
+升级前请保存草稿。安装后在「设置 → 关于与更新」核对构建号。真实模型、窗口布局与升级效果待用户确认。
+
+<a id="capture-first-copy-setup-20261227"></a>
 **2026-12-27 13:47 · 0.9.4.7 首次截图复制修复版已制包，用户自行安装。** [Windows x64 安装包](../dist/history/0.9.4-20261227.1346.00007/Highlighter-Native-Setup-0.9.4-x64.exe) · [SHA-256](../dist/history/0.9.4-20261227.1346.00007/Highlighter-Native-Setup-0.9.4-x64.exe.sha256) · [构建清单](../dist/history/0.9.4-20261227.1346.00007/build.json)。构建号 **`20261227.1346.00007`**，源码 `92b8b91a039b`。未签名，可手选安装目录。[制包核验](progress.md#capture-first-copy-setup-20261227)
 
 **首次截图待复验**　用户反馈开机后先复制文字才能复制截图，实测构建号未知。已包含[初始剪贴板校验修复](progress.md#capture-first-copy-20261227) `76ff040`。请安装后核对「设置 → 关于与更新」的构建号。重新登录，在复制任何内容前直接框选截图并点「复制」，粘贴到画图核对选区。再复制一段文字，用 Ctrl+C 复制第二张截图。
