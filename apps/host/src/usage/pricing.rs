@@ -146,7 +146,7 @@ impl PriceTable {
 pub enum CostState { None, Unpriced, Partial, Zero, Priced }
 
 pub fn cost_state(totals: &Totals, cost: Option<f64>, unpriced_models: u64) -> CostState {
-    if totals.total_tokens == 0 && totals.billable_total_tokens == 0 && totals.conversation_count == 0 {
+    if !totals.active() {
         return CostState::None;
     }
     let Some(cost) = cost.filter(|v| v.is_finite()) else { return CostState::Unpriced; };

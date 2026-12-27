@@ -7,11 +7,11 @@
 //! values (hand-built JSON with the original key order and JS number text);
 //! see snapshot_id_for_parts.
 
-use super::pricing::PriceTable;
+use super::pricing::{CostState, PriceTable, cost_state};
 use super::query::{self, QuerySpec};
 use super::store::{Store, StoreError, UsageData};
 use super::time::{self, Period, RangeError, TimeZone};
-use super::types::Source;
+use super::types::{Source, Totals};
 use serde::{Deserialize, Serialize, Serializer};
 use serde_json::Value;
 use std::collections::{BTreeMap, HashSet};
@@ -372,37 +372,27 @@ pub fn js_number_string(value: f64) -> String {
             out.push('0');
         }
         out.push_str(&digits);
-    } else if k == 1 {
-        out.push_str(&digits);
-        out.push('e');
-        if n - 1 >= 0 {
-            out.push('+');
-        }
-        out.push_str(&(n - 1).to_string());
     } else {
         out.push_str(&digits[..1]);
-        out.push('.');
-        out.push_str(&digits[1..]);
-        out.push('e');
-        if n - 1 >= 0 {
-            out.push('+');
+        if k > 1 {
+            out.push('.');
+            out.push_str(&digits[1..]);
         }
-        out.push_str(&(n - 1).to_string());
+        out.push('e');
+        if exponent >= 0 { out.push('+'); }
+        out.push_str(&exponent.to_string());
     }
     out
 }
 
-fn price_state_for(total: u64, conversations: u64, cost: Option<f64>, unpriced_models: u64) -> &'static str {
-    if total == 0 && conversations == 0 {
-        return "none";
-    }
-    let Some(cost) = cost.filter(|number| number.is_finite()) else {
-        return "unpriced";
-    };
-    if unpriced_models > 0 {
-        return "partial";
-    }
-    if cost == 0.0 { "zero" } else { "priced" }
+fn price_state_for(totals: &Totals, cost: Option<f64>, unpriced_models: u64) -> String {
+    match cost_state(totals, cost, unpriced_models) {
+        CostState::None => "none",
+        CostState::Unpriced => "unpriced",
+        CostState::Partial => "partial",
+        CostState::Zero => "zero",
+        CostState::Priced => "priced",
+    }.to_owned()
 }
 
 fn sum_rows(rows: &[ReportDay]) -> ReportTotals {
@@ -771,7 +761,7 @@ pub fn build_report(data: &UsageData, spec: &QuerySpec, app_version: &str, now: 
         let total = if row.totals.billable_total_tokens != 0 { row.totals.billable_total_tokens } else { row.totals.total_tokens };
         let cost_cny = normalize_cost(row.cost_cny);
         let unpriced_models = row.unpriced_models;
-        let price_state = price_state_for(total, row.totals.conversation_count, cost_cny, unpriced_models).to_owned();
+        let price_state = price_state_for(&row.totals, cost_cny, unpriced_models);
         rows.push(ReportDay {
             day: row.day.clone(),
             input: row.totals.input_tokens,
@@ -1091,7 +1081,9 @@ pub fn parse_report(text: &str) -> Result<Report, ReportError> {
         let total = count_json(field_primary_alias(entry, "total", "totalTokens"));
         let cost_cny = cost_json(entry.get("costCny"));
         let unpriced_models = count_json(entry.get("unpricedModels"));
-        let price_state = price_state_for(total, 0, cost_cny, unpriced_models).to_owned();
+        // Aggregate-only snapshots have no separate conversation count.
+        let totals = Totals { total_tokens: total, ..Default::default() };
+        let price_state = price_state_for(&totals, cost_cny, unpriced_models);
         rows.push(ReportDay {
             day: day.to_owned(),
             input,
@@ -1437,7 +1429,7 @@ mod tests {
     use super::*;
     use crate::usage::store::Store;
     use crate::usage::time;
-    use crate::usage::types::{Bucket, PriceVersion, Source, Totals};
+    use crate::usage::types::{Bucket, PriceVersion};
     use std::path::PathBuf;
     use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -1622,6 +1614,8 @@ mod tests {
         assert_eq!(js_number_string(123456789.0), "123456789");
         assert_eq!(js_number_string(0.000001), "0.000001");
         assert_eq!(js_number_string(1e-7), "1e-7");
+        assert_eq!(js_number_string(-1.25e-7), "-1.25e-7");
+        assert_eq!(js_number_string(-3e21), "-3e+21");
         assert_eq!(js_number_string(1e21), "1e+21");
         assert_eq!(js_number_string(1.5e21), "1.5e+21");
         assert_eq!(js_number_string(-2.5), "-2.5");
