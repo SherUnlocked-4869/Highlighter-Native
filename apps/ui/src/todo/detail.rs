@@ -244,7 +244,6 @@ impl Page {
     }
 
     fn steps(&self, t: &Task, cx: &Context<Self>) -> Div {
-        let c = colors();
         let id = t.id;
         let mut steps = column().gap(px(4.)).child(
             row()
@@ -273,11 +272,9 @@ impl Page {
                         tap(("todo-step", i), s.title.clone())
                             .flex_1()
                             .px(px(3.))
-                            .child(glyph(
-                                if s.done { "\u{e73a}" } else { "\u{e739}" },
-                                14.,
-                                rgb(if s.done { c.success } else { c.secondary }),
-                            ))
+                            .role(Role::CheckBox)
+                            .aria_toggled(s.done.into())
+                            .child(home::check_mark(s.done, 15.))
                             .child(text(s.title.clone()).when(s.done, |d| d.line_through()))
                             .on_click(cx.listener(move |this, _, w, cx| {
                                 this.edit(

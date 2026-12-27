@@ -185,7 +185,7 @@ impl Page {
                 (false, true) => "下个月",
                 (false, false) => "上个月",
             };
-            small(
+            small_if(
                 if forward {
                     "agenda-next"
                 } else {
@@ -193,23 +193,19 @@ impl Page {
                 },
                 label,
                 if forward { "\u{e76c}" } else { "\u{e76b}" },
+                target.is_some(),
             )
-            .when(target.is_none(), |d| d.opacity(0.3))
-            .on_click(cx.listener(move |this, _, _, cx| {
-                if target.is_some() {
-                    this.agenda.select(target);
+            .when_some(target, |d, day| d.on_click(cx.listener(move |this, _, _, cx| {
+                    this.agenda.select(Some(day));
                     cx.notify();
-                }
-            }))
+            })))
         };
         let tab = |key: &'static str, name: &'static str, selected: bool| {
-            button(key, name, "")
+            home::segment(key, tr(name), selected)
+                .debug_selector(|| tr(name).into())
                 .px(px(if l.narrow { 5. } else { 9. }))
-                .when(selected, |d| {
-                    d.bg(rgb(c.selected)).text_color(rgb(c.selected_ink))
-                })
         };
-        let mut bar = row()
+        let bar = row()
             .w_full()
             .flex_none()
             .gap(px(if l.narrow { 2. } else { 5. }))
@@ -225,22 +221,24 @@ impl Page {
                     })),
             )
             .child(fill());
+        let mut period = home::segments().flex_none().flex_nowrap();
         for (week, key, label) in [
             (true, "agenda-week", "周历"),
             (false, "agenda-month", "月历"),
         ] {
-            bar = bar.child(tab(key, label, a.week == week).on_click(cx.listener(
+            period = period.child(tab(key, label, a.week == week).on_click(cx.listener(
                 move |this, _, _, cx| {
                     this.agenda.week = week;
                     cx.notify();
                 },
             )));
         }
+        let mut axis_tabs = home::segments().flex_none().flex_nowrap();
         for (axis, key, label) in [
             (Axis::Plan, "agenda-plan", "按计划"),
             (Axis::Due, "agenda-due", "按截止"),
         ] {
-            bar = bar.child(tab(key, label, a.axis == axis).on_click(cx.listener(
+            axis_tabs = axis_tabs.child(tab(key, label, a.axis == axis).on_click(cx.listener(
                 move |this, _, _, cx| {
                     this.agenda.axis = axis;
                     this.agenda.select(Some(this.agenda.date));
@@ -249,7 +247,7 @@ impl Page {
                 },
             )));
         }
-        bar
+        bar.child(period).child(axis_tabs)
     }
 }
 

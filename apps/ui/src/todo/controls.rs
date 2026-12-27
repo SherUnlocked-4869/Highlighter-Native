@@ -117,19 +117,30 @@ fn tap_base(id: impl Into<gpui::ElementId>, label: impl Into<String>) -> Button 
         .debug_selector(|| label.clone())
         .role(Role::Button)
         .aria_label(label)
-        .tab_index(0)
         .h(px(if compact() { 28. } else { 32. }))
         .gap(px(6.))
         .px(px(8.))
         .rounded(edge(6.))
         .border_1()
         .border_color(gpui::transparent_black())
-        .cursor_pointer()
 }
 
 pub(super) fn tap(id: impl Into<gpui::ElementId>, label: impl Into<String>) -> Button {
+    tap_if(id, label, true)
+}
+
+pub(super) fn tap_if(
+    id: impl Into<gpui::ElementId>,
+    label: impl Into<String>,
+    enabled: bool,
+) -> Button {
+    let base = tap_base(id, label);
+    if !enabled {
+        return base.cursor_default().opacity(0.5);
+    }
     let c = colors();
-    tap_base(id, label)
+    base.tab_index(0)
+        .cursor_pointer()
         .hover(move |d| d.bg(rgb(c.hover)))
         .active(move |d| d.bg(rgb(c.pressed)))
         .focus_visible(move |d| d.border_color(rgb(c.link)))
@@ -141,9 +152,13 @@ pub(super) fn accent(
     danger: bool,
 ) -> Button {
     let c = colors();
+    // The warning fill is independent of the user's chosen accent.
+    let ink = if danger { c.surface } else { c.on_primary };
     tap_base(id, label)
+        .tab_index(0)
+        .cursor_pointer()
         .bg(rgb(if danger { c.danger } else { c.primary }))
-        .text_color(rgb(c.on_primary))
+        .text_color(rgb(ink))
         .hover(move |d| {
             if danger {
                 d.opacity(0.92)
@@ -158,7 +173,7 @@ pub(super) fn accent(
                 d.bg(rgb(c.emphasis(true)))
             }
         })
-        .focus_visible(move |d| d.border_color(rgb(c.on_primary)))
+        .focus_visible(move |d| d.border_color(rgb(ink)))
 }
 
 pub(super) fn button(
@@ -166,8 +181,17 @@ pub(super) fn button(
     label: &'static str,
     mark: &'static str,
 ) -> Button {
+    button_if(id, label, mark, true)
+}
+
+pub(super) fn button_if(
+    id: impl Into<gpui::ElementId>,
+    label: &'static str,
+    mark: &'static str,
+    enabled: bool,
+) -> Button {
     let label = tr(label);
-    tap(id, label)
+    tap_if(id, label, enabled)
         .justify_center()
         .flex_none()
         .when(!mark.is_empty(), |d| {
@@ -190,7 +214,6 @@ pub(super) fn action_button(
     mark: &'static str,
     danger: bool,
 ) -> Button {
-    let c = colors();
     let label = label.into();
     let translated = tr(&label).to_owned();
     accent(id, translated.clone(), danger)
@@ -199,7 +222,7 @@ pub(super) fn action_button(
         .px(px(11.))
         .font_weight(gpui::FontWeight::SEMIBOLD)
         .when(!mark.is_empty(), |d| {
-            d.child(glyph(mark, 14., rgb(c.on_primary)))
+            d.child(home::fluent(mark, 14.))
         })
         .child(text(translated))
 }
@@ -209,7 +232,16 @@ pub(super) fn small(
     label: &'static str,
     mark: &'static str,
 ) -> Button {
-    tap(id, tr(label))
+    small_if(id, label, mark, true)
+}
+
+pub(super) fn small_if(
+    id: impl Into<gpui::ElementId>,
+    label: &'static str,
+    mark: &'static str,
+    enabled: bool,
+) -> Button {
+    tap_if(id, tr(label), enabled)
         .flex_none()
         .justify_center()
         .size(px(28.))
@@ -218,14 +250,10 @@ pub(super) fn small(
 }
 
 pub(super) fn check_button(id: impl Into<gpui::ElementId>, label: &str, yes: bool) -> Button {
-    let c = colors();
     tap(id, tr(label).to_owned())
-        .aria_toggled(if yes { Toggled::True } else { Toggled::False })
-        .child(glyph(
-            if yes { "\u{e73a}" } else { "\u{e739}" },
-            15.,
-            rgb(if yes { c.link } else { c.secondary }),
-        ))
+        .role(Role::CheckBox)
+        .aria_toggled(yes.into())
+        .child(home::check_mark(yes, 15.))
         .child(text(tr(label)))
 }
 

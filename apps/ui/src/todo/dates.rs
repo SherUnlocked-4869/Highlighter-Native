@@ -121,7 +121,7 @@ pub(super) fn month(
             name.to_owned()
         };
         top = top.child(
-            tap(("picker-turn", side * 4 + i), label)
+            tap_if(("picker-turn", side * 4 + i), label, available)
                 .size(px(24.))
                 .flex_none()
                 .justify_center()
@@ -131,12 +131,9 @@ pub(super) fn month(
                 .when(step.abs() == 12, |d| {
                     d.child(glyph(mark, 12., rgb(c.secondary)).ml(px(-6.)))
                 })
-                .when(!available, |d| d.opacity(0.3))
-                .on_click(move |_, w, cx| {
-                    if available {
-                        pick(Pick::Shift(step), w, cx);
-                    }
-                }),
+                .when(available, |d| d.on_click(move |_, w, cx| {
+                    pick(Pick::Shift(step), w, cx);
+                })),
         );
     }
     let mut header = row().h(px(23.)).flex_none();

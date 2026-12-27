@@ -205,16 +205,9 @@ impl Import {
                     .px_0()
                     .w(px(28.))
                     .justify_center()
-                    .aria_toggled(if checked {
-                        Toggled::True
-                    } else {
-                        Toggled::False
-                    })
-                    .child(glyph(
-                        if checked { "\u{e73a}" } else { "\u{e739}" },
-                        15.,
-                        rgb(if checked { c.link } else { c.secondary }),
-                    ))
+                    .role(Role::CheckBox)
+                    .aria_toggled(checked.into())
+                    .child(home::check_mark(checked, 15.))
                     .on_click(
                         cx.listener(move |this, _, w, cx| {
                             this.edit_task(RowEdit::Check(id), w, cx)

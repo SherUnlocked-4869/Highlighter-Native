@@ -483,12 +483,11 @@ impl Page {
                     .gap(px(8.))
                     .justify_between()
                     .child(
-                        button("alerts-prev", "上一页", "")
-                            .when(offset == 0, |d| d.opacity(0.4))
-                            .on_click(cx.listener(move |this, _, _, cx| {
+                        button_if("alerts-prev", "上一页", "\u{e76b}", offset > 0)
+                            .when(offset > 0, |d| d.on_click(cx.listener(move |this, _, _, cx| {
                                 this.alert_offset = offset.saturating_sub(PAGE_SIZE);
                                 cx.notify();
-                            })),
+                            }))),
                     )
                     .child(muted(format!(
                         "{}–{} / {count}",
@@ -496,12 +495,12 @@ impl Page {
                         (offset + PAGE_SIZE).min(count)
                     )))
                     .child(
-                        button("alerts-next", "下一页", "")
-                            .when(offset == last, |d| d.opacity(0.4))
-                            .on_click(cx.listener(move |this, _, _, cx| {
+                        button_if("alerts-next", "下一页", "\u{e76c}", offset < last)
+                            .flex_row_reverse()
+                            .when(offset < last, |d| d.on_click(cx.listener(move |this, _, _, cx| {
                                 this.alert_offset = (offset + PAGE_SIZE).min(last);
                                 cx.notify();
-                            })),
+                            }))),
                     ),
             );
         }

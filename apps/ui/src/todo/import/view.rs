@@ -133,12 +133,9 @@ impl Import {
                 .px_0()
                 .w(px(28.))
                 .flex_none()
-                .aria_toggled(if keep { Toggled::True } else { Toggled::False })
-                .child(glyph(
-                    if keep { "\u{e73a}" } else { "\u{e739}" },
-                    15.,
-                    rgb(if keep { c.link } else { ink }),
-                ))
+                .role(Role::CheckBox)
+                .aria_toggled(keep.into())
+                .child(home::check_mark(keep, 15.))
                 .on_click(action(Some(Edit::Check))),
             )
             .child(

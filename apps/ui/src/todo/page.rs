@@ -40,13 +40,12 @@ impl Page {
             )
             .child(
                 (if l.narrow {
-                    small("todo-widget", "桌面小窗", "\u{e8a7}")
+                    small_if("todo-widget", "桌面小窗", "\u{e8a7}", !self.widget.opening)
                 } else {
-                    button("todo-widget", "桌面小窗", "\u{e8a7}")
+                    button_if("todo-widget", "桌面小窗", "\u{e8a7}", !self.widget.opening)
                 })
                 .text_color(rgb(c.secondary))
-                .when(self.widget.opening, |d| d.opacity(0.55))
-                .on_click(cx.listener(|this, _, w, cx| this.open_widget(w, cx))),
+                .when(!self.widget.opening, |d| d.on_click(cx.listener(|this, _, w, cx| this.open_widget(w, cx)))),
             )
             .child(
                 self.menu_trigger(
@@ -211,13 +210,17 @@ impl Page {
                 })),
             )
             .child(
-                primary("todo-batch", "批量整理", "")
-                    .when(n == 0, |d| d.opacity(0.5))
-                    .on_click(cx.listener(|this, _, w, cx| {
+                if n == 0 {
+                    home::action_button("todo-batch", tr("批量整理").into(), false, false)
+                        .debug_selector(|| tr("批量整理").into())
+                        .px(px(11.))
+                } else {
+                    primary("todo-batch", "批量整理", "").on_click(cx.listener(|this, _, w, cx| {
                         if !this.checked.is_empty() {
                             this.open_dialog(Dialog::Batch, w, cx);
                         }
-                    })),
+                    }))
+                },
             )
     }
 

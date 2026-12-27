@@ -209,14 +209,11 @@ impl Page {
             .debug_selector(|| "query-keyword".into())
             .child(glyph("\u{e721}", 13., rgb(c.secondary)))
             .child(div().flex_1().min_w_0().child(self.search.clone()));
-        let clear = small("todo-clear", "清除筛选", "\u{e894}")
-            .flex_none()
-            .when(!self.has_query() && self.smart.is_none(), |v| {
-                v.opacity(0.45)
-            })
-            .on_click(cx.listener(|this, _, w, cx| {
+        let can_clear = self.has_query() || self.smart.is_some();
+        let clear = small_if("todo-clear", "清除筛选", "\u{e894}", can_clear)
+            .when(can_clear, |d| d.on_click(cx.listener(|this, _, w, cx| {
                 this.clear_query(w, cx);
-            }));
+            })));
         let label = self
             .query_tag(cx)
             .w(px(if narrow {
