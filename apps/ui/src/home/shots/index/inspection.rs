@@ -349,14 +349,7 @@ impl Gallery {
         } else {
             tr("返回")
         };
-        div()
-            .flex_1()
-            .min_h_0()
-            .flex()
-            .flex_col()
-            .gap_2()
-            .track_focus(&self.focus)
-            .capture_key_down(cx.listener(Self::key))
+        self.history_panel(cx)
             .child(div().child(format!(
                 "{}   ·   {}   v{}   {} × {}",
                 pick("识别范围", "Recognition scope", "辨識範圍"),

@@ -360,14 +360,7 @@ impl Gallery {
                     }))
                 }),
             );
-        div()
-            .flex_1()
-            .min_h_0()
-            .flex()
-            .flex_col()
-            .gap_2()
-            .track_focus(&self.focus)
-            .capture_key_down(cx.listener(Self::key))
+        self.history_panel(cx)
             .child(controls)
             .child(
                 div()

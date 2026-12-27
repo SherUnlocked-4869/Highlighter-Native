@@ -288,14 +288,7 @@ impl Gallery {
         } else {
             tr("滚轮同步缩放，拖动同步平移。可分别切换版本。").to_owned()
         };
-        div()
-            .flex_1()
-            .min_h_0()
-            .flex()
-            .flex_col()
-            .gap_2()
-            .track_focus(&self.focus)
-            .capture_key_down(cx.listener(Self::key))
+        self.history_panel(cx)
             .capture_key_up(cx.listener(|this, e: &gpui::KeyUpEvent, _, cx| {
                 if let Some(p) = &mut this.comparison
                     && e.keystroke.key == "space"

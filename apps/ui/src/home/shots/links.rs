@@ -323,8 +323,7 @@ impl Gallery {
                 },
             )));
         }
-        div().flex_1().min_h_0().flex().flex_col().gap_2().track_focus(&self.focus)
-            .capture_key_down(cx.listener(Self::key))
+        self.history_panel(cx)
             .child(div().child(format!("{} · {}",pick("相关待办","Linked tasks","相關待辦"),view.item.date)))
             .child(note(pick("仅核对已保存的待办与现存版本。未保存的草稿和已失效的引用不计入。","Only saved tasks pointing to existing versions count. Drafts and expired links are excluded.","僅核對已儲存的待辦與現存版本。未儲存的草稿和已失效的引用不計入。")))
             .child(body).child(buttons)

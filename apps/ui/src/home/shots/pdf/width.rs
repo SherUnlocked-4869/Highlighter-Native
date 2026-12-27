@@ -511,14 +511,7 @@ impl Gallery {
         } else {
             body = body.child(note(tr("正在读取图片…")));
         }
-        div()
-            .flex_1()
-            .min_h_0()
-            .flex()
-            .flex_col()
-            .gap_2()
-            .track_focus(&self.focus)
-            .capture_key_down(cx.listener(Self::key))
+        self.history_panel(cx)
             .child(div().child(pick("按宽分页", "Fit width across pages", "按寬分頁")))
             .child(body)
             .when(!self.message.is_empty(), |d| {

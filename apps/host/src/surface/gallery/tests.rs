@@ -620,7 +620,7 @@ fn cleanup_estimates_whole_documents_protects_open_base_and_checks_again_on_comm
     assert_eq!(protected.bytes(),2*sample.1.len() as u64);
     assert!(!all.last().unwrap().remove());
     drop(edit);
-    let oldest = Cleanup::preview(id.clone(),all.clone(),Some(1)).unwrap();
+    let oldest = Cleanup::preview(id.clone(),all,Some(1)).unwrap();
     assert_eq!(oldest.items().len(),1);
     assert_eq!(oldest.versions(),2);
     assert_eq!(oldest.bytes(),2*sample.1.len() as u64);

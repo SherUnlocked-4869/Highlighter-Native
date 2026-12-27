@@ -176,6 +176,17 @@ fn opaque_bgra(
 }
 
 impl Gallery {
+    fn history_panel(&self, cx: &Context<Self>) -> Div {
+        div()
+            .flex_1()
+            .min_h_0()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .track_focus(&self.focus)
+            .capture_key_down(cx.listener(Self::key))
+    }
+
     pub(super) fn new(w: &mut Window, cx: &mut Context<Self>, resume: Option<Bookmark>) -> Self {
         let query = input::field(
             cx,

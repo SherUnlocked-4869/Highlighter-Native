@@ -341,14 +341,7 @@ impl Gallery {
                 },
             )
         };
-        div()
-            .flex_1()
-            .min_h_0()
-            .flex()
-            .flex_col()
-            .gap_2()
-            .track_focus(&self.focus)
-            .capture_key_down(cx.listener(Self::key))
+        self.history_panel(cx)
             .child(div().child(tr(if review.all {
                 "清空截图历史"
             } else {
@@ -651,7 +644,7 @@ fn a_changed_revision_task_state_or_lookup_error_invalidates_confirmation() {
         },
         CaptureLink {
             task: 7,
-            ..link.clone()
+            ..link
         },
     ] {
         assert!(!same_links(&before, &Ok(vec![candidate])));

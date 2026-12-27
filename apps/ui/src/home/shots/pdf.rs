@@ -338,14 +338,7 @@ impl Gallery {
                     .child(step("pdf-omit", i, "移除", Step::Omit(i), true)),
             );
         }
-        div()
-            .flex_1()
-            .min_h_0()
-            .flex()
-            .flex_col()
-            .gap_2()
-            .track_focus(&self.focus)
-            .capture_key_down(cx.listener(Self::key))
+        self.history_panel(cx)
             .child(
                 div()
                     .flex()
