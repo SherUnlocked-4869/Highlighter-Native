@@ -64,29 +64,37 @@ fn description(scope: OcrScope) -> String {
 }
 
 fn snippet(text: &str, query: &str) -> Option<String> {
-    if query.is_empty() || !gallery::matches_text(text, query) {
+    if query.is_empty() {
         return None;
     }
-    // Map a normalized hit back to the original lines, including OCR spacing
-    // in Chinese and Unicode lowercase expansions. Never slice a scalar.
-    let compact = query
-        .chars()
-        .any(|c| ('\u{3400}'..='\u{9fff}').contains(&c));
+    // Use the same order as the index. Preserve exact spaces first, then
+    // try the Chinese OCR spacing rule. Greek final sigma depends on the
+    // neighboring characters, so lowercase the complete string.
+    let lower = text.to_lowercase();
+    let compact = !lower.contains(query);
+    if compact && !gallery::matches_text(text, query) {
+        return None;
+    }
     let keep = |c: &char| !compact || !c.is_whitespace();
     let needle = query.chars().filter(keep).collect::<String>();
-    let mut map = Vec::new();
-    let mut normalized = String::new();
-    for (i, c) in text.char_indices() {
-        if keep(&c) {
-            for out in c.to_lowercase() {
-                normalized.push(out);
-                map.extend(std::iter::repeat_n(i, out.len_utf8()));
-            }
-        }
-    }
+    let normalized = if compact {
+        text.chars().filter(keep).collect::<String>().to_lowercase()
+    } else {
+        lower
+    };
     let pos = normalized.find(&needle)?;
-    let at = *map.get(pos)?;
-    let end = *map.get(pos + needle.len() - 1)?;
+    // Only the two matching endpoints need original byte offsets. Each
+    // scalar in a lowercase expansion maps back to its original character.
+    let mut offsets = text
+        .char_indices()
+        .filter(|(_, c)| keep(c))
+        .flat_map(|(i, c)| c.to_lowercase().map(move |_| i));
+    let at = offsets.nth(normalized[..pos].chars().count())?;
+    let end = match needle.chars().count() {
+        0 => return None,
+        1 => at,
+        n => offsets.nth(n - 2)?,
+    };
     let before = &text[..at];
     let start = before.rmatch_indices('\n').nth(1).map_or(0, |(i, _)| i + 1);
     let finish = text[end..]
@@ -391,6 +399,20 @@ impl Gallery {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn context_agrees_with_whole_string_lowercase_and_exact_spaces() {
+        for (original, query) in [
+            ("ΠΕΡΙΟΧΟΣ", "περιοχος"),
+            ("ΟΣ A 中", "ος a 中"),
+            ("İstanbul", "i\u{307}st"),
+            ("北 京\nΟΣ", "北京ος"),
+        ] {
+            assert!(gallery::matches_text(original, query));
+            assert_eq!(snippet(original, query).as_deref(), Some(original));
+        }
+    }
+
     #[test]
     fn match_context_keeps_the_original_lines_and_handles_multibyte_text() {
         let text = "a\nb\n支 持\n试 用\nc\nd";
