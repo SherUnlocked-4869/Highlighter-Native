@@ -1,7 +1,7 @@
 //! Manual, versioned CNY prices. Missing prices are never treated as zero.
 use super::time;
 use super::types::{PriceVersion, Totals};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 
 pub const MAX_PRICES: usize = 100;
 pub const MAX_RATE: f64 = 1_000_000.0;
@@ -50,36 +50,41 @@ pub fn normalize_price(row: &PriceVersion) -> Result<PriceVersion, PriceError> {
     })
 }
 
+// Check each trimmed (model, date) pair in input order. The editor rejects
+// duplicates while the persisted reader skips them and keeps the first.
+fn unique_prices(rows: &[PriceVersion]) -> impl Iterator<Item = Result<PriceVersion, PriceError>> {
+    let mut seen = BTreeSet::new();
+    rows.iter().map(move |row| {
+        let price = normalize_price(row)?;
+        if !seen.insert((row.model.trim(), row.effective_from.trim())) {
+            return Err(PriceError::Duplicate);
+        }
+        Ok(price)
+    })
+}
+
+fn sort_prices(rows: &mut [PriceVersion]) {
+    rows.sort_unstable_by(|a, b| (&a.model, &a.effective_from).cmp(&(&b.model, &b.effective_from)));
+}
+
 /// Validate a complete editor submission. Partial or duplicate rows are rejected.
 pub fn validate_prices(rows: &[PriceVersion]) -> Result<Vec<PriceVersion>, PriceError> {
     if rows.len() > MAX_PRICES { return Err(PriceError::TooMany); }
-    let mut out = Vec::with_capacity(rows.len());
-    let mut seen = BTreeSet::new();
-    for row in rows {
-        let normalized = normalize_price(row)?;
-        let key = (normalized.model.clone(), normalized.effective_from.clone());
-        if !seen.insert(key) { return Err(PriceError::Duplicate); }
-        out.push(normalized);
-    }
-    out.sort_by(|a, b| a.model.cmp(&b.model).then_with(|| a.effective_from.cmp(&b.effective_from)));
+    let mut out = unique_prices(rows).collect::<Result<Vec<_>, _>>()?;
+    sort_prices(&mut out);
     Ok(out)
 }
 
-/// Filter invalid persisted rows without failing the whole table.
+/// Skip invalid persisted rows before applying the cap, then sort by model and date.
 pub fn normalize_prices(rows: &[PriceVersion]) -> Vec<PriceVersion> {
-    let mut seen = BTreeSet::new();
-    let mut out: Vec<PriceVersion> = rows.iter().filter_map(|row| normalize_price(row).ok()).filter(|row| {
-        seen.insert((row.model.clone(), row.effective_from.clone()))
-    }).collect();
-    out.truncate(MAX_PRICES);
-    out.sort_by(|a, b| a.model.cmp(&b.model).then_with(|| a.effective_from.cmp(&b.effective_from)));
+    let mut out: Vec<_> = unique_prices(rows).filter_map(Result::ok).take(MAX_PRICES).collect();
+    sort_prices(&mut out);
     out
 }
 
 #[derive(Clone, Debug, Default)]
 pub struct PriceTable {
     rows: Vec<PriceVersion>,
-    by_model: BTreeMap<String, Vec<PriceVersion>>,
     pub version: Option<String>,
     pub versioned: bool,
 }
@@ -87,7 +92,7 @@ pub struct PriceTable {
 pub fn version_stamp(rows: &[PriceVersion]) -> Option<String> {
     if rows.is_empty() { return None; }
     let mut parts: Vec<String> = rows.iter().map(|row| {
-        let write = row.cached_write.map_or_else(|| String::new(), |v| v.to_string());
+        let write = row.cached_write.map_or_else(String::new, |v| v.to_string());
         format!("{}|{}|{}|{}|{}|{}", row.model, row.input, row.cached, write, row.output, row.effective_from)
     }).collect();
     parts.sort();
@@ -97,34 +102,30 @@ pub fn version_stamp(rows: &[PriceVersion]) -> Option<String> {
 impl PriceTable {
     pub fn new(rows: &[PriceVersion]) -> Self {
         let rows = normalize_prices(rows);
-        let mut by_model: BTreeMap<String, Vec<PriceVersion>> = BTreeMap::new();
-        for row in &rows { by_model.entry(row.model.clone()).or_default().push(row.clone()); }
         Self {
             version: version_stamp(&rows),
             versioned: rows.iter().any(|row| !row.effective_from.is_empty()),
             rows,
-            by_model,
         }
     }
 
     pub fn rows(&self) -> &[PriceVersion] { &self.rows }
     pub fn is_empty(&self) -> bool { self.rows.is_empty() }
-    pub fn has(&self, model: &str) -> bool { self.by_model.contains_key(model) }
+    pub fn has(&self, model: &str) -> bool {
+        self.rows.binary_search_by(|row| row.model.as_str().cmp(model)).is_ok()
+    }
 
     /// The version in force on the given local day. An empty effective date is
     /// a legacy "always" row; if no day is passed, the latest row is returned.
     pub fn price_for(&self, model: &str, day: Option<&str>) -> Option<&PriceVersion> {
-        let list = self.by_model.get(model)?;
-        let Some(day) = day else { return list.last(); };
-        let mut chosen = None;
-        for row in list {
-            if row.effective_from.is_empty() || row.effective_from.as_str() <= day {
-                chosen = Some(row);
-            } else {
-                break;
-            }
-        }
-        chosen
+        // Rows are unique and ordered by (model, date). The last eligible
+        // entry can be a previous model when this model has no current rate.
+        let end = self.rows.partition_point(|row| match row.model.as_str().cmp(model) {
+            std::cmp::Ordering::Less => true,
+            std::cmp::Ordering::Equal => day.is_none_or(|d| row.effective_from.as_str() <= d),
+            std::cmp::Ordering::Greater => false,
+        });
+        self.rows[..end].last().filter(|row| row.model == model)
     }
 
     pub fn model_cost(&self, model: &str, totals: &Totals, day: Option<&str>) -> Option<f64> {
@@ -211,6 +212,33 @@ mod tests {
         assert_eq!(table.model_cost("m", &totals, Some("2026-03-02")), Some(10.0));
         assert_eq!(table.model_cost("m", &totals, Some("2026-03-05")), Some(10.0));
         assert_eq!(table.model_cost("other", &totals, Some("2026-03-05")), None);
+    }
+
+    #[test]
+    fn normalized_price_lookup_keeps_first_valid_version_and_model_boundaries() {
+        let mut rows = vec![
+            row("a", "", 1., 1., None, 1.),
+            row("m", "2026-02-01", 2., 1., None, 1.),
+            row("m", "2026-01-01", -5., 1., None, 1.),
+            row(" m ", " 2026-01-01 ", 3., 1., None, 1.),
+            row("m", "2026-01-01", 4., 1., None, 1.),
+            row("z", "", 5., 1., None, 1.),
+        ];
+        let table = PriceTable::new(&rows);
+        assert_eq!(table.rows().len(), 4);
+        assert!(table.has("m") && !table.has("n"));
+        assert_eq!(table.price_for("n", None), None);
+        assert_eq!(table.price_for("m", Some("2025-12-31")), None);
+        assert_eq!(table.price_for("m", Some("2026-01-01")).unwrap().input, 3.);
+        assert_eq!(table.price_for("m", None).unwrap().input, 2.);
+        assert_eq!(table.price_for("z", Some("2000-01-01")).unwrap().input, 5.);
+        assert_eq!(table.version, PriceTable::new(table.rows()).version);
+        for i in 0..MAX_PRICES {
+            rows.push(row(&format!("b{i:03}"), "", 1., 1., None, 1.));
+        }
+        let capped = PriceTable::new(&rows);
+        assert_eq!(capped.rows().len(), MAX_PRICES);
+        assert!(capped.has("z") && capped.has("b095") && !capped.has("b096"));
     }
 
     #[test]

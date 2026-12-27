@@ -391,7 +391,7 @@ pub fn summary(data: &UsageData, spec: &QuerySpec) -> Result<SummaryPayload, Ran
             avg_per_active_day: if active_days > 0 { (billable30 as f64 / active_days as f64).round() as u64 } else { 0 },
             active_days,
         },
-        price_version: prices.version.clone(),
+        price_version: prices.version,
     })
 }
 
