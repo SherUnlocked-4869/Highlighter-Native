@@ -490,13 +490,13 @@ impl Gallery {
                                     p.item.date, p.item.width, p.item.height
                                 )))
                                 .when(count > 1, |v| {
+                                    let prev = !self.busy && index > 0;
+                                    let next = !self.busy && index + 1 < count;
                                     v.child(
-                                        button("history-prev", "‹")
-                                            .aria_label(tr("上一版"))
-                                            .opacity(if index == 0 { 0.4 } else { 1. })
-                                            .on_click(cx.listener(move |this, _, w, cx| {
-                                                this.change_version(index.saturating_sub(1), w, cx);
-                                            })),
+                                        icon_action("history-prev", tr("上一版"), "\u{e76b}", prev)
+                                            .when(prev, |d| d.on_click(cx.listener(move |this, _, w, cx| {
+                                                this.change_version(index - 1, w, cx);
+                                            }))),
                                     )
                                     .child(self.filters.button(
                                         "history-version",
@@ -520,12 +520,10 @@ impl Gallery {
                                         cx,
                                     ))
                                     .child(
-                                        button("history-next", "›")
-                                            .aria_label(tr("下一版"))
-                                            .opacity(if index + 1 == count { 0.4 } else { 1. })
-                                            .on_click(cx.listener(move |this, _, w, cx| {
+                                        icon_action("history-next", tr("下一版"), "\u{e76c}", next)
+                                            .when(next, |d| d.on_click(cx.listener(move |this, _, w, cx| {
                                                 this.change_version(index + 1, w, cx);
-                                            })),
+                                            }))),
                                     )
                                 })
                                 .child(button("todo-viewer", "转为待办").tab_index(0).on_click(

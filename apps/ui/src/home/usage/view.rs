@@ -917,15 +917,19 @@ impl Usage {
         let head = div().flex().items_center().justify_between().w_full()
             .child(div().text_size(px(14.)).font_weight(gpui::FontWeight::SEMIBOLD).child(u("config.usage.table.title")))
             .child(div().text_size(px(11.)).text_color(muted()).child(uf("config.usage.kpi.active-days", &[("count", count.to_string())])));
-        let arrow = if self.daily_desc { "↓" } else { "↑" };
+        let direction = if self.daily_desc {
+            platform_win::locale::pick("降序", "Descending", "遞減")
+        } else {
+            platform_win::locale::pick("升序", "Ascending", "遞增")
+        };
         let mut hrow = div().flex().items_center().min_h(px(32.)).border_b_1().border_color(line()).text_size(px(12.)).text_color(muted()).min_w_0();
         for (i, (key, _right)) in header_keys.iter().enumerate() {
             let text = u(key);
             if i == 0 {
-                hrow = hrow.child(div().id("usage-daily-sort").role(Role::Button).tab_index(0).aria_label(format!("{text} {arrow}"))
+                hrow = hrow.child(div().id("usage-daily-sort").role(Role::Button).tab_index(0).aria_label(format!("{text} {direction}"))
                     .rounded(general::edge(5.)).border_1().border_color(gpui::transparent_black())
                     .hover(|d| d.bg(rgb(0xe3edf7))).focus_visible(|d| d.border_color(ink())).w(px(92.)).flex().items_center().gap(px(3.)).cursor_pointer().on_click(cx.listener(|this, _, _, cx| { this.daily_desc = !this.daily_desc; this.sorted.start(cx); cx.notify(); }))
-                    .child(div().text_size(px(12.)).text_color(muted()).child(arrow)).child(text));
+                    .child(filter_popup::sort_indicator(!self.daily_desc)).child(text));
             } else {
                 hrow = hrow.child(div().flex_1().text_right().child(text));
             }

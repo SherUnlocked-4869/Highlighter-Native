@@ -47,6 +47,23 @@ const ARROW_SIZE: f32 = 32.;
 const ARROW_GAP: f32 = 5.;
 pub(super) const ORDER_ARROWS_WIDTH: f32 = 2. * ARROW_SIZE + ARROW_GAP;
 
+pub(super) fn drag_handle() -> Div {
+    let tint = gpui::rgb(general::colors().secondary);
+    div()
+        .flex_none()
+        .w(px(26.))
+        .h(px(30.))
+        .flex()
+        .items_center()
+        .justify_center()
+        .gap(px(2.))
+        .children((0..2).map(|_| {
+            div().flex().flex_col().gap(px(2.)).children(
+                (0..3).map(|_| div().size(px(2.5)).rounded_full().bg(tint)),
+            )
+        }))
+}
+
 pub(super) fn order_arrows<P: 'static>(
     index: usize,
     count: usize,
@@ -54,17 +71,11 @@ pub(super) fn order_arrows<P: 'static>(
     on_move: impl Fn(&mut P, usize, &mut Window, &mut Context<P>) + Copy + 'static,
 ) -> Div {
     let mut moves = div().flex().flex_none().gap(px(ARROW_GAP));
-    for (down, arrow, label) in [(false, "↑", "上移"), (true, "↓", "下移")] {
+    for (down, arrow, label) in [(false, "\u{e74a}", "上移"), (true, "\u{e74b}", "下移")] {
         let allowed = index < count && if down { index + 1 < count } else { index > 0 };
         moves = moves.child(
-            control(if down { "move-down" } else { "move-up" }, arrow, false)
-                .aria_label(tr(label))
+            icon_action(if down { "move-down" } else { "move-up" }, tr(label), arrow, allowed)
                 .size(px(ARROW_SIZE))
-                .text_size(px(15.))
-                .px_0()
-                .when(!allowed, |v| {
-                    v.tab_stop(false).opacity(0.35).cursor(gpui::CursorStyle::Arrow)
-                })
                 .when(allowed, |v| {
                     v.on_click(cx.listener(move |this, _, w, cx| {
                         on_move(this, if down { index + 1 } else { index - 1 }, w, cx)
@@ -82,7 +93,7 @@ impl Render for DragTool {
         row()
             .w(px(165.))
             .shadow_md()
-            .child("⋮⋮")
+            .child(drag_handle())
             .child(self.1.clone())
     }
 }
@@ -320,17 +331,15 @@ impl Home {
                         cx.new(|_| drag.clone())
                     })
                     .drag_over::<DragTool>(|style, _, _, _| {
-                        style.bg(rgb(0xe7f1ff)).border_color(rgb(0x548bc9))
+                        style.bg(gpui::rgb(general::colors().hover)).border_color(field_focus_color())
                     })
                     .on_drop::<DragTool>(cx.listener(
                         move |this, drag: &DragTool, w, cx| this.move_tool(drag.0, i, w, cx),
                     ))
                 })
                 .child(
-                    note("⋮⋮")
-                        .flex_none()
-                        .px(px(4.))
-                        .text_size(px(18.))
+                    drag_handle()
+                        .when(!movable, |v| v.opacity(0.35))
                         .when(movable, |v| v.cursor(gpui::CursorStyle::OpenHand)),
                 )
                 .child(
@@ -340,9 +349,9 @@ impl Home {
                         .flex()
                         .items_center()
                         .justify_center()
-                        .bg(rgb(0xe9f2fc))
-                        .rounded_md()
-                        .child(icon(glyph).text_color(rgb(0x155fb0))),
+                        .bg(gpui::rgb(general::colors().selected))
+                        .rounded(general::edge(6.))
+                        .child(icon(glyph).text_color(gpui::rgb(general::colors().selected_ink))),
                 )
                 .child(
                     div()

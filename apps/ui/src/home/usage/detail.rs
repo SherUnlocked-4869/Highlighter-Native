@@ -137,15 +137,12 @@ impl Usage {
         let mut period = div().flex().items_center().gap(px(7.)).text_size(px(12.)).text_color(muted());
         if !prev && !next { return period.child(value); }
         for (older, enabled, id, glyph, label) in [
-            (true, prev, "trend-back", "‹", pick("上一时段", "Previous period", "上一時段")),
-            (false, next, "trend-forward", "›", pick("下一时段", "Next period", "下一時段")),
+            (true, prev, "trend-back", "\u{e76b}", pick("上一时段", "Previous period", "上一時段")),
+            (false, next, "trend-forward", "\u{e76c}", pick("下一时段", "Next period", "下一時段")),
         ] {
-            let arrow = div().id(id).role(Role::Button).aria_label(label)
-                .tab_index(0).focus_visible(|d| d.bg(rgb(0xe0ecfa)))
-                .size(px(26.)).rounded(px(6.)).text_size(px(19.)).flex().items_center().justify_center()
-                .text_color(if enabled { ink() } else { faint() }).child(glyph)
-                .when(enabled, |d| d.cursor_pointer().bg(rgb(0xeff4f9))
-                    .hover(|v| v.bg(rgb(0xe3edf7))).focus(|v| v.bg(rgb(0xe0ecfa)))
+            let arrow = icon_action(id, label, glyph, enabled)
+                .size(px(26.))
+                .when(enabled, |d| d
                     .on_click(cx.listener(move |this, _, _, cx| this.step_detail(older, cx))));
             period = period.child(arrow);
             if older { period = period.child(value.clone()); }

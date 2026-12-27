@@ -66,7 +66,7 @@ const SETTINGS: Directory = &[
     ]),
     ("维护", &[
         item("数据与备份", "\u{e950}", Page(Route(8, 0))),
-        item("诊断与重置", "\u{e9d9}", Page(Route(DIAGNOSTICS_PAGE, 0))),
+        item("诊断与重置", "\u{e90f}", Page(Route(DIAGNOSTICS_PAGE, 0))),
         item("关于与更新", "\u{e946}", Page(Route(5, 0))),
     ]),
 ];
@@ -321,7 +321,7 @@ impl Home {
             } else { div().flex_none().w(px(3.)) })
             .child(motion::lift(glyph, self.pointed == Some(pointer), 2.5))
             .child(div().flex_1().min_w_0().child(name))
-            .when(link, |d| d.child(note("↗").flex_none()))
+            .when(link, |d| d.child(fluent("\u{e8a7}", 12.).text_color(rgb(0x637486))))
             .on_click(cx.listener(move |this, _, w, cx| this.open_item(target, w, cx)));
         self.track_pointer(button, pointer, cx)
     }

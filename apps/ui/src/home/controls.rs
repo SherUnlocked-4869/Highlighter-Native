@@ -114,3 +114,17 @@ pub(super) fn add_button(
         .gap(px(6.))
         .child(fluent("\u{e710}", 13.))
 }
+
+pub(super) fn icon_action(
+    id: impl Into<gpui::ElementId>,
+    label: impl Into<gpui::SharedString>,
+    glyph: &'static str,
+    enabled: bool,
+) -> Stateful<Div> {
+    action_button(id, "".into(), false, enabled)
+        .aria_label(label)
+        .size(px(if general::compact() { 26. } else { 28. }))
+        .flex_none()
+        .px_0()
+        .child(fluent(glyph, 13.))
+}

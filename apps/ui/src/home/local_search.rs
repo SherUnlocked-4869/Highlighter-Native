@@ -37,7 +37,7 @@ impl Render for DragCategory {
         row()
             .w(px(165.))
             .shadow_md()
-            .child("⋮⋮")
+            .child(toolbar::drag_handle())
             .child(div().min_w_0().text_ellipsis().child(name.to_owned()))
     }
 }
@@ -419,15 +419,9 @@ impl Page {
         for (index, category) in self.categories.iter().enumerate() {
             let key = category.label.entity_id();
             // Only the handle starts a drag so text selection still works in both inputs.
-            let handle = note("⋮⋮")
+            let handle = toolbar::drag_handle()
                 .id("category-drag")
-                .flex_none()
-                .w(handle_width)
                 .h(px(34.))
-                .flex()
-                .items_center()
-                .justify_center()
-                .text_size(px(18.))
                 .when(count == 1, |v| v.opacity(0.35))
                 .when(count > 1, |v| {
                     v.cursor(gpui::CursorStyle::OpenHand)
@@ -444,8 +438,8 @@ impl Page {
                 .items_center()
                 .gap(px(8.))
                 .py(px(4.))
-                .rounded(px(6.))
-                .drag_over::<DragCategory>(|style, _, _, _| style.bg(rgb(0xe7f1ff)))
+                .rounded(general::edge(6.))
+                .drag_over::<DragCategory>(|style, _, _, _| style.bg(gpui::rgb(general::colors().hover)))
                 .on_drop::<DragCategory>(cx.listener(move |this, drag: &DragCategory, _, cx| {
                     this.move_category(drag.0.entity_id(), index, cx)
                 }))

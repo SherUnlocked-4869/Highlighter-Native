@@ -159,15 +159,13 @@ impl Gallery {
             }
             None => format!("{name}   v{rev}"),
         };
-        let change = |key: &'static str, text: &'static str, hint: &'static str, step: isize| {
+        let change = |key: &'static str, glyph: &'static str, hint: &'static str, step: isize| {
             let enabled = pair.opening.is_none()
                 && idx
                     .checked_add_signed(step)
                     .is_some_and(|n| n < doc.version_count());
-            action_button((key, i), text.into(), false, enabled)
-                .aria_label(format!("{name} · {}", tr(hint)))
-                .px(px(8.))
-                .h(px(26.))
+            icon_action((key, i), format!("{name} · {}", tr(hint)), glyph, enabled)
+                .size(px(26.))
                 .when(enabled, |d| {
                     d.on_click(cx.listener(move |this, _, _, cx| this.compare_version(i, step, cx)))
                 })
@@ -195,8 +193,8 @@ impl Gallery {
                     .child(note(doc.date.clone()).text_size(px(11.))),
             )
             .when(doc.version_count() > 1, |d| {
-                d.child(change("compare-prev", "‹", "上一版本", -1))
-                    .child(change("compare-next", "›", "下一版本", 1))
+                d.child(change("compare-prev", "\u{e76b}", "上一版本", -1))
+                    .child(change("compare-next", "\u{e76c}", "下一版本", 1))
             })
     }
 

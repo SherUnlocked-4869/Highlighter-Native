@@ -38,7 +38,7 @@ impl Page {
 
     pub(super) fn application_option(&self, cx: &mut Context<Self>) -> Div {
         self.spot("仅录目标应用声音", toolbar::entry(false))
-            .child(icon("\u{e8b7}"))
+            .child(icon("\u{e8d6}"))
             .child(general::label(
                 "仅录目标应用声音",
                 "包含目标窗口所属进程及其子进程，可能录入同一应用的其他窗口或标签页。麦克风单独设置。",

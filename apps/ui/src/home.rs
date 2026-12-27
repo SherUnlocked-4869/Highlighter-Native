@@ -85,7 +85,7 @@ pub(super) fn open(cx: &mut App) -> gpui::Task<()> {
 mod capture;
 mod chrome;
 mod controls;
-use controls::{add_button, disclosure, page_heading, segment, segments};
+use controls::{add_button, disclosure, icon_action, page_heading, segment, segments};
 pub(crate) use controls::{check_control, check_mark};
 mod shots;
 use highlighter_host::gallery;

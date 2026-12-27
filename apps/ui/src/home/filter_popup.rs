@@ -742,7 +742,7 @@ enum Indicator {
     Icon(&'static str, bool),
 }
 
-fn sort_indicator(ascending: bool) -> Div {
+pub(super) fn sort_indicator(ascending: bool) -> Div {
     let tones = super::general::colors();
     let active = gpui::rgb(tones.link);
     let idle = gpui::rgb(tones.secondary).alpha(0.35);
