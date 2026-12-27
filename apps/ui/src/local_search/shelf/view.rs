@@ -27,7 +27,7 @@ pub(in crate::local_search) fn button(
         .justify_center()
         .text_size(px(12.))
         .hover(|s| s.bg(p.soft).text_color(p.on_soft))
-        .active(|s| s.bg(p.pressed))
+        .active(|s| s.bg(p.pressed).text_color(p.text))
         .on_mouse_down(MouseButton::Left, |_, w, _| w.prevent_default())
         .child(label)
 }

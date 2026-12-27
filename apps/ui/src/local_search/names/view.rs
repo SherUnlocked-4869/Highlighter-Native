@@ -52,6 +52,7 @@ fn row_view(
     let name = row.original.clone();
     let title = format!("{}{}", row.folder, name);
     let problems = findings(row, i, review.destination);
+    let secondary = if selected { p.on_soft } else { p.muted };
     let trial = row.trial.clone();
     let hint = format!("{title}\n{}    {trial}\n{problems}", tr("试填名称"));
     let mut view = div()
@@ -68,7 +69,9 @@ fn row_view(
         .border_b_1()
         .border_color(p.line)
         .cursor_pointer()
-        .when(selected, |d| d.bg(p.soft))
+        .when(selected, |d| {
+            d.bg(p.soft).text_color(p.on_soft).border_color(p.accent)
+        })
         .when(!selected, |d| d.hover(|d| d.bg(p.hover)))
         .tooltip(move |_, cx| cx.new(|_| SearchHint(hint.clone())).into())
         .on_mouse_down(MouseButton::Left, |_, w, _| w.prevent_default())
@@ -81,7 +84,7 @@ fn row_view(
             div()
                 .w(px(24.))
                 .flex_none()
-                .text_color(p.muted)
+                .text_color(secondary)
                 .child((i + 1).to_string()),
         )
         .child(
@@ -92,7 +95,7 @@ fn row_view(
                 .child(
                     div()
                         .text_size(px(11.))
-                        .text_color(p.muted)
+                        .text_color(secondary)
                         .text_ellipsis()
                         .child(row.folder.clone()),
                 ),
@@ -106,10 +109,11 @@ fn row_view(
                     div()
                         .text_size(px(11.))
                         .text_ellipsis()
-                        .text_color(if row.warning(review.destination) {
-                            p.danger
-                        } else {
-                            p.muted
+                        .text_color(secondary)
+                        .when(row.warning(review.destination), |d| {
+                            d.text_color(p.danger).when(selected, |d| {
+                                d.bg(p.surface).rounded(general::edge(4.)).px_1()
+                            })
                         })
                         .child(problems),
                 ),
