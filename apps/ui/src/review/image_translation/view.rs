@@ -300,19 +300,10 @@ impl Translation {
                         })
                         .tab_index(0)
                         .aria_label(tr("此模型下次直接翻译"))
-                        .child(
-                            div()
-                                .size(px(17.))
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .border_1()
-                                .border_color(p.outline)
-                                .rounded(px(4.))
-                                .when(self.remember, |v| {
-                                    v.bg(p.primary).text_color(p.on_primary).child("✓")
-                                }),
-                        )
+                        .border_1().border_color(gpui::transparent_black())
+                        .rounded(home::general::edge(6.))
+                        .focus_visible(move |d| d.border_color(p.accent))
+                        .child(home::check_mark(self.remember, 17.))
                         .child(tr("此模型下次直接翻译"))
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.remember = !this.remember;

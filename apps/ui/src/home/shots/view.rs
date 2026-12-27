@@ -110,15 +110,28 @@ impl Gallery {
             tags = tags.child(
                 div()
                     .id(("remove-tag", i * 8 + j))
+                    .role(Role::Button)
+                    .aria_label(platform_win::tr_format!(
+                        "移除标签 {text}", "Remove tag {text}", "移除標籤 {text}"
+                    ))
+                    .tab_index(0)
+                    .flex()
+                    .items_center()
+                    .gap(px(5.))
                     .max_w(gpui::relative(1.))
                     .px(px(7.))
-                    .py(px(2.))
+                    .py(px(1.))
                     .rounded_full()
+                    .border_1()
+                    .border_color(gpui::transparent_black())
                     .bg(gpui::rgb(t.raised))
                     .text_color(gpui::rgb(t.ink))
                     .text_size(px(11.))
                     .cursor_pointer()
-                    .child(format!("{text}  ×"))
+                    .hover(|v| v.bg(gpui::rgb(t.danger_soft)).text_color(gpui::rgb(t.danger)))
+                    .focus_visible(|v| v.border_color(gpui::rgb(t.ink)))
+                    .child(div().min_w_0().text_ellipsis().child(text.clone()))
+                    .child(fluent("\u{e8bb}", 9.))
                     .on_click(handler(owner, item, Action::Remove(j))),
             );
         }
@@ -288,30 +301,18 @@ impl Gallery {
             .child(tags)
             .child(actions)
             .child(
-                div()
+                check_mark(checked, 21.)
                     .id(("select-shot", i))
                     .absolute()
                     .top(px(8.))
                     .left(px(8.))
                     .occlude()
-                    .role(Role::Button)
+                    .role(Role::CheckBox)
                     .aria_label(tr("选择此项"))
-                    .aria_toggled(if checked {
-                        Toggled::True
-                    } else {
-                        Toggled::False
-                    })
-                    .size(px(21.))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .bg(gpui::rgb(if checked { t.primary } else { t.surface }))
-                    .border_1()
-                    .border_color(gpui::rgb(t.outline))
-                    .rounded(general::edge(6.))
+                    .aria_toggled(checked.into())
+                    .tab_index(0)
+                    .focus_visible(|v| v.border_color(gpui::rgb(if checked { t.on_primary } else { t.ink })))
                     .cursor_pointer()
-                    .text_color(gpui::rgb(t.on_primary))
-                    .child(if checked { "✓" } else { "" })
                     .on_click(handler(owner, item, Action::Select)),
             )
     }
@@ -645,7 +646,8 @@ impl Render for Gallery {
             }
         }
         let owner = cx.weak_entity();
-        let all = !self.shown().is_empty()
+        let can_select = !self.shown().is_empty();
+        let all = can_select
             && self
                 .shown()
                 .iter()
@@ -791,29 +793,23 @@ impl Render for Gallery {
             .flex_wrap()
             .gap_2()
             .child(
-                button(
-                    "select-shown",
-                    if all {
-                        "☑ 全选已加载项"
-                    } else {
-                        "☐ 全选已加载项"
-                    },
-                )
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    let ids = this
-                        .shown()
-                        .iter()
-                        .map(|i| this.items[*i].document_id().to_owned())
-                        .collect::<Vec<_>>();
-                    for id in ids {
-                        if all {
-                            this.selected.remove(&id);
-                        } else {
-                            this.selected.insert(id);
+                check_control("select-shown", tr("全选已加载项"), all, can_select)
+                    .h(px(28.)).px(px(8.)).text_size(px(12.))
+                    .when(can_select, |d| d.on_click(cx.listener(move |this, _, _, cx| {
+                        let ids = this
+                            .shown()
+                            .iter()
+                            .map(|i| this.items[*i].document_id().to_owned())
+                            .collect::<Vec<_>>();
+                        for id in ids {
+                            if all {
+                                this.selected.remove(&id);
+                            } else {
+                                this.selected.insert(id);
+                            }
                         }
-                    }
-                    cx.notify();
-                })),
+                        cx.notify();
+                    }))),
             )
             .child(note(platform_win::tr_format!(
                 "已选 {} 项",

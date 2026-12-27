@@ -305,7 +305,7 @@ impl Receipt {
         Some(div().id("save-confirmed").role(gpui::Role::Status).aria_label(text)
             .opacity(opacity).flex().items_center().gap(px(8.)).px(px(10.)).py(px(6.))
             .text_size(px(13.)).text_color(crate::home::panel_color(0x36865e))
-            .child("✓").child(text))
+            .child(crate::home::fluent("\u{e73e}", 12.)).child(text))
     }
 }
 

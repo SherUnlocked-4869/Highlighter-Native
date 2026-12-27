@@ -486,7 +486,7 @@ impl Models {
         let add = search::mark(
             self.hit.as_ref(),
             &["添加供应商"],
-            control("add-provider", "＋ 添加供应商", true),
+            add_button("add-provider", "添加供应商", true, true),
         )
         .on_click(cx.listener(|this, _, w, cx| this.switch_to(None, w, cx)));
         let mut rail = stack().gap(px(8.));
@@ -698,7 +698,7 @@ impl Render for Models {
                     search::mark(
                         self.hit.as_ref(),
                         &["添加供应商"],
-                        control("first-provider", "添加供应商", true),
+                        add_button("first-provider", "添加供应商", true, true),
                     )
                     .on_click(cx.listener(|this, _, w, cx| this.add_dialog(w, cx))),
                 )

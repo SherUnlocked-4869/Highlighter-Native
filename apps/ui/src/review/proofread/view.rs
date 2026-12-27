@@ -83,19 +83,11 @@ impl Proof {
                                 let _ =
                                     check.update(cx, |view, cx| view.switch(index, true, w, cx));
                             })
-                            .child(
-                                div()
-                                    .size(px(18.))
-                                    .rounded(px(4.))
-                                    .border_1()
-                                    .border_color(if checked { p.primary } else { p.outline })
-                                    .bg(if checked { p.primary } else { p.surface })
-                                    .text_color(p.on_primary)
-                                    .flex()
-                                    .items_center()
-                                    .justify_center()
-                                    .child(if checked { "✓" } else { "" }),
-                            ),
+                            .cursor_pointer()
+                            .tab_index(0)
+                            .border_1().border_color(gpui::transparent_black())
+                            .focus_visible(move |d| d.border_color(p.accent))
+                            .child(crate::home::check_mark(checked, 18.)),
                     )
                     .child(
                         div()

@@ -849,40 +849,27 @@ impl Home {
             options = options.child(
                 div()
                     .id(("backup-module", i))
-                    .tab_index(0)
-                    .role(Role::Button)
+                    .role(Role::CheckBox)
                     .aria_label(tr(module.label()))
-                    .border_1().border_color(gpui::transparent_black()).rounded_md()
-                    .focus_visible(|v| v.border_color(rgb(0x20344a)))
-                    .aria_toggled(if on { Toggled::True } else { Toggled::False })
-                    .flex()
-                    .items_center()
-                    .gap(px(5.))
-                    .cursor_pointer()
-                    .text_size(px(13.))
-                    .child(
-                        div()
-                            .size(px(16.))
-                            .rounded(px(4.))
-                            .border_1()
-                            .border_color(rgb(if on { 0x155fb0 } else { 0xb7c3d2 }))
-                            .bg(rgb(if on { 0x155fb0 } else { 0xffffff }))
-                            .text_color(general::on_accent())
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .child(if on { "✓" } else { "" }),
-                    )
+                    .aria_toggled(on.into())
+                    .border_1().border_color(gpui::transparent_black())
+                    .rounded(general::edge(6.))
+                    .flex().items_center().gap(px(5.))
+                    .px(px(5.)).h(px(28.)).text_size(px(13.))
+                    .child(check_mark(on, 16.))
                     .child(tr(module.label()))
-                    .when(!idle, |d| d.tab_stop(false).opacity(0.55).cursor_default())
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        if this.system.pending {
-                            return;
-                        }
-                        this.system.backups.modules[i] = !this.system.backups.modules[i];
-                        this.message = None;
-                        cx.notify();
-                    })),
+                    .when(!idle, |d| d.opacity(0.55))
+                    .when(idle, |d| d.tab_index(0).cursor_pointer()
+                        .focus_visible(|v| v.border_color(field_focus_color()))
+                        .hover(|v| v.bg(rgb(0xe3edf7)))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            if this.system.pending {
+                                return;
+                            }
+                            this.system.backups.modules[i] = !this.system.backups.modules[i];
+                            this.message = None;
+                            cx.notify();
+                        }))),
             );
         }
         let mut card = div().flex().flex_col().flex_none().overflow_hidden()

@@ -428,15 +428,19 @@ impl Search {
                     .id("local-search-preview-close")
                     .role(Role::Button)
                     .aria_label(tr("关闭预览"))
+                    .tab_index(0)
                     .cursor_pointer()
                     .size(px(28.))
                     .flex()
                     .items_center()
                     .justify_center()
                     .rounded(p.radius.min(px(7.)))
+                    .border_1()
+                    .border_color(gpui::transparent_black())
+                    .focus_visible(|d| d.border_color(p.accent))
                     .text_color(p.muted)
                     .hover(|d| d.bg(p.hover).text_color(p.text))
-                    .child("✕")
+                    .child(crate::home::fluent("\u{e8bb}", 11.))
                     .on_click(cx.listener(|this, _, w, cx| {
                         this.close_preview(cx);
                         w.focus(&this.input.focus_handle(cx), cx);

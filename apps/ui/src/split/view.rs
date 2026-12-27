@@ -205,19 +205,7 @@ impl Editor {
             let selected = self.plan.chosen[i];
             let bw = (r - x) as f32 * t.scale;
             let bh = (b - y) as f32 * t.scale;
-            let label = if bw > 116. {
-                format!(
-                    "{} {} · {}×{}",
-                    if selected { "☑" } else { "☐" },
-                    i + 1,
-                    r - x,
-                    b - y
-                )
-            } else if selected {
-                "☑".into()
-            } else {
-                "☐".into()
-            };
+            let label = format!("{} · {}×{}", i + 1, r - x, b - y);
             viewport = viewport.child(
                 box_at(t.screen(0, x), t.screen(1, y), bw, bh)
                     .overflow_hidden()
@@ -226,15 +214,15 @@ impl Editor {
                         v.child(
                             div()
                                 .absolute()
-                                .top(px(6.))
-                                .left(px(6.))
-                                .rounded_md()
-                                .bg(rgba(0xfffffff0))
-                                .px(px(5.))
-                                .py(px(2.))
+                                .top(px(2.))
+                                .left(px(2.))
+                                .flex().items_center().gap(px(5.))
+                                .rounded(home::general::edge(5.))
+                                .bg(rgb(0xffffff))
                                 .text_size(px(11.5))
-                                .text_color(gpui::rgb(0x144779))
-                                .child(label),
+                                .text_color(rgb(0x1e3651))
+                                .child(home::check_mark(selected, 15.))
+                                .when(bw > 116., |d| d.pr(px(5.)).child(label)),
                         )
                     }),
             );
@@ -600,22 +588,14 @@ impl Render for Editor {
                     .px(px(12.))
                     .gap(px(12.))
                     .child(
-                        button(
-                            "all",
-                            if n == total {
-                                "☑ 全选"
-                            } else {
-                                "☐ 全选"
-                            },
-                            false,
-                        )
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            if !this.locked() {
-                                this.plan.chosen.fill(n != total);
-                                this.retry = None;
-                                cx.notify()
-                            }
-                        })),
+                        home::check_control("all", tr("全选"), n == total, !self.locked())
+                            .when(!self.locked(), |d| d.on_click(cx.listener(move |this, _, _, cx| {
+                                if !this.locked() {
+                                    this.plan.chosen.fill(n != total);
+                                    this.retry = None;
+                                    cx.notify()
+                                }
+                            }))),
                     )
                     .child(note(tr_format!(
                         "已选 {n} / {total} 块", "{n} / {total} selected", "已選 {n} / {total} 塊"

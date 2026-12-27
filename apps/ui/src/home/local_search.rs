@@ -613,7 +613,7 @@ impl Render for Page {
                     .gap(px(8.))
                     .mt(px(8.))
                     .child(
-                        control("local-search-add", "添加分类", false)
+                        add_button("local-search-add", "添加分类", false, true)
                             .tab_index(0)
                             .on_click(cx.listener(|this, _, w, cx| this.add_category(w, cx))),
                     )

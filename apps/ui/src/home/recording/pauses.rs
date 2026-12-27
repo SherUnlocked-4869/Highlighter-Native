@@ -331,17 +331,12 @@ impl Page {
         {
             let visit = r.visit.clone();
             let listen = visit.clone();
-            let title = format!(
-                "{}   {} – {}",
-                if r.selected[i] { "☑" } else { "☐" },
-                stamp(span.start_ms),
-                stamp(span.end_ms)
-            );
+            let title = format!("{} – {}", stamp(span.start_ms), stamp(span.end_ms));
             list =
                 list.child(
                     row()
                         .child(
-                            action_button(("pause-pick", i), title.into(), r.selected[i], active)
+                            check_control(("pause-pick", i), title, r.selected[i], active)
                                 .when(active, |b| {
                                     b.on_click(cx.listener(move |this, _, _, cx| {
                                         if let Some(r) = this

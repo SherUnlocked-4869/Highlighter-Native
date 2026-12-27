@@ -340,8 +340,6 @@ pub(super) fn lookup(key: &str) -> Option<(&'static str, &'static str)> {
         "全部采用" => ("Accept all", "全部採用"),
         "重试剩余" => ("Retry remaining", "重試剩餘"),
         "导出 PNG" => ("Export PNG", "匯出 PNG"),
-        "☑ 全选" => ("☑ Select all", "☑ 全選"),
-        "☐ 全选" => ("☐ Select all", "☐ 全選"),
         "格式  PNG" => ("Format  PNG", "格式  PNG"),
         "正在分析文字与空白…" => ("Analyzing text and gaps…", "正在分析文字與空白…"),
         "准备就绪" => ("Ready", "準備就緒"),

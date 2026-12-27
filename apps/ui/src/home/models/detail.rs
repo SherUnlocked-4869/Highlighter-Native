@@ -273,19 +273,8 @@ impl Detail {
                         next.push(level);
                     }
                     let label = prompts::effort_name(mode, level);
-                    let caption = if checked {
-                        format!("✓ {}", tr(label))
-                    } else {
-                        tr(label).to_owned()
-                    };
                     levels = levels.child(
-                        action_button(("effort", level.index()), caption.into(), checked, true)
-                            .aria_label(tr(label))
-                            .aria_toggled(if checked {
-                                Toggled::True
-                            } else {
-                                Toggled::False
-                            })
+                        check_control(("effort", level.index()), tr(label), checked, true)
                             .px(px(8.))
                             .h(px(27.))
                             .on_click(cx.listener(move |this, _, _, cx| {

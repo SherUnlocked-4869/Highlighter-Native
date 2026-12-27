@@ -471,6 +471,24 @@ impl Search {
         let key = event.keystroke.key.as_str();
         let mods = event.keystroke.modifiers;
         let plain = !mods.control && !mods.alt && !mods.platform;
+        if key == "tab" && plain {
+            if mods.shift {
+                w.focus_prev(cx);
+            } else {
+                w.focus_next(cx);
+            }
+            w.prevent_default();
+            cx.stop_propagation();
+            return;
+        }
+        // A focused button owns its activation keys. Opening the highlighted
+        // file here would swallow Enter on the clear and sort controls.
+        if matches!(key, "enter" | "space")
+            && !self.input.focus_handle(cx).is_focused(w)
+            && !self.focus.is_focused(w)
+        {
+            return;
+        }
         if self.searching && !matches!(key, "escape" | "f5") {
             return;
         }
@@ -623,6 +641,7 @@ impl Search {
                         .id("local-search-clear")
                         .role(Role::Button)
                         .aria_label(tr("清空"))
+                        .tab_index(0)
                         .occlude()
                         .cursor_pointer()
                         .flex_none()
@@ -630,11 +649,13 @@ impl Search {
                         .flex()
                         .items_center()
                         .justify_center()
-                        .rounded(px(6.))
-                        .text_size(px(12.))
+                        .rounded(p.radius.min(px(6.)))
+                        .border_1()
+                        .border_color(gpui::transparent_black())
+                        .focus_visible(|d| d.border_color(p.accent))
                         .text_color(p.muted)
                         .hover(|d| d.bg(p.hover).text_color(p.text))
-                        .child("✕")
+                        .child(home::fluent("\u{e8bb}", 11.))
                         .on_click(cx.listener(|this, _, w, cx| this.clear_input(w, cx))),
                 )
             });
@@ -807,13 +828,14 @@ impl Search {
             .child(
                 div()
                     .id("local-search-match-path")
-                    .role(Role::Button)
+                    .role(Role::CheckBox)
                     .aria_label(tr("同时匹配文件名和完整路径"))
-                    .aria_toggled(if match_on {
-                        gpui::Toggled::True
-                    } else {
-                        gpui::Toggled::False
-                    })
+                    .aria_toggled(match_on.into())
+                    .tab_index(0)
+                    .rounded(p.radius.min(px(4.)))
+                    .border_1()
+                    .border_color(gpui::transparent_black())
+                    .focus_visible(|d| d.border_color(p.accent))
                     .flex_none()
                     .flex()
                     .items_center()
@@ -821,24 +843,7 @@ impl Search {
                     .cursor_pointer()
                     .text_color(p.muted)
                     .hover(|d| d.text_color(p.text))
-                    .child(
-                        div()
-                            .size(px(13.))
-                            .rounded(px(3.))
-                            .border_1()
-                            .border_color(if match_on { p.primary } else { p.divider })
-                            .bg(if match_on {
-                                p.primary
-                            } else {
-                                p.surface
-                            })
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .text_size(px(9.))
-                            .text_color(p.on_primary)
-                            .when(match_on, |d| d.child("✓")),
-                    )
+                    .child(home::check_mark(match_on, 14.))
                     .child(tr("匹配路径"))
                     .on_click(cx.listener(|this, _, _, cx| this.toggle_match_path(cx))),
             )

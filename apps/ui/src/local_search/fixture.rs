@@ -269,6 +269,41 @@ fn review_wraps_to_the_last_name_and_exposes_its_collision_target() {
 }
 
 #[test]
+fn tab_and_activation_keys_clear_the_query_and_return_to_the_field() {
+    for activation in ["enter", "space"] {
+        let files = Samples::new();
+        let mut app = TestAppContext::single();
+        let (view, cx) = files.panel(&mut app);
+        // Keep the fixture disconnected from shell activation and Everything.
+        view.update_in(cx, |s, _, cx| {
+            s.active = None;
+            s.results = Rc::default();
+            s.total = 0;
+            s.visible = 0;
+            cx.notify();
+        });
+        cx.run_until_parked();
+        key(cx, "tab");
+        cx.update(|w, cx| assert!(!view.read(cx).input.focus_handle(cx).is_focused(w)));
+        key(cx, "shift-tab");
+        query_focused(&view, cx);
+        key(cx, "tab");
+        key(cx, activation);
+        // GPUI activates a focusable click target on a matching release.
+        cx.simulate_event(gpui::KeyUpEvent {
+            keystroke: gpui::Keystroke::parse(activation).unwrap(),
+        });
+        cx.run_until_parked();
+        cx.update(|w, cx| {
+            let s = view.read(cx);
+            assert!(s.input.focus_handle(cx).is_focused(w), "{activation}");
+            assert!(s.input.read(cx).query().is_empty(), "{activation}");
+            assert!(s.preview.is_none() && s.status_task.is_none() && s.icon_tasks.is_empty());
+        });
+    }
+}
+
+#[test]
 fn holding_space_does_not_close_the_just_opened_preview() {
     let files = Samples::new();
     let mut app = TestAppContext::single();

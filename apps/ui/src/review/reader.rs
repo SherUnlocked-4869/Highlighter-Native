@@ -411,27 +411,9 @@ impl Review {
                         let _ = owner.update(cx, |this, cx| this.act(id, Op::Check, w, cx));
                     })
             })
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .size(px(17.))
-                    .rounded(p.radius.min(px(4.)))
-                    .border_1()
-                    .border_color(if checked {
-                        p.primary
-                    } else if enabled {
-                        p.muted
-                    } else {
-                        p.outline
-                    })
-                    .bg(if checked { p.primary } else { p.surface })
-                    .text_color(p.on_primary)
-                    .text_size(px(13.))
-                    .line_height(px(15.))
-                    .when(checked, |v| v.child("✓")),
-            )
+            .border_1().border_color(gpui::transparent_black())
+            .focus_visible(move |d| d.border_color(p.accent))
+            .child(crate::home::check_mark(checked, 17.).when(!enabled, |d| d.opacity(0.55)))
     }
 
     fn paragraph(

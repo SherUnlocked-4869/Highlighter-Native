@@ -284,8 +284,7 @@ impl Home {
                     .mt(px(8.))
                     .child(self.spot("自定义 AI 功能", toolbar::heading("自定义 AI 功能")))
                     .child(
-                        control("add-custom", "＋ 添加功能", false)
-                            .when(full, |v| v.opacity(0.45).cursor(gpui::CursorStyle::Arrow))
+                        add_button("add-custom", "添加功能", false, !full)
                             .when(!full, |v| {
                                 v.on_click(cx.listener(|this, _, w, cx| {
                                     this.change_custom(Change::Add, w, cx)

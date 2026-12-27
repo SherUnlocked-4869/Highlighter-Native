@@ -7,7 +7,6 @@ pub(super) fn lookup(key: &str) -> Option<(&'static str, &'static str)> {
         "拖动框选后发送图片翻译    Esc 取消" => ("Drag to send an image for translation    Esc to cancel", "拖曳框選後傳送圖片翻譯    Esc 取消"),
         "请先关闭已打开的图片翻译窗口" => ("Close the current image translation window first", "請先關閉已開啟的圖片翻譯視窗"),
         "图片过长，请分段框选翻译" => ("Image too long. Select a shorter section.", "圖片過長，請分段框選翻譯"),
-        "最大化或还原" => ("Maximize or restore", "最大化或還原"),
         "适应" => ("Fit", "符合視窗"),
         "发送预览中的图片？" => ("Send this image?", "傳送預覽中的圖片？"),
         "图片会发送到以下模型，可能产生费用。请先检查隐私遮挡。" => ("Check redactions before sending the image to this model. Charges may apply.", "圖片會傳送到以下模型，可能產生費用。請先檢查隱私遮擋。"),

@@ -145,27 +145,13 @@ impl Guide {
                 .unwrap_or_else(|| tr("无兼容模型").to_owned());
             let toggle = line()
                 .id(("plan-choose", i))
-                .role(Role::Button)
+                .role(Role::CheckBox)
                 .aria_label(row.caption.name())
-                .aria_toggled(if row.selected {
-                    Toggled::True
-                } else {
-                    Toggled::False
-                })
+                .aria_toggled(row.selected.into())
                 .flex_1()
-                .child(
-                    div()
-                        .size(px(17.))
-                        .rounded_sm()
-                        .border_1()
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .border_color(rgb(0xc0d0e1))
-                        .when(row.selected, |v| {
-                            v.bg(rgb(0x155fb0)).text_color(rgb(0xffffff)).child("✓")
-                        }),
-                )
+                .rounded(general::edge(6.))
+                .border_1().border_color(gpui::transparent_black())
+                .child(check_mark(row.selected, 17.))
                 .child(
                     stack()
                         .gap(px(2.))
@@ -174,7 +160,9 @@ impl Guide {
                         .child(note(row.caption.hint()).text_ellipsis()),
                 )
                 .when(row.model.is_some(), |d| {
-                    d.cursor_pointer()
+                    d.cursor_pointer().tab_index(0)
+                        .hover(|d| d.bg(rgb(0xe3edf7)))
+                        .focus_visible(|d| d.border_color(field_focus_color()))
                         .on_click(cx.listener(move |this, _, _, cx| {
                             if let Some(Dialog::Plan(guide)) = &mut this.dialog {
                                 guide.rows[i].selected = !guide.rows[i].selected;

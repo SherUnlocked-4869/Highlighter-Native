@@ -438,29 +438,15 @@ impl Catalog {
             };
             let option = line()
                 .id(("option", i))
-                .role(Role::Button)
+                .role(Role::CheckBox)
                 .aria_label(name.clone())
-                .aria_toggled(if checked {
-                    Toggled::True
-                } else {
-                    Toggled::False
-                })
+                .aria_toggled(checked.into())
                 .px_3()
                 .py_2()
+                .rounded(general::edge(6.))
+                .border_1().border_color(gpui::transparent_black())
                 .when(disabled, |v| v.opacity(0.5))
-                .child(
-                    div()
-                        .size(px(17.))
-                        .rounded_sm()
-                        .border_1()
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .border_color(rgb(0xc0d0e1))
-                        .when(checked, |v| {
-                            v.bg(rgb(0x155fb0)).text_color(rgb(0xffffff)).child("✓")
-                        }),
-                )
+                .child(check_mark(checked, 17.))
                 .child(
                     stack()
                         .flex_1()
@@ -472,7 +458,8 @@ impl Catalog {
                 )
                 .child(detail::tags(model, &self.base_url))
                 .when(!disabled, |v| {
-                    v.cursor_pointer()
+                    v.cursor_pointer().tab_index(0)
+                        .focus_visible(|v| v.border_color(field_focus_color()))
                         .hover(|v| v.bg(rgb(0xf2f7ff)))
                         .on_click(cx.listener(move |this, _, _, cx| {
                             if let Some(Dialog::Import(catalog)) = &mut this.dialog {

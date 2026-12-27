@@ -70,3 +70,47 @@ pub(super) fn disclosure(
         .gap(px(6.))
         .child(motion::chevron(expanded, rgb(0x637486)))
 }
+
+/// The owner remains the only click target, including for list rows.
+pub(crate) fn check_mark(checked: bool, size: f32) -> Div {
+    let t = general::colors();
+    div()
+        .flex_none()
+        .size(px(size))
+        .rounded(general::edge(4.))
+        .border_1()
+        .border_color(gpui::rgb(if checked { t.primary } else { t.outline }))
+        .bg(gpui::rgb(if checked { t.primary } else { t.surface }))
+        .flex()
+        .items_center()
+        .justify_center()
+        .when(checked, |d| {
+            d.child(fluent("\u{e73e}", size - 5.).text_color(gpui::rgb(t.on_primary)))
+        })
+}
+
+pub(crate) fn check_control(
+    id: impl Into<gpui::ElementId>,
+    label: impl Into<gpui::SharedString>,
+    checked: bool,
+    enabled: bool,
+) -> Stateful<Div> {
+    action_button(id, label.into(), false, enabled)
+        .role(Role::CheckBox)
+        .aria_toggled(checked.into())
+        .flex_row_reverse()
+        .gap(px(6.))
+        .child(check_mark(checked, 16.).when(!enabled, |d| d.opacity(0.6)))
+}
+
+pub(super) fn add_button(
+    id: impl Into<gpui::ElementId>,
+    label: &'static str,
+    primary: bool,
+    enabled: bool,
+) -> Stateful<Div> {
+    action_button(id, tr(label).into(), primary, enabled)
+        .flex_row_reverse()
+        .gap(px(6.))
+        .child(fluent("\u{e710}", 13.))
+}

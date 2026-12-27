@@ -657,7 +657,7 @@ impl Editor {
                 .on_click(cx.listener(move |this, _, w, cx| this.request(i, None, w, cx))),
             )
             .child(
-                control("add", "＋ 手动添加", false)
+                add_button("add", "手动添加", false, true)
                     .px_2()
                     .on_click(cx.listener(move |this, _, w, cx| this.manual(i, w, cx))),
             );
@@ -734,9 +734,12 @@ impl Editor {
                         .on_click(cx.listener(toggle)),
                 );
             row = row.child(
-                control("remove", "×", false)
+                control("remove", "", false)
                     .aria_label(tr("删除模型"))
-                    .px_2()
+                    .tooltip(|_, cx| cx.new(|_| crate::panel_chrome::Hint(tr("删除模型"))).into())
+                    .px_0().w(px(32.)).flex_none()
+                    .text_color(gpui::rgb(general::colors().danger))
+                    .child(fluent("\u{e74d}", 14.))
                     .on_click(cx.listener(move |this, _, w, cx| this.remove_model(i, j, w, cx))),
             );
             let mut block = stack()
