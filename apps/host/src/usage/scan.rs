@@ -387,7 +387,7 @@ fn parse_source_file(source: Source, path: &Path) -> Result<ParsedSource, String
     match source {
         Source::Codex => codex::parse_for_scan(path),
         Source::Dsh => dsh::parse_for_scan(path),
-        Source::Opencode => opencode::parse_db(path).map(|parsed| ParsedSource {
+        Source::Opencode => opencode::parse_file(path).map(|parsed| ParsedSource {
             parsed,
             state: None,
             offset: None,
