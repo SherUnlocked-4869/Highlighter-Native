@@ -33,6 +33,7 @@ mod navigation;
 mod page;
 mod planner;
 mod query;
+mod repetition;
 mod report;
 mod session;
 mod smart;
@@ -222,6 +223,11 @@ impl Page {
                         this.inline_preview.update(field.query(), now());
                     } else if changed == this.form.title && this.dialog == Some(Dialog::Compose) {
                         this.form.preview.update(field.query(), now());
+                    } else if changed == this.form.extra
+                        && matches!(this.dialog, Some(Dialog::Repeat(_)))
+                        && matches!(this.form.repeat, Some(Repeat::After(_)))
+                    {
+                        this.form.trial.reset(now());
                     }
                 }
                 this.mark(cx);

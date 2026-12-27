@@ -52,6 +52,7 @@ pub(super) struct Form {
     pub list: u64,
     pub color: u8,
     pub repeat: Option<Repeat>,
+    pub trial: repetition::Trial,
     pub related: Vec<u64>,
     pub relation_draft: Option<Vec<u64>>,
     pub preview: TitlePreview,
@@ -81,6 +82,7 @@ impl Form {
             list: 0,
             color: 0,
             repeat: None,
+            trial: Default::default(),
             related: Vec::new(),
             relation_draft: None,
             preview: Default::default(),
@@ -96,6 +98,22 @@ impl Form {
     }
     pub fn inputs(&self) -> [&Input; 4] {
         [&self.title, &self.notes, &self.date, &self.extra]
+    }
+    pub fn repeat_rule(&self, cx: &App) -> Result<Option<Repeat>, String> {
+        if matches!(self.repeat, Some(Repeat::After(_))) {
+            let n = self
+                .extra
+                .read(cx)
+                .query()
+                .trim()
+                .parse::<u16>()
+                .ok()
+                .filter(|v| *v > 0)
+                .ok_or("请输入有效的间隔天数")?;
+            Ok(Some(Repeat::After(n)))
+        } else {
+            Ok(self.repeat)
+        }
     }
     fn values(&self, cx: &App) -> Values {
         Values {
@@ -276,6 +294,7 @@ impl Page {
         f.related.clear();
         f.relation_draft = None;
         f.repeat = None;
+        f.trial = Default::default();
         f.original = None;
         f.alarm_unit = 1;
         f.alarm_parent = None;
@@ -359,6 +378,7 @@ impl Page {
                         Dialog::Relation(_) => f.related = task.deps.clone(),
                         Dialog::Repeat(_) => {
                             f.repeat = task.repeat;
+                            f.trial.reset(now());
                             values[3] = if let Some(Repeat::After(n)) = task.repeat {
                                 n.to_string()
                             } else {
@@ -636,21 +656,7 @@ impl Page {
             }
             Dialog::Repeat(id) => {
                 self.form_task(id)?;
-                let rule = if matches!(f.repeat, Some(Repeat::After(_))) {
-                    let n = f
-                        .extra
-                        .read(cx)
-                        .query()
-                        .trim()
-                        .parse::<u16>()
-                        .ok()
-                        .filter(|v| *v > 0)
-                        .ok_or("请输入有效的间隔天数")?;
-                    Some(Repeat::After(n))
-                } else {
-                    f.repeat
-                };
-                Change::Repeat(id, rule)
+                Change::Repeat(id, f.repeat_rule(cx)?)
             }
             Dialog::Steps(id) => {
                 if title.is_empty() {

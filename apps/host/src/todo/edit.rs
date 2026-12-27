@@ -35,10 +35,14 @@ impl Board {
         }
         Ok(())
     }
-    pub(super) fn append_tasks(&mut self, mut tasks: Vec<Task>) -> Result<Vec<u64>, String> {
-        if tasks.is_empty() || tasks.len() > LIMIT || self.tasks.len() + tasks.len() > MAX_TASKS {
+    pub(super) fn check_capacity(&self, count: usize) -> Result<(), String> {
+        if count == 0 || count > LIMIT || self.tasks.len() + count > MAX_TASKS {
             return Err("一次最多创建 500 项，任务总数不超过 50,000 项。".into());
         }
+        Ok(())
+    }
+    pub(super) fn append_tasks(&mut self, mut tasks: Vec<Task>) -> Result<Vec<u64>, String> {
+        self.check_capacity(tasks.len())?;
         let ids: Vec<_> = tasks.iter().map(|t| t.id).collect();
         let old = self.tasks.len();
         self.tasks.append(&mut tasks);

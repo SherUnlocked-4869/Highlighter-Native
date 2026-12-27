@@ -1,7 +1,7 @@
 //! A repeated occurrence is an independent task. Finishing it can create at
 //! most one successor. Reopening never overwrites an already edited successor.
 use super::clock::{DAY, DAYS};
-use super::{Board, Repeat, Task, day};
+use super::{Board, Repeat, RepeatPreview, Task, day};
 use crate::usage::time::{add_months_first, civil_from_days, days_from_civil, days_in_month};
 
 const RANGE: &str = "下一次重复超出可用日期范围，请先结束重复。";
@@ -56,8 +56,13 @@ pub(super) fn anchor(t: &Task) -> Option<i64> {
 
 pub(super) fn successor(t: &Task, at: i64, new_id: u64, skip: bool) -> Result<Task, String> {
     let rule = t.repeat.ok_or("这项任务没有设置重复。")?;
+    next_task(t, rule, at, new_id, skip)
+}
+
+fn next_task(t: &Task, rule: Repeat, at: i64, new_id: u64, skip: bool) -> Result<Task, String> {
     let anchor = anchor(t).unwrap_or(day(at) * DAY);
     let mut next = t.clone();
+    next.assign_repeat(Some(rule));
     // Skipping a future occurrence must never bring it forward. Completing
     // early may still start an explicit "N days after completion" interval.
     let base = if skip { at.max(anchor) } else { at };
@@ -86,7 +91,7 @@ pub(super) fn successor(t: &Task, at: i64, new_id: u64, skip: bool) -> Result<Ta
 }
 
 impl Board {
-    fn finish(&mut self, id: u64, at: i64, skip: bool) -> Result<Vec<u64>, String> {
+    fn finishable(&self, id: u64, at: i64, skip: bool) -> Result<&Task, String> {
         let t = self.live(id)?;
         if !t.active() {
             return Err("任务已经完成。".into());
@@ -97,6 +102,40 @@ impl Board {
         if !skip && !self.ready(id, at) {
             return Err(self.waiting(id, at));
         }
+        Ok(t)
+    }
+
+    /// Preview only the direct successor. An already generated child keeps
+    /// its real dates and reminders even when the proposed rule is "stop".
+    pub fn preview_repeat(
+        &self,
+        id: u64,
+        rule: Option<Repeat>,
+        at: i64,
+    ) -> Result<Option<RepeatPreview>, String> {
+        let t = self.finishable(id, at, false)?;
+        if matches!(rule, Some(Repeat::After(0))) {
+            return Err("重复间隔至少为一天。".into());
+        }
+        if let Some(child) = self.tasks.iter().find(|n| n.previous == Some(id)) {
+            return Ok(Some(RepeatPreview {
+                task: child.clone(),
+                existing: true,
+            }));
+        }
+        let Some(rule) = rule else {
+            return Ok(None);
+        };
+        self.check_capacity(1)?;
+        let task = next_task(t, rule, at, self.next_id()?, false)?;
+        Ok(Some(RepeatPreview {
+            task,
+            existing: false,
+        }))
+    }
+
+    fn finish(&mut self, id: u64, at: i64, skip: bool) -> Result<Vec<u64>, String> {
+        let t = self.finishable(id, at, skip)?;
         let unlocked = self.unlocks(id, at);
         let create = t.repeat.is_some() && !self.tasks.iter().any(|n| n.previous == Some(id));
         if create {
@@ -135,3 +174,6 @@ impl Board {
         Ok(())
     }
 }
+
+#[cfg(test)]
+mod tests;

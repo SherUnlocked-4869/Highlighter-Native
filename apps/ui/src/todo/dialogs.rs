@@ -292,7 +292,7 @@ impl Page {
             })
     }
 
-    fn repeat_picker(&self, cx: &Context<Self>) -> Div {
+    fn repeat_picker(&self, id: u64, cx: &Context<Self>) -> Div {
         let mut d = column().gap(px(5.));
         for (i, value) in [
             None,
@@ -316,6 +316,7 @@ impl Page {
             d = d.child(choice(("rule", i), label, yes).on_click(cx.listener(
                 move |this, _, _, cx| {
                     this.form.repeat = value;
+                    this.form.trial.reset(now());
                     this.mark(cx);
                     cx.notify();
                 },
@@ -328,15 +329,9 @@ impl Page {
             div()
                 .text_size(px(12.))
                 .text_color(rgb(colors().secondary))
-                .child(tr("固定日历沿用原定时间。按间隔重复从本次完成时计算。改动适用于当前和以后各次。"))
-                .when(self.form.original.as_ref().is_some_and(|t| self.board.tasks.iter().any(|child| child.previous == Some(t.id))), |d| {
-                    d.child(platform_win::locale::pick(
-                        "已生成的后续待办会保留日期和内容，只更新未完成任务的重复规则。",
-                        "Existing occurrences keep their dates and content. Only open tasks get the new rule.",
-                        "已產生的後續待辦會保留日期和內容，只更新未完成任務的重複規則。"
-                    ))
-                }),
+                .child(tr("固定日历沿用原定时间。按间隔重复从本次完成时计算。改动适用于当前和以后各次。")),
         )
+        .child(self.repeat_trial(id, cx))
     }
 
     fn edit_list(&self, id: u64, cx: &Context<Self>) -> Div {
@@ -619,7 +614,7 @@ impl Page {
             Dialog::Alarms(_) => self.alarms(cx),
             Dialog::Advance(..) => self.advance_picker(cx),
             Dialog::When(_) => unreachable!("date fields have their own anchored picker"),
-            Dialog::Repeat(_) => self.repeat_picker(cx),
+            Dialog::Repeat(id) => self.repeat_picker(id, cx),
             Dialog::Tags(_) => tag("标签，用空格分隔", &self.form.title),
             Dialog::Steps(id) => column()
                 .gap(px(9.))

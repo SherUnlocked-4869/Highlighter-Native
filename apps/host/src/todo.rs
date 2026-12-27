@@ -126,6 +126,12 @@ pub enum Repeat {
     After(u16),
 }
 
+/// Read-only result for a proposed rule. Never submit this copy as a new task.
+pub struct RepeatPreview {
+    pub task: Task,
+    pub existing: bool,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Template {

@@ -46,6 +46,17 @@ pub(super) fn check(tasks: &[Task]) -> Result<(), String> {
     Ok(())
 }
 
+impl Task {
+    pub(super) fn assign_repeat(&mut self, rule: Option<Repeat>) {
+        // Preserve a preferred 31st through a short month. A changed rule
+        // derives a fresh anchor from the occurrence's own date.
+        if self.repeat != rule || rule != Some(Repeat::Monthly) {
+            self.month_day = None;
+        }
+        self.repeat = rule;
+    }
+}
+
 impl Board {
     /// Change the rule from this occurrence forward. Retain already generated
     /// tasks, their dates and delivery receipts. Traverse completed and trashed
@@ -63,12 +74,7 @@ impl Board {
         while let Some(index) = position {
             let task = &mut self.tasks[index];
             if task.active() {
-                // Preserve a preferred 31st through a short month. A changed
-                // rule derives a fresh anchor from the occurrence's own date.
-                if task.repeat != rule || rule != Some(Repeat::Monthly) {
-                    task.month_day = None;
-                }
-                task.repeat = rule;
+                task.assign_repeat(rule);
             }
             position = next.get(&task.id).copied();
         }

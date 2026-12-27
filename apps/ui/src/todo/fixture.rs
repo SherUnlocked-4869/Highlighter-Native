@@ -16,6 +16,7 @@ mod graph;
 mod lists;
 mod picker;
 mod queries;
+mod repetition;
 mod smart;
 mod stars;
 mod trends;
