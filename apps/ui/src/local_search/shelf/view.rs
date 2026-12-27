@@ -105,6 +105,12 @@ impl Search {
             .child(div().flex().items_center().flex_none().h(px(42.)).px(px(10.)).gap(px(6.))
                 .child(div().flex_1().min_w_0().text_color(p.muted).text_size(px(12.)).text_ellipsis()
                     .child(tr("隐藏 60 秒后清空")))
+                .when(self.shelf.work.is_none(), |d| d.child(button("shelf-names", tr("检查名称"), p)
+                    .on_click(cx.listener(|s, _, w, cx| {
+                        if s.shelf.work.is_none() && s.shelf.open {
+                            s.open_names(&paths(&s.shelf.entries), w, cx);
+                        }
+                    }))))
                 .when(invalid, |d| d.child(button("shelf-invalid", tr("移除失效项"), p)
                     .on_click(cx.listener(|s, _, _, cx| s.remove_from_basket(|e| e.invalid, cx)))))
                 .child(button("shelf-clear", tr("清空"), p)

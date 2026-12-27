@@ -1,6 +1,7 @@
 //! Session-only file basket. A selection outlives a query, never the panel.
 //! A queued copy keeps the clipboard generation from the actual user action.
 mod view;
+pub(super) use view::button;
 use super::*;
 use crate::{clipboard::encode_file_list, file_drag::{self, CopyTarget, DropOutcome}};
 use gpui::{AppContext, Focusable};
@@ -102,6 +103,15 @@ impl Drop for Shelf {
 }
 
 impl Search {
+    pub(super) fn check_current_name(&mut self, index: usize, w: &mut Window, cx: &mut Context<Self>) {
+        if self.shelf.work.is_some() {
+            return self.basket_message(Err("正在核对文件，请稍候"), cx);
+        }
+        if let Some(item) = self.results.get(index).filter(|item| !item.is_folder) {
+            self.open_names(&[item.full_path.clone()], w, cx);
+        }
+    }
+
     fn basket_message(&mut self, message: Result<String, &'static str>, cx: &mut Context<Self>) {
         match message {
             Ok(text) => {

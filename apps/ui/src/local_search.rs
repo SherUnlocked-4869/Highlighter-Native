@@ -2,6 +2,7 @@
 //! client on the background executor, keeps the query window warm while hidden,
 //! and releases its process after one minute out of view.
 mod placement;
+mod names;
 mod preview;
 mod query;
 mod rows;
@@ -132,6 +133,7 @@ pub(super) struct Search {
     preview_jobs: preview::Jobs,
     reclaim_task: Option<gpui::Task<()>>,
     shelf: shelf::Shelf,
+    names: Option<names::Review>,
     icons: Rc<Icons>,
     icon_tasks: HashMap<String, gpui::Task<()>>,
     press: Option<(usize, gpui::Point<gpui::Pixels>)>,
@@ -274,6 +276,7 @@ impl Search {
             preview_jobs: Default::default(),
             reclaim_task: None,
             shelf: Default::default(),
+            names: None,
             icons: Rc::default(),
             icon_tasks: HashMap::new(),
             press: None,
@@ -367,6 +370,7 @@ impl Search {
     }
 
     fn dismiss(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        self.names = None;
         self.shelf.hide();
         self.notice = None;
         self.sort_picker.close();
@@ -813,6 +817,7 @@ impl Render for Search {
     fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.palette = Palette::current(w);
         let p = self.palette;
+        if let Some(review) = self.render_names(cx) { return review; }
         let width = window_frame::breakpoint_width(w);
         let rail = px(if width < px(740.) { 140. } else { 166. });
         let work_width = width - rail - px(6.);

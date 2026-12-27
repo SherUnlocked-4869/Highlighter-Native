@@ -144,7 +144,7 @@ impl RowTarget {
     fn update(&self, cx: &mut gpui::App, action: impl FnOnce(&mut Search, &mut Context<Search>)) {
         let Some(seq) = self.seq else { return };
         let _ = self.owner.update(cx, |this, cx| {
-            if !this.searching && this.queries.revision() == seq {
+            if this.names.is_none() && !this.searching && this.queries.revision() == seq {
                 action(this, cx);
             }
         });
@@ -255,6 +255,7 @@ fn render_row(search: &Rows, weak: &RowTarget, index: usize) -> AnyElement {
     let weak_copy = weak.clone();
     let weak_copy_file = weak.clone();
     let weak_stage = weak.clone();
+    let weak_names = weak.clone();
     let row = div()
         .id(("local-search-row", index))
         .role(Role::ListItem)
@@ -360,6 +361,12 @@ fn render_row(search: &Rows, weak: &RowTarget, index: usize) -> AnyElement {
                         ("暂存", "\u{e710}")
                     };
                     actions.child(
+                        row_action(("local-search-names", index), "检查名称", "\u{e8ac}", search)
+                            .on_click(move |_, w, cx| {
+                                cx.stop_propagation();
+                                weak_names.update(cx, |this, cx| this.check_current_name(index, w, cx));
+                            }),
+                    ).child(
                         row_action(("local-search-stage", index), label, mark, search)
                             .aria_selected(staged)
                             .when(staged, |d| d.bg(p.soft).text_color(p.on_soft))
@@ -485,7 +492,7 @@ impl Search {
             self.ensure_icons(first..(first + span).min(loaded), cx);
         }
         let rows = Rows {
-            compact: work_width < px(platform_win::locale::pick(830., 970., 830.)),
+            compact: work_width < px(platform_win::locale::pick(910., 1070., 910.)),
             staged: self.shelf.entries.clone(),
             results: self.results.clone(), icons: self.icons.clone(), palette: p,
             keyword: self.result_keyword.clone().unwrap_or_default(), active: self.active,
