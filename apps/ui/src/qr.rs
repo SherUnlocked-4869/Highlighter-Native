@@ -1,6 +1,5 @@
 //! Read-only result view. Only a user click can open a decoded HTTP(S) URL.
 use super::*;
-use crate::home::panel_color as rgb;
 use gpui::{Div, HighlightStyle, KeyDownEvent, MouseButton, SharedString, StyledText};
 use highlighter_host::QrScan;
 use home::{control, note};
@@ -198,6 +197,7 @@ impl ResultView {
 impl Render for ResultView {
     fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = crate::palette::Palette::current(w);
+        self.refresh_outline(cx);
         let waiting = self.waiting.visible(self.loading, cx);
         let summary = if let Some(warning) = self.choice_warning() {
             warning
@@ -221,10 +221,10 @@ impl Render for ResultView {
             .items_center()
             .gap(px(12.))
             .border_b_1()
-            .border_color(rgb(0xdfe6ee))
-            .bg(rgb(0xffffff))
+            .border_color(theme.divider)
+            .bg(theme.surface)
             .px(px(20.))
-            .py(px(13.))
+            .py(px(if theme.compact { 8. } else { 13. }))
             .child(
                 div()
                     .flex_1()
@@ -238,7 +238,8 @@ impl Render for ResultView {
                             .child(tr("二维码识别")),
                     )
                     .child(note(summary).when(
-                        !self.loading && !self.choosing() && self.text.is_empty(),
+                        self.choice_warning().is_some()
+                            || (!self.loading && !self.choosing() && self.text.is_empty()),
                         |d| d.text_color(theme.danger),
                     )),
             )
@@ -248,7 +249,7 @@ impl Render for ResultView {
                     .px(px(10.))
                     .py(px(4.))
                     .rounded_full()
-                    .bg(rgb(0xe9f4ff))
+                    .bg(theme.soft)
                     .text_color(theme.on_soft),
             )
             .child(
@@ -262,10 +263,10 @@ impl Render for ResultView {
             .min_h_0()
             .flex()
             .flex_col()
-            .p(px(18.))
-            .gap(px(14.));
+            .p(px(if theme.compact { 12. } else { 18. }))
+            .gap(px(if theme.compact { 8. } else { 14. }));
         if self.choosing() {
-            body = body.child(self.picker(cx));
+            body = body.child(self.picker(theme, cx));
         } else if self.text.is_empty() {
             body = body
                 .items_center()
@@ -315,10 +316,10 @@ impl Render for ResultView {
                         .min_h_0()
                         .overflow_y_scroll()
                         .p(px(15.))
-                        .rounded_lg()
+                        .rounded(theme.radius.min(px(10.)))
                         .border_1()
-                        .border_color(rgb(0xd6e0ec))
-                        .bg(rgb(0xffffff))
+                        .border_color(theme.divider)
+                        .bg(theme.surface)
                         .text_size(px(14.))
                         .line_height(px(23.))
                         .child(self.content(cx)),
@@ -331,7 +332,7 @@ impl Render for ResultView {
                 );
         }
         if self.choices.count() > 0 {
-            body = body.child(self.scan_footer(cx));
+            body = body.child(self.scan_footer(theme, cx));
         }
         div()
             .size_full()
@@ -339,8 +340,8 @@ impl Render for ResultView {
             .flex_col()
             .font_family("Microsoft YaHei UI")
             .font_family("Segoe UI Variable Text")
-            .text_color(rgb(0x192b40))
-            .bg(rgb(0xf6f8fb))
+            .text_color(theme.text)
+            .bg(theme.background)
             .track_focus(&self.focus)
             .on_key_down(cx.listener(Self::key))
             .child(header)

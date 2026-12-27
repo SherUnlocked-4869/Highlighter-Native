@@ -37,6 +37,12 @@ thread_local! {
 pub(super) fn invalidate() { CURRENT.set(None); }
 
 impl Palette {
+    #[cfg(all(test, todo_view_tests))]
+    pub(super) fn preview(settings: Appearance, w: &Window) {
+        home::apply_input_theme(settings, w);
+        CURRENT.set(Some(Self::from_appearance(settings, w)));
+    }
+
     pub(super) fn current(w: &Window) -> Self {
         CURRENT.get().unwrap_or_else(|| Self::load(w))
     }

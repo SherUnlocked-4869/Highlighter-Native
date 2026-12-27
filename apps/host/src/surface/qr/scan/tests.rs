@@ -103,6 +103,18 @@ fn only_explicit_web_addresses_can_be_opened_and_contact_contents_start_hidden()
 }
 
 #[test]
+fn position_outline_uses_the_requested_rgb_pair_without_tinting_the_code() {
+    let poster = scan(&[(A, false), (B, false)], 12);
+    let [x, y, _, _] = poster.projected(poster.codes[0].bounds);
+    let (w, _, p) = poster.location_with_outline(0, 0x0066cc, 0xffebcf).unwrap();
+    let offset = |inset| ((y + inset) * w as usize + x + inset) * 4;
+    let at = |inset| &p[offset(inset)..offset(inset) + 4];
+    assert_eq!(at(0usize), [0xcc, 0x66, 0x00, 255]);
+    assert_eq!(at(1), [0xcf, 0xeb, 0xff, 255]);
+    assert_eq!(at(2), &poster.overview[offset(2)..offset(2) + 4]);
+}
+
+#[test]
 fn every_thumbnail_covers_the_sensitive_position_without_modifying_the_decoder() {
     let mut poster = scan(&[(A, false), (B, false)], 12);
     let secret = poster.codes.remove(1);

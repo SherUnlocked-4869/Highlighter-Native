@@ -48,6 +48,49 @@ fn click(cx: &mut VisualTestContext, id: &'static str) {
 }
 
 #[test]
+fn changing_theme_keeps_the_selected_position_and_actions_inside_the_minimum_window() {
+    use crate::palette::Palette;
+    use highlighter_host::settings::Appearance;
+    let mut app = TestAppContext::single();
+    let (view, cx) = result(&mut app, &[(A, false), (B, true)]);
+    cx.simulate_keystrokes("2");
+    cx.run_until_parked();
+    for (dark, compact, accent) in [(true, true, 0xf9c777), (false, false, 0x155fb0)] {
+        cx.update(|w, cx| {
+            Palette::preview(
+                Appearance {
+                    theme: if dark { 2 } else { 1 },
+                    radius: if compact { 0 } else { 12 },
+                    compact,
+                    accent,
+                },
+                w,
+            );
+            view.update(cx, |_, cx| cx.notify());
+        });
+        cx.run_until_parked();
+        cx.update(|w, cx| {
+            let v = view.read(cx);
+            let t = home::general::colors();
+            assert!(v.choosing() && v.text.is_empty() && v.link.is_none());
+            assert_eq!(v.choices.outline, Some((accent, t.on_primary)));
+            let palette = Palette::current(w);
+            assert_eq!(palette.soft, gpui::rgb(t.selected));
+            assert_eq!(palette.on_soft, gpui::rgb(t.selected_ink));
+            assert_eq!(palette.compact, compact);
+        });
+        let row = cx.debug_bounds("qr-position-1").unwrap();
+        let confirm = cx.debug_bounds("qr-confirm").unwrap();
+        assert!(row.left() >= confirm.right() && row.right() <= px(480.));
+        assert!(row.top() > px(0.) && row.bottom() < px(320.));
+        assert!(confirm.left() >= px(0.) && confirm.bottom() < px(320.));
+    }
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    cx.update(|_, cx| assert_eq!(view.read(cx).text.as_ref(), "B"));
+}
+
+#[test]
 fn position_navigation_and_more_keep_the_confirmed_text() {
     let mut app = TestAppContext::single();
     let (view, cx) = result(&mut app, &[(A, false), (B, true)]);

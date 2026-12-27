@@ -9,6 +9,7 @@ pub(super) struct Choices {
     active: usize,
     selected: Option<usize>,
     map: Option<Arc<RenderImage>>,
+    pub(super) outline: Option<(u32, u32)>,
     scroll: gpui::ScrollHandle,
     keyboard_at: Option<gpui::Point<gpui::Pixels>>,
     error: bool,
@@ -174,11 +175,26 @@ impl ResultView {
         }
     }
 
+    pub(super) fn refresh_outline(&mut self, cx: &mut Context<Self>) {
+        if self.choosing() {
+            self.locate(self.choices.active, cx);
+        }
+    }
+
     fn locate(&mut self, index: usize, cx: &mut Context<Self>) {
-        if self.choices.active == index && self.choices.map.is_some() {
+        let tones = home::general::colors();
+        let outline = (tones.primary, tones.on_primary);
+        if self.choices.active == index
+            && self.choices.map.is_some()
+            && self.choices.outline == Some(outline)
+        {
             return;
         }
-        let Some((w, h, pixels)) = self.choices.scan.as_ref().and_then(|s| s.location(index))
+        let Some((w, h, pixels)) = self
+            .choices
+            .scan
+            .as_ref()
+            .and_then(|s| s.location_with_outline(index, outline.0, outline.1))
         else {
             return;
         };
@@ -189,6 +205,7 @@ impl ResultView {
             cx.drop_image(previous, None);
         }
         self.choices.map = Some(Arc::new(RenderImage::new([image::Frame::new(data)])));
+        self.choices.outline = Some(outline);
         self.choices.active = index;
         cx.notify();
     }
@@ -297,7 +314,7 @@ impl ResultView {
         cx.notify();
     }
 
-    pub(super) fn picker(&self, cx: &Context<Self>) -> Div {
+    pub(super) fn picker(&self, theme: crate::palette::Palette, cx: &Context<Self>) -> Div {
         let scan = self.choices.scan.as_ref().unwrap();
         let active = self.choices.active;
         let mut rows = div()
@@ -312,18 +329,35 @@ impl ResultView {
             rows = rows.child(
                 div()
                     .id(("qr-position", i))
+                    .debug_selector(move || format!("qr-position-{i}"))
                     .role(Role::Button)
                     .aria_label(title.clone())
                     .aria_selected(i == active)
                     .aria_position_in_set(i + 1)
                     .aria_size_of_set(scan.codes.len())
-                    .rounded_md()
+                    .rounded(theme.radius.min(px(6.)))
                     .border_1()
-                    .mb_1()
-                    .p_2()
+                    .mb(px(4.))
+                    .px(px(10.))
+                    .py(px(if theme.compact { 5. } else { 8. }))
                     .text_size(px(13.))
-                    .border_color(rgb(if i == active { 0x347dc5 } else { 0xdbe4ec }))
-                    .bg(rgb(if i == active { 0xe7f2ff } else { 0xffffff }))
+                    .border_color(if i == active {
+                        theme.accent
+                    } else {
+                        theme.divider
+                    })
+                    .bg(if i == active {
+                        theme.soft
+                    } else {
+                        theme.surface
+                    })
+                    .text_color(if i == active {
+                        theme.on_soft
+                    } else if code.conflict {
+                        theme.danger
+                    } else {
+                        theme.text
+                    })
                     .child(title)
                     .on_mouse_move(cx.listener(move |this, e: &gpui::MouseMoveEvent, _, cx| {
                         if this.choosing() && this.choices.pointer_moved(e.position) {
@@ -357,8 +391,10 @@ impl ResultView {
                         div()
                             .flex_1()
                             .min_h_0()
-                            .rounded_lg()
-                            .bg(rgb(0xe8eef6))
+                            .rounded(theme.radius.min(px(10.)))
+                            .border_1()
+                            .border_color(theme.divider)
+                            .bg(theme.panel)
                             .overflow_hidden()
                             .when_some(self.choices.map.clone(), |d, map| {
                                 d.child(
@@ -388,7 +424,7 @@ impl ResultView {
             .child(rows)
     }
 
-    pub(super) fn scan_footer(&self, cx: &Context<Self>) -> Div {
+    pub(super) fn scan_footer(&self, theme: crate::palette::Palette, cx: &Context<Self>) -> Div {
         let scan = self.choices.scan.as_ref().unwrap();
         let n = scan.codes.len();
         let label = if self.choices.error {
@@ -425,7 +461,14 @@ impl ResultView {
             .flex()
             .items_center()
             .gap_2()
-            .child(note(label).flex_1().min_w_0())
+            .child(
+                note(label)
+                    .flex_1()
+                    .min_w_0()
+                    .when(self.choices.error || scan.overflow, |line| {
+                        line.text_color(theme.danger)
+                    }),
+            )
             .when(!self.loading && scan.can_continue(), |d| {
                 d.child(
                     control("qr-more", pick("继续查找", "Scan more", "繼續尋找"), false).on_click(

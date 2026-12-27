@@ -328,6 +328,20 @@ impl QrScan {
     /// Mark the chosen position on the whole crop. The caller never needs
     /// the original pixel buffer in the result view.
     pub fn location(&self, index: usize) -> Option<(u32, u32, Vec<u8>)> {
+        let t = platform_win::appearance::ToolbarTheme::default().tones;
+        self.location_with_outline(index, t.primary, t.on_primary)
+    }
+
+    /// Only the two-pixel outline is chrome. Keep the opaque privacy masks
+    /// from the overview intact and leave the decoder buffer untouched.
+    pub fn location_with_outline(
+        &self,
+        index: usize,
+        fill: u32,
+        edge: u32,
+    ) -> Option<(u32, u32, Vec<u8>)> {
+        let bgra = |rgb: u32| [rgb as u8, (rgb >> 8) as u8, (rgb >> 16) as u8, 255];
+        let (fill, edge) = (bgra(fill), bgra(edge));
         let [x0, y0, x1, y1] = self.projected(self.codes.get(index)?.bounds);
         let (w, h) = self.size;
         let mut pixels = (*self.overview).clone();
@@ -337,8 +351,12 @@ impl QrScan {
                 for channel in &mut pixel[..3] {
                     *channel = (*channel / 2) + 56;
                 }
-            } else if (u - x0).min(x1 - u).min(v - y0).min(y1 - v) < 2 {
-                *pixel = [248, 122, 26, 255];
+            } else {
+                match (u - x0).min(x1 - u).min(v - y0).min(y1 - v) {
+                    0 => *pixel = fill,
+                    1 => *pixel = edge,
+                    _ => {}
+                }
             }
         }
         Some((w as u32, h as u32, pixels))
