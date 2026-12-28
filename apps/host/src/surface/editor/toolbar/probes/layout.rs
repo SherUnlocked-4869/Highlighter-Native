@@ -86,7 +86,12 @@ impl Canvas {
                 w,
                 h,
             };
-            if !overlaps(area, bar) && !hint.is_some_and(|a| overlaps(area, a)) {
+            if !overlaps(area, bar)
+                && ![toggle, hint]
+                    .into_iter()
+                    .flatten()
+                    .any(|a| overlaps(area, a))
+            {
                 return Some(Panel { area, state, dpi });
             }
         }

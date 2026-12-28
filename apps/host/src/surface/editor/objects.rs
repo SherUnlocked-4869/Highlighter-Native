@@ -472,6 +472,7 @@ impl Canvas {
             || self.output_panel.is_some()
             || self.anchor.is_some()
             || (e.current().is_none() && e.tool.style_key().is_none())
+            || (e.direct_toolbar() && e.current().is_some_and(|v| v.tool == Tool::Mask))
         {
             return;
         }

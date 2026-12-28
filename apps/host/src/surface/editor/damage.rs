@@ -156,6 +156,7 @@ impl Canvas {
         let status = e.status;
         let adjustable = self.adjustable();
         let placing = e.placing.is_some() || e.drag.is_some();
+        let strip = e.direct_toolbar().then(|| self.strip_bounds()).flatten();
         self.invalidate_caret(hwnd);
         change(self);
         let e = &self.editor;
@@ -182,7 +183,16 @@ impl Canvas {
         if placing && e.placing.is_none() && e.drag.is_none() {
             self.invalidate_hover(hwnd, Some(Action::SkipHistory));
         }
-        if style != current.map(|s| s.style) {
+        if let Some(old) = strip
+            && self.strip_bounds() != Some(old)
+        {
+            // A first edit in Select can reveal Undo. Invalidate both rows
+            // even when the selected object and its style did not change.
+            Self::invalidate_bar_area(hwnd, old);
+            self.invalidate_strip(hwnd);
+        } else if style != current.map(|s| s.style)
+            || (strip.is_some() && redo != e.redo.is_empty())
+        {
             self.invalidate_strip(hwnd);
         } else {
             if undo != (e.cursor == 0) {
@@ -349,7 +359,9 @@ impl Canvas {
             if undo {
                 self.invalidate_hover(hwnd, Some(Action::Undo));
             }
-            if redo {
+            if redo && self.editor.direct_toolbar() {
+                self.invalidate_strip(hwnd);
+            } else if redo {
                 self.invalidate_hover(hwnd, Some(Action::Redo));
             }
         }

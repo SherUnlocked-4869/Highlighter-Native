@@ -15,6 +15,23 @@ const SCOPE: &str = "本次不写入截图历史、修订和缩略图，复制�
 const TIP: &str = "本次截图不写入历史、修订或缩略图，只对这次截图有效，不改变设置";
 
 impl Canvas {
+    pub(super) fn capture_size(&self) -> Option<Area> {
+        if !self.editor.direct_toolbar()
+            || self.editor.hide_tools
+            || self.pinned
+            || !self.editing
+            || self.editor.adjusting.is_some()
+            || self.editor.sampling.is_some()
+        {
+            return None;
+        }
+        let mut row = self.strip().info?;
+        let inset = px(123, self.toolbar_dpi());
+        row.x += inset;
+        row.w -= inset;
+        (row.w >= px(74, self.toolbar_dpi())).then_some(row)
+    }
+
     pub(in crate::surface) fn history_bounds(&self) -> [Option<Area>; 2] {
         let e = &self.editor;
         if self.pinned
@@ -32,7 +49,8 @@ impl Canvas {
         {
             return [None, None];
         }
-        let bar = self.strip().outer;
+        let strip = self.strip();
+        let bar = strip.outer;
         let dpi = self.toolbar_dpi();
         let px = |n| (n * dpi + 48) / 96;
         let (width, height) = (px(118), px(25));
@@ -42,12 +60,16 @@ impl Canvas {
         } else {
             bar.y + bar.h + 4
         };
+        // During sampling, keep all fixed controls together, far from
+        // the pixel readout at the opposite edge of the canvas.
+        let info = strip.info.filter(|_| e.sampling.is_none());
         let toggle = Area {
-            x,
-            y,
+            x: info.map_or(x, |a| a.x),
+            y: info.map_or(y, |a| a.y),
             w: width,
             h: height,
         };
+        let (x, y) = (toggle.x, toggle.y);
         let hovered = e.hover_tool == Some(Action::SkipHistory);
         if !hovered && !e.skip_history {
             return [Some(toggle), None];
@@ -63,9 +85,19 @@ impl Canvas {
         let h = px(18 * lines + 14);
         let above = bar.y.min(y) - h - 5;
         let below = (bar.y + bar.h).max(y + height) + 5;
+        let positions = if info.is_some() {
+            [y - h - 5, y + height + 5, above, below]
+        } else {
+            [above, below, above, below]
+        };
+        let near = positions.into_iter().find(|&top| {
+            top >= 4
+                && top + h <= self.screen.h - 4
+                && (top + h + 4 <= bar.y || top >= bar.y + bar.h + 4)
+        });
         let hint = Area {
             x: x.min((self.screen.w - w - 6).max(0)),
-            y: if above >= 4 { above } else { below },
+            y: near.unwrap_or(below),
             w,
             h,
         };
@@ -74,6 +106,20 @@ impl Canvas {
 }
 
 pub(super) fn paint(c: &Canvas, dc: HDC, text: &Text) {
+    if let Some(size) = c.capture_size() {
+        let theme = &c.editor.toolbar_theme;
+        let t = theme.tones;
+        let label = wide(&format!("{} × {}", c.selection.w, c.selection.h));
+        let bounds = rect(size);
+        round(
+            dc,
+            bounds,
+            colorref(t.surface),
+            colorref(t.divider),
+            px(theme.button_radius * 2, c.toolbar_dpi()),
+        );
+        text.draw(bounds, &label, t.ink, CENTER | DT_END_ELLIPSIS);
+    }
     let [Some(toggle), hint] = c.history_bounds() else {
         return;
     };

@@ -1,5 +1,6 @@
 use super::*;
 use platform_win::appearance::colorref;
+mod direct;
 mod history;
 mod mode;
 mod pins;
@@ -124,8 +125,22 @@ fn separator(a: Action) -> bool {
     )
 }
 
+#[derive(PartialEq)]
+struct StripKey {
+    view: Area,
+    screen: Area,
+    picker: bool,
+    tool: Tool,
+    dpi: i32,
+    side: i32,
+    pins: Option<pins::Layout>,
+    mode: Mode,
+    direct: bool,
+    history_controls: bool,
+}
+
 pub(super) struct CachedStrip {
-    key: (Area, Area, bool, Tool, i32, i32, Option<pins::Layout>, Mode),
+    key: StripKey,
     layout: Rc<Strip>,
 }
 
@@ -135,6 +150,9 @@ struct Strip {
     outer: Area,
     main: Area,
     properties: Option<Area>,
+    // Capture-only metadata row. The reserved properties footprint is
+    // never a paint or hit target when there are no options.
+    info: Option<Area>,
     captions: Vec<(&'static str, RECT)>,
     items: Vec<(Action, &'static str, RECT)>,
     overflow: Vec<(Action, &'static str)>,
@@ -439,6 +457,7 @@ fn strip(
         outer: Area { x, y, w, h },
         main,
         properties,
+        info: None,
         captions,
         items,
         overflow,
@@ -605,7 +624,12 @@ impl Canvas {
                 continue;
             }
             let mut left = ideal;
-            for a in history.into_iter().flatten().chain(dock) {
+            for a in history
+                .into_iter()
+                .flatten()
+                .chain(self.capture_size())
+                .chain(dock)
+            {
                 if top < a.y + a.h && top + h > a.y && left + w > a.x && left < a.x + a.w {
                     left = a.x + a.w + gap;
                 }
@@ -774,6 +798,17 @@ fn document_actions(simple: bool) -> &'static [(Action, &'static str)] {
 
 pub(in crate::surface) fn menu(hwnd: HWND, action: Action) {
     match action {
+        Action::Options(which) => {
+            let items = CANVASES.with_borrow(|all| {
+                all.get(&hwnd).map(|c| {
+                    let tool = c.editor.current().map_or(c.editor.tool, |item| item.tool);
+                    direct::options(which, tool)
+                })
+            });
+            if let Some(items) = items {
+                popup(hwnd, &items);
+            }
+        }
         Action::ConvertMenu => {
             let layout =
                 CANVASES.with_borrow(|all| all.get(&hwnd).map(|c| c.editor.simple_toolbar));
@@ -816,15 +851,21 @@ impl Canvas {
     fn toolbar_side(&self) -> i32 {
         // Preserve the minimum width for More and all output commands.
         let side = self.editor.toolbar_theme.side;
-        if self.screen.w < HORIZONTAL_INSET + output_width(1, side) {
-            30
+        let minimum = if self.editor.direct_toolbar() {
+            direct::folded_width(side)
         } else {
-            side
-        }
+            HORIZONTAL_INSET + output_width(1, side)
+        };
+        if self.screen.w < minimum { 30 } else { side }
     }
 
     fn toolbar_dpi(&self) -> i32 {
         let side = self.toolbar_side();
+        if self.editor.direct_toolbar() {
+            let fit = (self.screen.w * 96 / direct::folded_width(side))
+                .min(self.screen.h * 96 / (VERTICAL_INSET + side));
+            return self.editor.strip_dpi.min(fit).max(96);
+        }
         // On a very small work area cap only the controls' scale, never
         // the image or stroke scale. Prefer the larger of the two fits.
         let fit = |rows| {
@@ -846,16 +887,25 @@ impl Canvas {
                 .map_or(self.editor.tool, |item| item.tool)
         };
         let dpi = self.toolbar_dpi();
-        let key = (
-            self.image_view(),
-            self.screen,
-            self.editor.show_picker,
+        let direct = self.editor.direct_toolbar();
+        let key = StripKey {
+            view: self.image_view(),
+            screen: self.screen,
+            picker: self.editor.show_picker,
             tool,
             dpi,
-            self.toolbar_side(),
-            self.editor.simple_toolbar.then(|| pins::Layout::current(&self.editor)),
-            Mode::from_editor(&self.editor),
-        );
+            side: self.toolbar_side(),
+            pins: self
+                .editor
+                .simple_toolbar
+                .then(|| pins::Layout::current(&self.editor)),
+            mode: Mode::from_editor(&self.editor),
+            direct,
+            history_controls: direct
+                && tool == Tool::Select
+                && self.editor.sampling.is_none()
+                && (self.editor.cursor != 0 || !self.editor.redo.is_empty()),
+        };
         let mut cache = self.editor.strip_cache.borrow_mut();
         if let Some(entry) = cache.as_ref().filter(|entry| entry.key == key) {
             return entry.layout.clone();
@@ -868,7 +918,29 @@ impl Canvas {
             w: r.w * 96 / dpi,
             h: r.h * 96 / dpi,
         };
-        let mut layout = strip(dip(key.0), dip(self.screen), key.2, tool, key.5, key.6, key.7);
+        let mut layout = if key.direct
+            && let Some(pins) = key.pins
+        {
+            direct::layout(
+                dip(key.view),
+                dip(key.screen),
+                key.picker,
+                tool,
+                key.side,
+                pins,
+                key.history_controls,
+            )
+        } else {
+            strip(
+                dip(key.view),
+                dip(key.screen),
+                key.picker,
+                tool,
+                key.side,
+                key.pins,
+                key.mode,
+            )
+        };
         let px = |v: i32| (v * dpi + 48) / 96;
         for rect in layout
             .items
@@ -891,6 +963,7 @@ impl Canvas {
         layout.outer = scaled(layout.outer);
         layout.main = scaled(layout.main);
         layout.properties = layout.properties.map(scaled);
+        layout.info = layout.info.map(scaled);
         let layout = Rc::new(layout);
         *cache = Some(CachedStrip {
             key,
@@ -929,6 +1002,7 @@ impl Canvas {
         }
         if self.strip_panels().into_iter().flatten().any(inside)
             || self.history_bounds().into_iter().flatten().any(inside)
+            || self.capture_size().is_some_and(inside)
             || self.probe_panel().is_some_and(|panel| inside(panel.area))
         {
             return Some(
@@ -980,6 +1054,10 @@ impl Canvas {
 
     pub(super) fn invalidate_strip(&self, hwnd: HWND) {
         let a = self.strip().outer;
+        Self::invalidate_bar_area(hwnd, a);
+    }
+
+    pub(super) fn invalidate_bar_area(hwnd: HWND, a: Area) {
         unsafe {
             InvalidateRect(
                 hwnd,
@@ -1009,7 +1087,12 @@ impl Canvas {
             // The expanding privacy note is also an obstacle for a
             // stationary reading. Invalidate both old and new locations.
             self.invalidate_probe(hwnd, true);
-            for a in self.history_bounds().into_iter().flatten() {
+            for a in self
+                .history_bounds()
+                .into_iter()
+                .flatten()
+                .chain(self.capture_size())
+            {
                 dirty(RECT {
                     left: a.x,
                     top: a.y,
@@ -1198,6 +1281,19 @@ impl Canvas {
                 }
                 let glyph = Mode::from_editor(&self.editor).glyph(action);
                 let drawn = icons::paint(dc, icon, glyph, color, swatch, dpi);
+                if layout.info.is_some() && matches!(action, Action::Pin | Action::Options(_)) {
+                    let x = r.right - px(5, dpi);
+                    let y = r.bottom - px(5, dpi);
+                    let d = px(4, dpi);
+                    SetDCBrushColor(dc, color);
+                    SelectObject(dc, GetStockObject(DC_BRUSH));
+                    SelectObject(dc, GetStockObject(NULL_PEN));
+                    Polygon(
+                        dc,
+                        [POINT { x: x - d, y }, POINT { x, y: y - d }, POINT { x, y }].as_ptr(),
+                        3,
+                    );
+                }
                 if drawn && copy_label {
                     r.left = icon.right + px(5, dpi);
                     r.right -= px(7, dpi);

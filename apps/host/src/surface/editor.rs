@@ -65,6 +65,16 @@ pub(super) enum Parameter {
     Bold,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(super) enum Choices {
+    Drawing,
+    Line,
+    Shape,
+    Ends,
+    Opacity,
+    Style,
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Action {
     Pick(Tool),
@@ -110,6 +120,7 @@ pub(super) enum Action {
     Layer(i32),
     Arrange,
     More,
+    Options(Choices),
     Close,
     Sample,
     Compare,
@@ -582,7 +593,9 @@ impl Editor {
         }
         if self.busy() {
             self.cancel();
-        } else if self.tool == Tool::Watermark {
+        } else if self.tool == Tool::Watermark
+            || (self.direct_toolbar() && self.tool != Tool::Select)
+        {
             self.pick(Tool::Select);
         } else if self.selected.take().is_none() {
             return false;

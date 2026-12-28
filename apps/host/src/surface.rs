@@ -369,7 +369,14 @@ impl Canvas {
         if self.editing && self.editor.sampling.is_some() {
             return;
         }
-        let label = if self.editing {
+        let label = if self.editing && self.editor.direct_toolbar() {
+            if self.editor.adjusting.is_none() {
+                // Size and history share the metadata row beside the crop.
+                return;
+            }
+            let adjust = pick("松开确认    Esc 取消调整", "Release to apply    Esc to cancel", "放開確認    Esc 取消調整");
+            wide(&format!("{} × {}    {adjust}", a.w, a.h))
+        } else if self.editing {
             let adjust = if self.editor.tool == Tool::Select && self.editor.marked() {
                 pick("拖动标注或手柄调整    Delete 删除", "Drag marks or handles    Delete to remove", "拖曳標註或控點調整    Delete 刪除")
             } else if self.editor.adjusting.is_some() {
@@ -774,7 +781,7 @@ fn dispatch(hwnd: HWND, action: Action, copy_start: Option<(u32, HWND)>, private
                 editor::palette::open(hwnd);
                 return;
             }
-            Action::Arrange | Action::More | Action::ConvertMenu => {
+            Action::Arrange | Action::More | Action::ConvertMenu | Action::Options(_) => {
                 // The chosen action invalidates its own image and controls.
                 // Dismissing a native menu leaves the document untouched.
                 editor::menu(hwnd, action);
@@ -1561,7 +1568,9 @@ unsafe extern "system" fn callback(hwnd: HWND, msg: u32, wp: usize, lp: isize) -
                         }
                     } else if msg == WM_LBUTTONUP && c.editor.pressed.is_some() {
                         let action = c.editor.pressed.take();
-                        run = action.filter(|&a| c.button(p) == Some(a));
+                        run = action
+                            .filter(|&a| c.button(p) == Some(a))
+                            .map(|a| c.editor.activate_button(a));
                         if action == Some(Action::OriginalImage) {
                             if c.editor.recognition.cancel_peek() {
                                 run = None;
@@ -1790,7 +1799,7 @@ unsafe extern "system" fn callback(hwnd: HWND, msg: u32, wp: usize, lp: isize) -
                         if c.button(p) == Some(Action::Pin) && session::foreground(hwnd) {
                             c.editor.pin_context = true;
                             context = true;
-                        } else if c.button(p).is_none() && c.editor.sampling.is_none() {
+                        } else if c.control_cursor(p).is_none() && c.editor.sampling.is_none() {
                             c.editor.pick(Tool::Select);
                             c.editor.select(c.source_point(p), c.selection);
                             c.editor.cancel();
@@ -2322,7 +2331,12 @@ fn show(owner: HWND, quiet: bool, mut c: Canvas) -> HWND {
             c.editor.toolbar_theme = platform_win::appearance::ToolbarTheme::load();
         }
         if !c.pinned {
-            c.editor.simple_toolbar = !quiet && crate::settings::enabled(crate::settings::SIMPLE_TOOLBAR);
+            c.editor.simple_toolbar = !quiet
+                && crate::settings::simple_toolbar(
+                    !c.editor.whiteboard
+                        && c.editor.reedit.is_none()
+                        && c.editor.auto_action.is_none(),
+                );
             if c.editor.simple_toolbar {
                 c.editor.pinned_tools = crate::settings::pinned_tools::Slots::load();
             }

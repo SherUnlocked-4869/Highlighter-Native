@@ -216,7 +216,7 @@ impl Home {
                 .child(toggle("双击复制截图", "", self.double_copy, false))
                 .child(toggle(
                     "精简截图工具栏",
-                    "保留常用标注、识字和输出。其余操作从「更多」进入，下次截图生效。",
+                    "普通截图默认直达常用标注、识字和输出。选中工具后显示属性，关闭可恢复完整栏。下次截图生效。",
                     self.capture_form.simple_toolbar,
                     false,
                 ))

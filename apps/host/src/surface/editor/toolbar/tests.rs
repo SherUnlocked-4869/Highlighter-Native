@@ -1,7 +1,7 @@
 use super::*;
 use platform_win::appearance::{Tones, ToolbarTheme};
 
-fn canvas() -> Canvas {
+pub(super) fn canvas() -> Canvas {
     let screen = Area {
         x: 0,
         y: 0,
@@ -114,10 +114,21 @@ fn simple_document_menu_distinguishes_preview_from_two_confirmed_sends() {
 #[test]
 fn narrow_bar_keeps_a_usable_pin_before_disabled_redo_and_refreshes_hit_targets() {
     use crate::settings::pinned_tools::Extra;
-    let screen = Area { x: 0, y: 0, w: 476, h: 100 };
+    // At 30 DIP per button, 420 leaves room for one extra on the ten-item bar.
+    let screen = Area {
+        x: 0,
+        y: 0,
+        w: 420,
+        h: 100,
+    };
     let mut c = Canvas::allocate_dib(screen, BitmapSource::Fill(235)).unwrap();
     c.editing = true;
-    c.selection = Area { x: 8, y: 8, w: 460, h: 24 };
+    c.selection = Area {
+        x: 8,
+        y: 8,
+        w: 404,
+        h: 24,
+    };
     c.editor.tool = Tool::Select;
     c.editor.show_picker = true;
     c.editor.strip_dpi = 96;
@@ -222,13 +233,28 @@ fn simple_layout_is_complete_unique_and_uses_the_visible_menu_anchor() {
                             {
                                 if a == Action::ConvertMenu {
                                     items.extend(document_actions(simple).iter().map(|e| e.0));
+                                } else if let Action::Options(kind) = a {
+                                    items.extend(direct::options(kind, tool).iter().map(|e| e.0));
                                 } else {
                                     items.push(a);
                                 }
                             }
                             items
                         };
-                        let normal = available(&full, false);
+                        let mut normal = available(&full, false);
+                        normal.push(Action::PinCopy);
+                        if tool == Tool::Select {
+                            normal.retain(|a| {
+                                !matches!(
+                                    a,
+                                    Action::Pick(Tool::Select)
+                                        | Action::Undo
+                                        | Action::Redo
+                                        | Action::Palette
+                                        | Action::Width(_)
+                                )
+                            });
+                        }
                         let simple = available(&layout, true);
                         assert!(!layout.overflow.iter().any(|e| e.0 == Action::Document));
                         assert!(layout.overflow.iter().any(|e| e.0 == Action::ConvertMenu));
@@ -255,11 +281,12 @@ fn simple_layout_is_complete_unique_and_uses_the_visible_menu_anchor() {
                                 .items
                                 .iter()
                                 .map(|e| e.0)
-                                .filter(|a| !matches!(a, Action::Param(_)))
+                                .take_while(|a| *a != Action::Pick(Tool::Select))
                                 .collect();
-                            let expected = SIMPLE_TOOLS
-                                .into_iter()
-                                .chain([Action::More])
+                            let expected = direct::DRAWING
+                                .iter()
+                                .map(|v| v.0)
+                                .chain([Action::Ocr, Action::More])
                                 .chain(SIMPLE_OUTPUT);
                             assert!(visible.into_iter().eq(expected));
                         }

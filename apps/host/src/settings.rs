@@ -41,7 +41,7 @@ pub const OCR: Switch = Switch("EnableOcr", true);
 pub const TRANSLATION: Switch = Switch("EnableTranslation", true);
 pub const AI: Switch = Switch("EnableAi", true);
 pub const DOUBLE_COPY: Switch = Switch("DoubleClickCopy", true);
-pub const SIMPLE_TOOLBAR: Switch = Switch("SimpleScreenshotToolbar", false);
+pub const SIMPLE_TOOLBAR: Switch = Switch("SimpleScreenshotToolbar", true);
 pub const SHUTTER: Switch = Switch("ShutterSound", true);
 pub const CAPTURE_CURSOR: Switch = Switch("CaptureCursor", false);
 pub const AUTO_SAVE_COPY: Switch = Switch("AutoSaveOnCopy", false);
@@ -97,6 +97,11 @@ pub fn set_language(language: platform_win::locale::Language) -> bool {
 
 pub fn enabled(key: Switch) -> bool {
     preferences::get(key.0).map_or(key.1, |value| value != 0)
+}
+// An explicit choice (including an imported zero) always wins. Only plain
+// screen captures adopt the new default. Never rewrite a profile on upgrade.
+pub(crate) fn simple_toolbar(capture: bool) -> bool {
+    enabled(Switch(SIMPLE_TOOLBAR.0, capture && SIMPLE_TOOLBAR.1))
 }
 pub fn set(key: Switch, value: bool) -> bool {
     preferences::set(key.0, u32::from(value))

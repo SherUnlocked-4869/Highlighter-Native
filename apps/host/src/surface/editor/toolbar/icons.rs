@@ -264,6 +264,25 @@ impl Drawing {
     fn draw(&mut self, action: Action) -> bool {
         match action {
             Action::Param(p) => self.parameter(p),
+            Action::Options(Choices::Drawing) => self.tool(Tool::Pen),
+            Action::Options(Choices::Line) => {
+                self.bar(1, 16, 4);
+                for x in [1, 7, 13] {
+                    self.bar(x, x + 3, 9);
+                }
+                for x in [1, 5, 9, 13, 17] {
+                    self.dot((x, 14), 1.8, 1);
+                }
+            }
+            Action::Options(Choices::Shape) => self.parameter(Parameter::Fill(1)),
+            Action::Options(Choices::Ends) => self.parameter(Parameter::EndHead),
+            Action::Options(Choices::Opacity) => self.parameter(Parameter::Alpha(28)),
+            Action::Options(Choices::Style) => {
+                for (x, y) in [(5, 4), (12, 9), (7, 14)] {
+                    self.bar(1, 16, y);
+                    self.dot((x, y), 4.6, 1);
+                }
+            }
             Action::Pick(tool) => self.tool(tool),
             Action::Privacy => {
                 self.path(&[
