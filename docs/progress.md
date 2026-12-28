@@ -1,5 +1,11 @@
 # 开发进度 · Windows 11 x64
 
+## 2026-12-28 · 0.9.5 Windows x64
+
+[GitHub Release 与校验文件](https://github.com/SherUnlocked-4869/Highlighter-Native/releases/tag/v0.9.5) · [截图工具栏预览](capture-toolbar/interaction/README.md)
+
+本版包含下方 [0.9.4.13 的截图工具栏](#capture-toolbar-a-20261228)和此前各次修订。工作区版本升至 0.9.5，第三方依赖版本不变。安装前请保存工作、结束录制并备份需要的数据。下载后可用同页的 `.sha256` 文件核对安装包，并在「设置 → 关于与更新」对照 `build.json` 中的构建号。
+
 <a id="capture-toolbar-a-20261228"></a>
 ## 2026-12-28 12:56 · 0.9.4.13 普通截图工具栏「常用直达」
 

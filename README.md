@@ -4,6 +4,8 @@
 
 Windows 11 x64 桌面应用，使用 Rust、GPUI 和 Win32 重写 Highlighter。
 
+[下载最新版 Windows x64 安装包](https://github.com/SherUnlocked-4869/Highlighter-Native/releases/latest) · [截图工具栏与操作预览](docs/capture-toolbar/interaction/README.md)
+
 [最近交付与历次构建](docs/progress.md) · [使用说明](docs/tools-guide.txt) · [离线样本](docs/github-exploration-20261227/samples.html) · [待办操作示例](docs/todo/validation.md) · [实测记录](docs/benchmarks/README.md)
 
 安装向导可手选目录。升级前保存工作并结束录制，在「设置 → 数据与备份」备份需要的数据，待办清单需单独勾选。可在「设置 → 关于与更新」核对完整构建号。历史安装包保留在本机 [dist/history](dist/history/)。
