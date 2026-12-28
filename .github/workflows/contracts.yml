@@ -10,6 +10,18 @@ jobs:
       - run: python -B tools/test_repository.py
       - run: python -B tools/setup/test-entrypoints.py
       - run: ./tools/setup/test-build-info.ps1
+      # A host-qualified channel in rust-toolchain.toml must already be installed.
+      - name: Install the pinned Windows Rust toolchain
+        shell: python
+        run: |
+          from pathlib import Path
+          import subprocess, tomllib
+
+          pin = tomllib.loads(Path("rust-toolchain.toml").read_text(encoding="utf-8"))["toolchain"]
+          subprocess.run([
+              "rustup", "toolchain", "install", pin["channel"], "--profile", pin["profile"],
+              "--component", ",".join(pin["components"]), "--no-self-update",
+          ], check=True)
       - run: cargo fetch --locked --target x86_64-pc-windows-msvc
       - run: cargo fetch --locked --target x86_64-pc-windows-msvc --manifest-path apps/ocr/Cargo.toml
       - run: python -B tools/test_architecture.py
