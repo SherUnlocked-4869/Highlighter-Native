@@ -265,6 +265,26 @@ impl Drawing {
         match action {
             Action::Param(p) => self.parameter(p),
             Action::Options(Choices::Drawing) => self.tool(Tool::Pen),
+            Action::Measure => {
+                self.frame(1, 4, 16, 13);
+                for x in [4, 7, 10, 13] {
+                    self.path(&[(x, 4), (x, if x == 7 { 9 } else { 7 })]);
+                }
+            }
+            Action::ReviewCopy => {
+                self.path(&[
+                    (1, 8),
+                    (4, 4),
+                    (8, 3),
+                    (12, 4),
+                    (16, 8),
+                    (12, 12),
+                    (8, 13),
+                    (4, 12),
+                    (1, 8),
+                ]);
+                self.dot((8, 8), 4.5, 1);
+            }
             Action::Options(Choices::Line) => {
                 self.bar(1, 16, 4);
                 for x in [1, 7, 13] {

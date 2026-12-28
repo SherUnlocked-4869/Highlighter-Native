@@ -114,6 +114,10 @@ pub(super) fn apply(hwnd: HWND, id: usize, slots: Slots, mode: Mode, picker: boo
     let Some(next) = choice(id, slots, mode, picker) else {
         return;
     };
+    save(hwnd, slots, next);
+}
+
+pub(super) fn save(hwnd: HWND, slots: Slots, next: Slots) {
     let current = Slots::load();
     let update = if current != slots {
         crate::tools::surface_notice(pick(
@@ -139,6 +143,7 @@ pub(super) fn apply(hwnd: HWND, id: usize, slots: Slots, mode: Mode, picker: boo
         }
         c.editor.pinned_tools = update;
         c.editor.hover_tool = None;
+        c.editor.keyboard_tool = None;
         true
     });
     if changed {

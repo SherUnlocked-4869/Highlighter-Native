@@ -99,6 +99,50 @@ impl Editor {
             }
             Action::Undo if self.cursor == 0 => "撤销 · 没有可撤销的操作",
             Action::Redo if self.redo.is_empty() => "重做 · 没有可重做的操作",
+            Action::Palette if self.direct_toolbar() && self.disabled(action) => pick(
+                "当前工具不使用颜色",
+                "This tool does not use color",
+                "目前工具不使用顏色",
+            ),
+            Action::Pick(Tool::Box) if self.direct_toolbar() => {
+                pick("矩形 · F3", "Rectangle · F3", "矩形 · F3")
+            }
+            Action::Pick(Tool::Pen) if self.direct_toolbar() => {
+                pick("画笔 · F2", "Pen · F2", "畫筆 · F2")
+            }
+            Action::Pick(Tool::Arrow) if self.direct_toolbar() => {
+                pick("箭头 · F4", "Arrow · F4", "箭頭 · F4")
+            }
+            Action::Pick(Tool::Mask) if self.direct_toolbar() => {
+                pick("实心遮挡 · F5", "Solid mask · F5", "實心遮擋 · F5")
+            }
+            Action::Pick(Tool::Text) if self.direct_toolbar() => {
+                pick("文字 · F8", "Text · F8", "文字 · F8")
+            }
+            Action::Pin if self.direct_toolbar() => pick(
+                "贴图 · 长按或右键可贴图并复制、拆图",
+                "Pin · Hold or right-click to copy or split",
+                "貼圖 · 長按或右鍵可貼圖並複製、拆圖",
+            ),
+            Action::Copy if self.direct_toolbar() => pick(
+                "复制 · Enter / Ctrl+C",
+                "Copy · Enter / Ctrl+C",
+                "複製 · Enter / Ctrl+C",
+            ),
+            Action::Save if self.direct_toolbar() => {
+                pick("保存 · Ctrl+S", "Save · Ctrl+S", "儲存 · Ctrl+S")
+            }
+            Action::Undo if self.direct_toolbar() => {
+                pick("撤销 · Ctrl+Z", "Undo · Ctrl+Z", "復原 · Ctrl+Z")
+            }
+            Action::Redo if self.direct_toolbar() => {
+                pick("重做 · Ctrl+Y", "Redo · Ctrl+Y", "重做 · Ctrl+Y")
+            }
+            Action::More if self.direct_toolbar() => pick(
+                "更多 · 搜索工具与快捷键",
+                "More · Find tools and shortcuts",
+                "更多 · 搜尋工具與快速鍵",
+            ),
             Action::Copy if Mode::from_editor(self) == Mode::Pin => {
                 "更新贴图 · Enter 或 Ctrl+C，不复制"
             }

@@ -307,6 +307,9 @@ impl Canvas {
         if let Some(panel) = &mut self.editor.palette {
             panel.paint(dc, &self.editor.toolbar_theme);
         }
+        if let Some(panel) = &self.editor.chooser {
+            panel.paint(dc, &self.editor);
+        }
         notice
     }
 
@@ -1178,7 +1181,10 @@ unsafe extern "system" fn callback(hwnd: HWND, msg: u32, wp: usize, lp: isize) -
     if monitor_choice::event(hwnd, msg, wp, lp) || live::event(hwnd, msg, wp, lp, p) {
         return 0;
     }
-    if editor::palette::event(hwnd, msg, wp, p) || output_style::event(hwnd, msg, wp, p) {
+    if editor::palette::event(hwnd, msg, wp, p)
+        || output_style::event(hwnd, msg, wp, p)
+        || editor::chooser::event(hwnd, msg, wp, lp, p)
+    {
         if matches!(msg, WM_KEYDOWN | WM_LBUTTONUP | WM_RBUTTONDOWN) {
             resize::refresh_editor_cursor(hwnd);
         }
@@ -1383,6 +1389,7 @@ unsafe extern "system" fn callback(hwnd: HWND, msg: u32, wp: usize, lp: isize) -
                         || c.editor.composing
                         || c.editor.busy()
                         || c.anchor.is_some()
+                        || (!c.pinned && button.is_some_and(|a| c.editor.blocked_button(a)))
                         || button.is_some_and(|a| !allow_press(a, msg, session::foreground(hwnd)))
                         || (button.is_some_and(transfer) && session::waiting())
                     {
@@ -1633,8 +1640,10 @@ unsafe extern "system" fn callback(hwnd: HWND, msg: u32, wp: usize, lp: isize) -
                     resize::refresh_editor_cursor(hwnd);
                 }
                 if msg == WM_IME_STARTCOMPOSITION
-                    && let Some(caret) =
-                        CANVASES.with_borrow(|all| all.get(&hwnd).and_then(Canvas::text_caret))
+                    && let Some(caret) = CANVASES.with_borrow(|all| {
+                        all.get(&hwnd)
+                            .and_then(|c| c.search_caret().or_else(|| c.text_caret()))
+                    })
                 {
                     ime::position(hwnd, caret);
                 }

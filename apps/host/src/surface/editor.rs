@@ -29,7 +29,7 @@ pub(crate) use toolbar::text::Text as UiText;
 pub(super) mod watermark;
 use objects::{Drag, Shape, Style};
 use std::rc::Rc;
-pub(super) use toolbar::{hex, menu, palette, pin_menu, round, select_toolbar_font};
+pub(super) use toolbar::{chooser, hex, menu, palette, pin_menu, round, select_toolbar_font};
 
 #[derive(Clone, Copy, Default, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub(super) enum Tool {
@@ -207,6 +207,10 @@ pub(super) struct Editor {
     width_wheel: i32,
     pub pressed: Option<Action>,
     pub hover_tool: Option<Action>,
+    keyboard_tool: Option<Action>,
+    pub(super) chooser: Option<Box<chooser::Panel>>,
+    menu_click: bool,
+    swallow_up: bool,
     pub strip_dpi: i32,
     pub toolbar_theme: platform_win::appearance::ToolbarTheme,
     pub overlay: crate::settings::mask::Overlay,

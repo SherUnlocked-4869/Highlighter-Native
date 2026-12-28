@@ -70,7 +70,8 @@ impl Canvas {
             h: height,
         };
         let (x, y) = (toggle.x, toggle.y);
-        let hovered = e.hover_tool == Some(Action::SkipHistory);
+        let hovered = e.hover_tool == Some(Action::SkipHistory)
+            || e.keyboard_tool == Some(Action::SkipHistory);
         if !hovered && !e.skip_history {
             return [Some(toggle), None];
         }
@@ -124,7 +125,8 @@ pub(super) fn paint(c: &Canvas, dc: HDC, text: &Text) {
         return;
     };
     let e = &c.editor;
-    let hovered = e.hover_tool == Some(Action::SkipHistory);
+    let hovered =
+        e.hover_tool == Some(Action::SkipHistory) || e.keyboard_tool == Some(Action::SkipHistory);
     let theme = &e.toolbar_theme;
     let t = theme.tones;
     let px = |v| px(v, c.toolbar_dpi());

@@ -1,5 +1,6 @@
 use super::*;
 use platform_win::appearance::colorref;
+pub(in crate::surface) mod chooser;
 mod direct;
 mod history;
 mod mode;
@@ -706,14 +707,26 @@ impl Editor {
         match action {
             Action::Compare => !self.can_compare(),
             Action::CopyContrast => !self.can_compare() || !self.sampling.is_some_and(|s| s.locked),
-            Action::Undo => self.cursor == 0,
-            Action::Redo => self.redo.is_empty(),
+            Action::Undo => {
+                self.cursor == 0 || (self.direct_toolbar() && self.tool == Tool::Watermark)
+            }
+            Action::Redo => {
+                self.redo.is_empty() || (self.direct_toolbar() && self.tool == Tool::Watermark)
+            }
+            Action::Palette if self.direct_toolbar() => matches!(
+                self.current().map_or(self.tool, |v| v.tool),
+                Tool::Select | Tool::Mask | Tool::Mosaic
+            ),
             Action::Arrange | Action::Delete => self.selected.is_none(),
             Action::RecordRegion => self.whiteboard || self.reedit.is_some(),
             Action::Privacy => self.tool == Tool::Watermark,
             Action::ReviewCopy => self.whiteboard || self.reedit.is_some() || self.tool == Tool::Watermark,
             _ => transfer(action) && session::waiting(),
         }
+    }
+
+    pub(in crate::surface) fn blocked_button(&self, action: Action) -> bool {
+        self.direct_toolbar() && self.disabled(action)
     }
 }
 
@@ -796,7 +809,17 @@ fn document_actions(simple: bool) -> &'static [(Action, &'static str)] {
     }
 }
 
+const LAYERS: Group = &[
+    (Action::Layer(2048), "置于顶层"),
+    (Action::Layer(1), "上移一层"),
+    (Action::Layer(-1), "下移一层"),
+    (Action::Layer(-2048), "置于底层"),
+];
+
 pub(in crate::surface) fn menu(hwnd: HWND, action: Action) {
+    if chooser::open(hwnd, action, false) {
+        return;
+    }
     match action {
         Action::Options(which) => {
             let items = CANVASES.with_borrow(|all| {
@@ -816,15 +839,7 @@ pub(in crate::surface) fn menu(hwnd: HWND, action: Action) {
                 popup(hwnd, document_actions(simple));
             }
         }
-        Action::Arrange => popup(
-            hwnd,
-            &[
-                (Action::Layer(2048), "置于顶层"),
-                (Action::Layer(1), "上移一层"),
-                (Action::Layer(-1), "下移一层"),
-                (Action::Layer(-2048), "置于底层"),
-            ],
-        ),
+        Action::Arrange => popup(hwnd, LAYERS),
         Action::More => {
             let overflow =
                 CANVASES.with_borrow(|all| all.get(&hwnd).map(|c| c.strip().overflow.clone()));
@@ -991,6 +1006,9 @@ impl Canvas {
         }
         if let Some(panel) = &self.editor.palette {
             return Some(panel.cursor((x, y)));
+        }
+        if let Some(panel) = &self.editor.chooser {
+            return Some(panel.cursor((x, y), &self.editor));
         }
         let inside = |a: Area| (a.x..a.x + a.w).contains(&x) && (a.y..a.y + a.h).contains(&y);
         if self
@@ -1245,9 +1263,14 @@ impl Canvas {
                 FillRect(dc, r, GetStockObject(DC_BRUSH));
             }
             let swatch = self.editor.annotation_color();
+            let drawing = Action::Pick(self.editor.tool);
+            let folded_tool = layout.info.is_some()
+                && self.editor.sampling.is_none()
+                && direct::DRAWING.iter().any(|v| v.0 == drawing);
             let mut hint = None;
             for &(action, label, mut r) in &layout.items {
-                let hover = self.editor.hover_tool == Some(action);
+                let focused = self.editor.keyboard_tool == Some(action);
+                let hover = self.editor.hover_tool == Some(action) || focused;
                 if hover && self.editor.pressed.is_none() {
                     hint = Some((r, self.editor.hint(action, label)));
                 }
@@ -1255,6 +1278,17 @@ impl Canvas {
                     continue;
                 }
                 let selected = self.editor.active(action)
+                    || (action == Action::Options(Choices::Drawing) && folded_tool)
+                    || (action == Action::More
+                        && layout.info.is_some()
+                        && self.editor.tool != Tool::Select
+                        && self.editor.sampling.is_none()
+                        && layout.overflow.iter().any(|v| v.0 == drawing))
+                    || self
+                        .editor
+                        .chooser
+                        .as_ref()
+                        .is_some_and(|p| p.trigger == action)
                     || (action == Action::OutputStyle && self.output_panel.is_some());
                 let state = theme.button(
                     action == Action::Copy,
@@ -1263,12 +1297,12 @@ impl Canvas {
                     self.editor.pressed == Some(action),
                     self.editor.disabled(action),
                 );
-                if state.fill != t.surface || state.edge != t.surface {
+                if state.fill != t.surface || state.edge != t.surface || focused {
                     round(
                         dc,
                         r,
                         colorref(state.fill),
-                        colorref(state.edge),
+                        colorref(if focused { t.ink } else { state.edge }),
                         px(theme.button_radius * 2, dpi),
                     );
                 }
@@ -1279,7 +1313,11 @@ impl Canvas {
                     icon.left += px(10, dpi);
                     icon.right = icon.left + px(18, dpi);
                 }
-                let glyph = Mode::from_editor(&self.editor).glyph(action);
+                let glyph = if folded_tool && action == Action::Options(Choices::Drawing) {
+                    drawing
+                } else {
+                    Mode::from_editor(&self.editor).glyph(action)
+                };
                 let drawn = icons::paint(dc, icon, glyph, color, swatch, dpi);
                 if layout.info.is_some() && matches!(action, Action::Pin | Action::Options(_)) {
                     let x = r.right - px(5, dpi);
