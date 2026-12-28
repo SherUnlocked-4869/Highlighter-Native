@@ -142,6 +142,11 @@ pub(super) fn valid(values: &Profile) -> bool {
 fn screenshot_slots_are_optional_and_reject_unknown_or_duplicate_tools() {
     let mut profile = Profile::from([(SIMPLE_TOOLBAR.0.to_owned(), None)]);
     assert!(valid(&profile));
+    for (value, ok) in [(0u32, true), (1, true), (2, false)] {
+        profile.insert(SIMPLE_TOOLBAR.0.to_owned(), Some(value.to_le_bytes().to_vec()));
+        assert_eq!(valid(&profile), ok);
+    }
+    profile.insert(SIMPLE_TOOLBAR.0.to_owned(), None);
     for (value, ok) in [(0u32, true), (0x102, true), (0x101, false), (0xff, false)] {
         profile.insert(pinned_tools::KEY.to_owned(), Some(value.to_le_bytes().to_vec()));
         assert_eq!(valid(&profile), ok);
