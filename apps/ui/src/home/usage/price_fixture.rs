@@ -86,6 +86,40 @@ fn pricing_fits_on_both_sides_of_the_sidebar_breakpoints() {
 }
 
 #[test]
+fn version_fields_and_save_follow_the_visual_tab_order() {
+    let mut app = TestAppContext::single();
+    let (page, cx) = panel(&mut app);
+    click(cx, "usage-price-edit-0");
+    cx.simulate_keystrokes("shift-tab");
+    let fields = cx.read(|cx| {
+        let p = page.read(cx);
+        [
+            &p.price_model,
+            &p.price_effective,
+            &p.price_input,
+            &p.price_cached,
+            &p.price_write,
+            &p.price_output,
+        ]
+        .map(|f| f.focus_handle(cx))
+    });
+    for (index, handle) in fields.iter().enumerate() {
+        cx.update(|w, _| assert!(handle.is_focused(w), "field {index}"));
+        cx.simulate_keystrokes("tab");
+    }
+    cx.simulate_keystrokes("enter");
+    cx.simulate_event(gpui::KeyUpEvent {
+        keystroke: gpui::Keystroke::parse("enter").unwrap(),
+    });
+    cx.run_until_parked();
+    cx.read(|cx| {
+        let p = page.read(cx);
+        assert!(p.price_save_error.is_some() && p.store.is_none());
+        assert_eq!(p.price_editing, Some(0));
+    });
+}
+
+#[test]
 fn new_version_reports_missing_prices_without_losing_the_form() {
     let mut app = TestAppContext::single();
     let (page, cx) = panel(&mut app);

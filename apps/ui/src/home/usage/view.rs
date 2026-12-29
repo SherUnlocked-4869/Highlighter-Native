@@ -22,6 +22,8 @@ mod transfers;
 mod trend;
 #[path = "prices.rs"]
 mod prices;
+#[path = "range.rs"]
+mod range;
 
 const PERIOD_TABS: [(Period, &str); 6] = [
     (Period::Today, "config.usage.tab.day"),
@@ -389,7 +391,10 @@ impl Usage {
         for (i, (period, key)) in PERIOD_TABS.iter().enumerate() {
             let active = self.period == *period;
             let button = tab_button(("usage-period", i), u(key), active);
-            let button = if *period == Period::Custom { search::mark(self.hit.as_ref(), &["自定义区间"], button) } else { button };
+            let button = if *period == Period::Custom {
+                let button = button.track_focus(&self.custom_button).aria_expanded(self.custom_editing);
+                search::mark(self.hit.as_ref(), &["自定义区间"], button)
+            } else { button };
             periods = periods.child(button.on_click(cx.listener(move |this, _, w, cx| this.select_period(*period, w, cx))));
         }
         let auto_label = u("config.usage.dashboard.auto");
@@ -417,24 +422,11 @@ impl Usage {
         right = right.child(search::mark(self.hit.as_ref(), &["刷新"], self.refresh_button(cx)));
         let toolbar = div().flex().items_center().justify_between().flex_wrap().gap(px(8.)).w_full().child(periods).child(right);
         let mut controls = div().flex().flex_col().gap(px(7.)).w_full().child(toolbar);
-        if self.period == Period::Custom { controls = controls.child(self.custom_range_row(w, cx)); }
+        if self.custom_editing || self.period == Period::Custom {
+            controls = controls.child(self.custom_range_row(w, cx));
+        }
         controls.child(self.filter_row(cx))
             .child(div().text_size(px(10.5)).line_height(px(15.)).text_color(muted()).child(u("config.usage.dashboard.keyboard-hint")))
-    }
-
-    fn custom_range_row(&self, _w: &mut Window, cx: &mut Context<Self>) -> Div {
-        let field = |label_key: &'static str, field: Entity<input::TextInput>| {
-            div().flex().items_center().gap(px(6.)).child(div().text_size(px(11.)).text_color(muted()).child(u(label_key)))
-                .child(div().w(px(120.)).h(px(28.)).rounded(general::edge(6.)).border_1().border_color(line()).bg(rgb(0xffffff)).child(field))
-        };
-        let mut row = div().flex().flex_wrap().items_center().gap(px(8.))
-            .child(field("config.usage.range.from", self.custom_from.clone()))
-            .child(div().text_color(faint()).child("–"))
-            .child(field("config.usage.range.to", self.custom_to.clone()))
-            .child(button("usage-range-apply", u("config.usage.range.apply"), true, true).on_click(cx.listener(|this, _, w, cx| this.apply_custom(w, cx))))
-            .child(button("usage-range-cancel", u("config.usage.range.reset"), false, true).on_click(cx.listener(|this, _, _, cx| this.cancel_custom(cx))));
-        if let Some(key) = self.custom_error { row = row.child(div().text_size(px(11.5)).text_color(rgb(0xb42318)).child(u(key))); }
-        row
     }
 
     fn filter_row(&mut self, cx: &mut Context<Self>) -> Div {

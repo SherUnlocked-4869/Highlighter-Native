@@ -207,7 +207,10 @@ impl Usage {
         self.load_error = None;
         let view = if self.enabled {
             let spec = self.make_spec().unwrap_or_else(|_| {
-                self.custom_error = Some(RANGE_INVALID);
+                // A date may have become invalid after a system time change.
+                // Keep the editor and error visible if the report falls back.
+                self.custom_editing = true;
+                self.custom_error = Some((RANGE_INVALID, self.custom_to.entity_id()));
                 self.period = Period::Last7;
                 self.custom_range = None;
                 self.make_spec()

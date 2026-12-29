@@ -84,6 +84,7 @@ try {
         $filters += 'home::capture::fields::fixture::'
         $filters += 'home::delay::fixture::'
         $filters += 'home::usage::view::prices::fixture::'
+        $filters += 'home::usage::view::range::fixture::'
         $filters += 'document::fixture::'
         $filters += 'split::fixture::'
     }

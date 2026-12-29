@@ -107,11 +107,12 @@ pub(super) struct Usage {
     last_auto_request: Option<Instant>,
     message: Option<String>,
     period: Period,
-    period_before_custom: Period,
+    custom_editing: bool,
+    custom_button: FocusHandle,
     custom_from: Entity<input::TextInput>,
     custom_to: Entity<input::TextInput>,
     custom_range: Option<(String, String)>,
-    custom_error: Option<&'static str>,
+    custom_error: Option<(&'static str, gpui::EntityId)>,
     source_filter: Option<UsageSource>,
     model_filter: Option<String>,
     project_filter: Option<String>,
@@ -204,19 +205,30 @@ impl Usage {
     }
 
     pub(super) fn new(w: &mut Window, cx: &mut Context<Self>) -> Self {
-        let custom_from = input::field(cx, w, "开始日期", "YYYY-MM-DD", 10, String::new());
-        custom_from.update(cx, |field, _| field.compact = true);
-        let custom_to = input::field(cx, w, "结束日期", "YYYY-MM-DD", 10, String::new());
-        custom_to.update(cx, |field, _| field.compact = true);
-        let session_search = input::field(cx, w, "搜索标题、项目、模型或编号", "搜索标题、项目、模型或编号", 160, String::new());
+        // TextInput's numeric argument is the tab index. Keep the controls
+        // in document order together with their Apply, Save and Cancel buttons.
+        let custom_from = input::field(cx, w, "开始日期", "YYYY-MM-DD", 0, String::new());
+        let custom_to = input::field(cx, w, "结束日期", "YYYY-MM-DD", 0, String::new());
+        for field in [&custom_from, &custom_to] {
+            field.update(cx, |field, _| field.compact = true);
+            let mut last = String::new();
+            cx.observe(field, move |this: &mut Self, field, cx| {
+                let editor = field.read(cx);
+                if !editor.composing() && editor.query() != last {
+                    editor.query().clone_into(&mut last);
+                    if this.custom_error.take().is_some() { cx.notify(); }
+                }
+            }).detach();
+        }
+        let session_search = input::field(cx, w, "搜索标题、项目、模型或编号", "搜索标题、项目、模型或编号", 0, String::new());
         session_search.update(cx, |field, _| field.compact = true);
         cx.observe(&session_search, |_, _, cx| cx.notify()).detach();
-        let price_model = input::field(cx, w, "模型", "模型", 256, String::new());
-        let price_effective = input::field(cx, w, "生效日期", "YYYY-MM-DD", 10, String::new());
-        let price_input = input::field(cx, w, "输入（非缓存）", "0", 16, String::new());
-        let price_cached = input::field(cx, w, "缓存读取", "0", 16, String::new());
-        let price_write = input::field(cx, w, "缓存写入", "可选", 16, String::new());
-        let price_output = input::field(cx, w, "输出", "0", 16, String::new());
+        let price_model = input::field(cx, w, "模型", "模型", 0, String::new());
+        let price_effective = input::field(cx, w, "生效日期", "YYYY-MM-DD", 0, String::new());
+        let price_input = input::field(cx, w, "输入（非缓存）", "0", 0, String::new());
+        let price_cached = input::field(cx, w, "缓存读取", "0", 0, String::new());
+        let price_write = input::field(cx, w, "缓存写入", "可选", 0, String::new());
+        let price_output = input::field(cx, w, "输出", "0", 0, String::new());
         for field in [&price_model, &price_effective, &price_input, &price_cached, &price_write, &price_output] {
             field.update(cx, |field, _| field.compact = true);
             cx.observe(field, |this: &mut Self, _, cx| {
@@ -238,7 +250,8 @@ impl Usage {
             store: None, enabled: false, loaded: false, load_error: None, visible: false, scanning: false,
             scan_progress: None, scan_generation: 0, scan_task: None, auto_task: None, auto_generation: 0,
             auto_interval_ms: 60_000, last_auto_request: None, message: None,
-            period: Period::Last7, period_before_custom: Period::Last7,
+            period: Period::Last7, custom_editing: false,
+            custom_button: cx.focus_handle().tab_index(0).tab_stop(true),
             custom_from, custom_to, custom_range: None, custom_error: None,
             source_filter: None, model_filter: None, project_filter: None, project_label: String::new(),
             filters: filter_popup::Picker::new(w, cx), include_cache: true, trend_metric: TrendMetric::Token,
@@ -322,13 +335,6 @@ impl Usage {
         };
         spec.range()?;
         Ok(spec)
-    }
-
-    fn fill_custom_inputs(&self, w: &mut Window, cx: &mut Context<Self>) {
-        if let Some((from, to)) = self.custom_range.clone() {
-            input::sync_text(&self.custom_from, &from, w, cx);
-            input::sync_text(&self.custom_to, &to, w, cx);
-        }
     }
 
     fn default_custom_range() -> (String, String) {
@@ -513,60 +519,6 @@ impl Usage {
         self.reload_queries(cx);
         self.request_scan(w, cx);
         self.schedule_auto(w, cx);
-        cx.notify();
-    }
-
-    fn select_period(&mut self, period: Period, w: &mut Window, cx: &mut Context<Self>) {
-        if self.period == period { return; }
-        if period == Period::Custom {
-            self.period_before_custom = self.period;
-            if self.custom_range.is_none() { self.custom_range = Some(Self::default_custom_range()); }
-            self.custom_error = None;
-            self.period = Period::Custom;
-            self.fill_custom_inputs(w, cx);
-        } else {
-            self.period = period;
-            self.custom_error = None;
-        }
-        self.filters.close();
-        self.change_filter(cx);
-        cx.notify();
-    }
-
-    fn apply_custom(&mut self, _w: &mut Window, cx: &mut Context<Self>) {
-        let from = self.custom_from.read(cx).query().trim().to_owned();
-        let to = self.custom_to.read(cx).query().trim().to_owned();
-        let now = Self::now();
-        match husage::time::resolve_period(Period::Custom, Some(&from), Some(&to), Self::tz(), now) {
-            Ok(range) => {
-                self.custom_range = Some((range.from, range.to));
-                self.period = Period::Custom;
-                self.custom_error = None;
-                self.message = Some("已切换到自定义区间".to_owned());
-                self.change_filter(cx);
-            }
-            Err(error) => {
-                let (key, message) = match error {
-                    RangeError::Invalid => (RANGE_INVALID, "请选择有效的开始与结束日期"),
-                    RangeError::Order => (RANGE_ORDER, "开始日期不能晚于结束日期"),
-                    RangeError::Future => (RANGE_FUTURE, "不能选择未来日期"),
-                    RangeError::Span => (RANGE_SPAN, "区间跨度不能超过 800 天"),
-                };
-                self.custom_error = Some(key);
-                self.message = Some(message.to_owned());
-                self.period = Period::Last7;
-                self.custom_range = None;
-                self.change_filter(cx);
-            }
-        }
-        cx.notify();
-    }
-
-    fn cancel_custom(&mut self, cx: &mut Context<Self>) {
-        self.custom_range = None;
-        self.custom_error = None;
-        self.period = self.period_before_custom;
-        self.change_filter(cx);
         cx.notify();
     }
 
