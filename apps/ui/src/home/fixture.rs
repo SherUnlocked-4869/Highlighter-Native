@@ -107,9 +107,14 @@ pub(super) fn sample(w: &mut Window, cx: &mut Context<Home>) -> Home {
     home.about =
         Some(cx.new(|cx| about::Page::from_source(w, cx, owner.clone(), Ok(String::new()))));
     home.local_search = Some(cx.new(|cx| {
-        local_search::Page::from_settings(w, cx, owner, default_settings(), |_, _| {
-            panic!("unexpected save")
-        })
+        local_search::Page::from_settings(
+            w,
+            cx,
+            owner,
+            default_settings(),
+            |_, _| panic!("unexpected limit save"),
+            |_, _| panic!("unexpected category save"),
+        )
     }));
     home.models = Some(cx.new(|cx| models::Models::from_settings(w, cx, Ok(Default::default()))));
     home.video_page =

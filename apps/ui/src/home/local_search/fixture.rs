@@ -6,6 +6,12 @@ use std::cell::RefCell;
 
 thread_local! {
     static WRITES: RefCell<Vec<u32>> = const {RefCell::new(Vec::new())};
+    static CATEGORIES: RefCell<Vec<Vec<Category>>> = const { RefCell::new(Vec::new()) };
+}
+
+fn save_categories(_: &SearchSettings, value: Vec<Category>) -> Option<Vec<Category>> {
+    CATEGORIES.with_borrow_mut(|writes| writes.push(value.clone()));
+    (value[0].label != "mock-failure").then_some(value)
 }
 
 fn save_limit(_: &SearchSettings, value: u32) -> Option<u32> {
@@ -30,6 +36,7 @@ fn window(app: &mut TestAppContext) -> (Entity<Page>, &mut VisualTestContext) {
                 owner,
                 search_settings::default_settings(),
                 save_limit,
+                save_categories,
             )
         });
         h.page = 10;
@@ -56,6 +63,151 @@ fn edit(page: &Entity<Page>, cx: &mut VisualTestContext, value: &str, key: &str)
     cx.run_until_parked();
     cx.simulate_keystrokes(key);
     cx.run_until_parked();
+}
+
+fn bottom_click(page: &Entity<Page>, cx: &mut VisualTestContext, name: &'static str) {
+    cx.update(|w, cx| {
+        let scroll = page.read(cx).scroll_handle();
+        scroll.set_offset(gpui::point(px(0.), -scroll.max_offset().y));
+        w.refresh();
+    });
+    cx.run_until_parked();
+    let target = cx.debug_bounds(name).unwrap();
+    cx.simulate_click(target.center(), Default::default());
+    cx.run_until_parked();
+    // The shared search highlight positions the row on the next display frame.
+    cx.update(|w, cx| w.simulate_next_frame(cx));
+    cx.run_until_parked();
+}
+
+fn replace(editor: &Entity<input::TextInput>, text: &str, cx: &mut VisualTestContext) {
+    cx.update(|w, cx| input::sync_text(editor, text, w, cx));
+    cx.run_until_parked();
+}
+
+#[test]
+fn missing_names_and_long_rules_are_located_in_place_without_losing_other_rows() {
+    for language in Language::ALL {
+        with_test_language(language, || {
+            let mut app = TestAppContext::single();
+            let (page, cx) = window(&mut app);
+            CATEGORIES.take();
+            cx.simulate_resize(size(px(680.), px(450.)));
+            cx.run_until_parked();
+            let [name, rule] = cx.read(|cx| {
+                let rows = &page.read(cx).categories;
+                [rows[0].label.clone(), rows[3].rule.clone()]
+            });
+            replace(&name, "  ", cx);
+            replace(&rule, &"a".repeat(2049), cx);
+            bottom_click(&page, cx, "local-search-save");
+            let alert = cx.debug_bounds("local-search-category-error").unwrap();
+            cx.update(|w, cx| {
+                let p = page.read(cx);
+                assert_eq!(p.categories.len(), 10);
+                assert!(name.focus_handle(cx).is_focused(w));
+                let visible = p.scroll.bounds();
+                assert!(
+                    visible.top() <= alert.top() && visible.bottom() >= alert.bottom(),
+                    "visible={visible:?} alert={alert:?}"
+                );
+            });
+            assert!(CATEGORIES.take().is_empty());
+            cx.update(|_, cx| {
+                page.update(cx, |p, cx| {
+                    p.move_category(name.entity_id(), 1, cx);
+                    assert_eq!(p.category_error.as_ref().unwrap().editor, name.entity_id());
+                })
+            });
+            replace(&name, "  custom  ", cx);
+            assert!(cx.debug_bounds("local-search-category-error").is_none());
+            bottom_click(&page, cx, "local-search-save");
+            cx.update(|w, cx| assert!(rule.focus_handle(cx).is_focused(w)));
+            assert!(CATEGORIES.take().is_empty());
+            replace(&rule, " ext:txt ", cx);
+            bottom_click(&page, cx, "local-search-save");
+            let writes = CATEGORIES.take();
+            assert_eq!(writes.len(), 1);
+            let mut expected = search_settings::default_categories();
+            expected.swap(0, 1);
+            expected[1].label = "custom".into();
+            expected[3].rule = "ext:txt".into();
+            assert_eq!(writes[0], expected);
+            assert!(cx.debug_bounds("local-search-category-error").is_none());
+        });
+    }
+}
+
+#[test]
+fn resetting_categories_needs_confirmation_for_the_current_draft() {
+    let mut app = TestAppContext::single();
+    let (page, cx) = window(&mut app);
+    CATEGORIES.take();
+    bottom_click(&page, cx, "local-search-add");
+    let name = cx.read(|cx| page.read(cx).categories[10].label.clone());
+    cx.update(|w, cx| assert!(name.focus_handle(cx).is_focused(w)));
+    cx.simulate_keystrokes("x");
+    cx.run_until_parked();
+    cx.read(|cx| assert_eq!(name.read(cx).query(), "x"));
+
+    bottom_click(&page, cx, "local-search-reset");
+    assert!(cx.has_pending_prompt());
+    cx.simulate_prompt_answer(tr("取消"));
+    cx.run_until_parked();
+    assert!(CATEGORIES.take().is_empty());
+    cx.read(|cx| assert_eq!(page.read(cx).categories.len(), 11));
+
+    bottom_click(&page, cx, "local-search-reset");
+    replace(&name, "after", cx);
+    cx.simulate_prompt_answer(tr("恢复默认分类"));
+    cx.run_until_parked();
+    assert!(CATEGORIES.take().is_empty());
+    cx.read(|cx| assert_eq!(page.read(cx).categories[10].label.read(cx).query(), "after"));
+
+    bottom_click(&page, cx, "local-search-reset");
+    cx.simulate_prompt_answer(tr("恢复默认分类"));
+    cx.run_until_parked();
+    assert_eq!(CATEGORIES.take(), [search_settings::default_categories()]);
+    cx.read(|cx| assert_eq!(page.read(cx).categories.len(), 10));
+}
+
+#[test]
+fn failed_save_preserves_drafts_and_the_category_cap_is_enforced_before_adding() {
+    let mut app = TestAppContext::single();
+    let (page, cx) = window(&mut app);
+    CATEGORIES.take();
+    let first = cx.read(|cx| page.read(cx).categories[0].label.clone());
+    replace(&first, "mock-failure", cx);
+    bottom_click(&page, cx, "local-search-save");
+    assert_eq!(CATEGORIES.take().len(), 1);
+    cx.update(|w, cx| {
+        page.update(cx, |p, cx| {
+            assert_eq!(p.message.as_deref(), Some(SAVE_ERROR));
+            assert_eq!(p.categories[0].label.read(cx).query(), "mock-failure");
+            assert_eq!(p.settings.categories, search_settings::default_categories());
+            let mut categories = p.settings.categories.clone();
+            for i in categories.len()..search_settings::MAX_CATEGORIES {
+                categories.push(Category {
+                    id: i.to_string(),
+                    label: "custom".into(),
+                    rule: String::new(),
+                });
+            }
+            p.rebuild_drafts(w, cx, &categories);
+            p.add_category(w, cx);
+            assert_eq!(p.categories.len(), search_settings::MAX_CATEGORIES);
+            cx.notify();
+        })
+    });
+    cx.run_until_parked();
+    bottom_click(&page, cx, "local-search-add");
+    cx.read(|cx| {
+        assert_eq!(
+            page.read(cx).categories.len(),
+            search_settings::MAX_CATEGORIES
+        )
+    });
+    assert!(CATEGORIES.take().is_empty());
 }
 
 #[test]

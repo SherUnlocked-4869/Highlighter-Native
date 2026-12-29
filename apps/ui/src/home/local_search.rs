@@ -9,6 +9,30 @@ mod fixture;
 
 const INVALID_LIMIT: &str = "请输入 100 到 2000 之间的整数";
 const SAVE_ERROR: &str = "无法保存本地搜索设置";
+type SaveCategories = fn(&SearchSettings, Vec<Category>) -> Option<Vec<Category>>;
+
+#[derive(Clone, Copy)]
+enum CategoryField { Label, Rule }
+
+impl CategoryField {
+    fn error(self, value: &str) -> Option<&'static str> {
+        let value = value.trim();
+        match self {
+            Self::Label if value.is_empty() => Some("请输入分类名称，要移除此行请点删除"),
+            Self::Label if !search_settings::valid_category_label(value) =>
+                Some("名称最多 256 字节，不能含控制字符"),
+            Self::Rule if !search_settings::valid_category_rule(value) =>
+                Some("规则最多 2048 字节，不能含控制字符"),
+            _ => None,
+        }
+    }
+}
+
+struct CategoryError {
+    editor: gpui::EntityId,
+    message: &'static str,
+    _observer: gpui::Subscription,
+}
 
 fn result_limit(text: &str) -> Option<u32> {
     text.trim().parse::<u32>().ok().filter(|n| {
@@ -68,6 +92,9 @@ pub(super) struct Page {
     scroll: gpui::ScrollHandle,
     settings: SearchSettings,
     categories: Vec<DraftCategory>,
+    store_categories: SaveCategories,
+    category_error: Option<CategoryError>,
+    pending_reset: Option<gpui::Task<()>>,
     max_results: Entity<input::TextInput>,
     limit_error: Option<&'static str>,
     status: Option<host_search::Status>,
@@ -92,7 +119,8 @@ impl Page {
         cx: &mut Context<Self>,
         home: gpui::WeakEntity<Home>,
     ) -> Self {
-        Self::from_settings(w, cx, home, SearchSettings::load(), SearchSettings::save_max_results)
+        Self::from_settings(w, cx, home, SearchSettings::load(),
+            SearchSettings::save_max_results, SearchSettings::save_categories)
     }
 
     pub(super) fn from_settings(
@@ -101,6 +129,7 @@ impl Page {
         home: gpui::WeakEntity<Home>,
         settings: SearchSettings,
         save_limit: fn(&SearchSettings, u32) -> Option<u32>,
+        store_categories: SaveCategories,
     ) -> Self {
         let max_results = input::field(
             cx,
@@ -133,6 +162,9 @@ impl Page {
             scroll: gpui::ScrollHandle::new(),
             settings: settings.clone(),
             categories: Vec::new(),
+            store_categories,
+            category_error: None,
+            pending_reset: None,
             max_results,
             limit_error: None,
             status: None,
@@ -155,6 +187,7 @@ impl Page {
     }
 
     fn rebuild_drafts(&mut self, w: &mut Window, cx: &mut Context<Self>, categories: &[Category]) {
+        self.category_error = None;
         self.categories.clear();
         // Equal tab indices let focus follow the displayed order after a move.
         for category in categories {
@@ -205,6 +238,7 @@ impl Page {
     pub(super) fn leave(&mut self, cx: &mut Context<Self>) {
         self.visible = false;
         self.task = None;
+        self.pending_reset = None;
         self.checking = false;
         self.hit = None;
         self.receipt.clear();
@@ -300,6 +334,7 @@ impl Page {
     }
 
     fn add_category(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        if self.categories.len() >= search_settings::MAX_CATEGORIES { return; }
         let id = loop {
             let id = format!("custom-{}", self.next_custom);
             self.next_custom = self.next_custom.wrapping_add(1).max(1);
@@ -318,6 +353,7 @@ impl Page {
             "ext:".to_owned(),
         );
         rule.update(cx, |field, _| field.compact = true);
+        label.update(cx, |field, cx| field.focus_and_select_all(w, cx));
         self.categories.push(DraftCategory {
             id,
             original_label: String::new(),
@@ -327,6 +363,7 @@ impl Page {
             moved: Default::default(),
         });
         self.message = None;
+        self.receipt.clear();
         cx.notify();
     }
 
@@ -346,54 +383,111 @@ impl Page {
         cx.notify();
     }
 
+    fn category_snapshot(&self, cx: &App) -> Option<Vec<Category>> {
+        self.categories.iter().map(|category| {
+            let label = category.label.read(cx);
+            let rule = category.rule.read(cx);
+            if label.composing() || rule.composing() { return None; }
+            Some(Category {
+                id: category.id.clone(),
+                label: label.query().to_owned(),
+                rule: rule.query().to_owned(),
+            })
+        }).collect()
+    }
+
+    fn flag_category(
+        &mut self, editor: Entity<input::TextInput>, which: CategoryField,
+        message: &'static str, w: &mut Window, cx: &mut Context<Self>,
+    ) {
+        self.message = None;
+        self.receipt.clear();
+        self.category_error = Some(CategoryError {
+            editor: editor.entity_id(),
+            message,
+            _observer: cx.observe(&editor, move |this, editor, cx| {
+                let input = editor.read(cx);
+                if input.composing() { return; }
+                let Some(error) = this.category_error.as_mut()
+                    .filter(|e| e.editor == editor.entity_id()) else { return };
+                match which.error(input.query()) {
+                    Some(text) if text == error.message => return,
+                    Some(text) => error.message = text,
+                    None => this.category_error = None,
+                }
+                cx.notify();
+            }),
+        });
+        self.hit = Some(search::Highlight::new("category-error", Some(&self.scroll), cx));
+        w.focus(&editor.focus_handle(cx), cx);
+        cx.notify();
+    }
+
     fn save_categories(&mut self, w: &mut Window, cx: &mut Context<Self>) {
-        let mut cleaned = Vec::new();
-        for category in &self.categories {
-            let label = category.label.read(cx).query().trim().to_owned();
-            let rule = category.rule.read(cx).query().trim().to_owned();
-            if label.is_empty() {
-                continue;
-            }
-            let stored_label = if !category.original_label.is_empty()
-                && label == tr(&category.original_label)
-            {
-                category.original_label.clone()
-            } else {
-                label
-            };
-            cleaned.push(Category { id: category.id.clone(), label: stored_label, rule });
-        }
+        if self.pending_reset.is_some() { return; }
+        let Some(mut cleaned) = self.category_snapshot(cx) else { return };
         if cleaned.is_empty() {
             self.message = Some("至少保留一个分类".to_owned());
             cx.notify();
             return;
         }
-        match self.settings.save_categories(cleaned) {
+        for (draft, category) in self.categories.iter().zip(&mut cleaned) {
+            if let Some(message) = CategoryField::Label.error(&category.label) {
+                return self.flag_category(draft.label.clone(), CategoryField::Label, message, w, cx);
+            }
+            if let Some(message) = CategoryField::Rule.error(&category.rule) {
+                return self.flag_category(draft.rule.clone(), CategoryField::Rule, message, w, cx);
+            }
+            category.label = if !draft.original_label.is_empty()
+                && category.label.trim() == draft.default_text
+            {
+                draft.original_label.clone()
+            } else {
+                category.label.trim().to_owned()
+            };
+            category.rule = category.rule.trim().to_owned();
+        }
+        self.commit_categories(cleaned, "分类已保存", w, cx);
+    }
+
+    fn commit_categories(
+        &mut self, categories: Vec<Category>, success: &'static str,
+        w: &mut Window, cx: &mut Context<Self>,
+    ) {
+        match (self.store_categories)(&self.settings, categories) {
             Some(saved) => {
-                self.settings.categories = saved.clone();
                 self.rebuild_drafts(w, cx, &saved);
+                self.settings.categories = saved;
                 w.focus(&self.focus, cx);
                 self.message = None;
-                self.receipt.confirm("分类已保存", cx);
+                self.receipt.confirm(success, cx);
             }
-            None => self.message = Some("无法保存本地搜索设置".to_owned()),
+            None => self.message = Some(SAVE_ERROR.to_owned()),
         }
         cx.notify();
     }
 
     fn reset_categories(&mut self, w: &mut Window, cx: &mut Context<Self>) {
-        let defaults = search_settings::default_categories();
-        match self.settings.save_categories(defaults) {
-            Some(saved) => {
-                self.settings.categories = saved.clone();
-                self.rebuild_drafts(w, cx, &saved);
-                w.focus(&self.focus, cx);
-                self.message = None;
-                self.receipt.confirm("已恢复默认分类", cx);
-            }
-            None => self.message = Some("无法保存本地搜索设置".to_owned()),
-        }
-        cx.notify();
+        if self.pending_reset.is_some() { return; }
+        let Some(snapshot) = self.category_snapshot(cx) else { return };
+        let prompt = w.prompt(
+            gpui::PromptLevel::Warning, tr("恢复默认分类？"),
+            Some(tr("自定义分类和未保存的分类更改都将被覆盖。")),
+            &[gpui::PromptButton::cancel(tr("取消")), gpui::PromptButton::new(tr("恢复默认分类"))], cx,
+        );
+        self.pending_reset = Some(cx.spawn_in(w, async move |page, cx| {
+            let confirmed = matches!(prompt.await, Ok(1));
+            let _ = page.update_in(cx, |this, w, cx| {
+                this.pending_reset = None;
+                if !confirmed { return; }
+                if this.category_snapshot(cx).as_ref() != Some(&snapshot) {
+                    this.message = Some("分类已更改，请重新确认".to_owned());
+                    cx.notify();
+                    return;
+                }
+                this.commit_categories(search_settings::default_categories(), "已恢复默认分类", w, cx);
+            });
+        }));
     }
 
     fn status_view(&self) -> (String, String, u32) {
@@ -454,6 +548,20 @@ impl Page {
             .child(div().flex_1().min_w_0().px_2().child(field.clone()))
     }
 
+    fn remove_category(&mut self, key: gpui::EntityId, cx: &mut Context<Self>) {
+        let keys = self.categories.iter().map(|item| item.label.entity_id());
+        let Some(at) = removal_index(keys, key) else { return };
+        let removed = self.categories.remove(at);
+        if self.category_error.as_ref().is_some_and(|e|
+            e.editor == key || e.editor == removed.rule.entity_id()
+        ) {
+            self.category_error = None;
+        }
+        self.message = None;
+        self.receipt.clear();
+        cx.notify();
+    }
+
     fn category_list(&self, cx: &Context<Self>) -> Div {
         let count = self.categories.len();
         let handle_width = px(26.);
@@ -472,6 +580,10 @@ impl Page {
         );
         for (index, category) in self.categories.iter().enumerate() {
             let key = category.label.entity_id();
+            let error = self.category_error.as_ref();
+            let bad_name = error.is_some_and(|e| e.editor == key);
+            let bad_rule = error.is_some_and(|e| e.editor == category.rule.entity_id());
+            let invalid = |d: Div| d.border_color(gpui::rgb(general::colors().danger));
             // Only the handle starts a drag so text selection still works in both inputs.
             let handle = toolbar::drag_handle()
                 .id("category-drag")
@@ -498,8 +610,8 @@ impl Page {
                     this.move_category(drag.0.entity_id(), index, cx)
                 }))
                 .child(handle)
-                .child(Self::input_wrapper(&category.label))
-                .child(Self::input_wrapper(&category.rule))
+                .child(Self::input_wrapper(&category.label).when(bad_name, invalid))
+                .child(Self::input_wrapper(&category.rule).when(bad_rule, invalid))
                 .child(moves)
                 .child(
                     action_button(("local-search-delete", key), tr("删除").into(), false, count > 1)
@@ -508,18 +620,19 @@ impl Page {
                         .px_0()
                         .when(count > 1, |button| {
                             button.text_color(gpui::rgb(general::colors().danger))
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    let keys = this.categories.iter().map(|item| item.label.entity_id());
-                                    if let Some(at) = removal_index(keys, key) {
-                                        this.categories.remove(at);
-                                        this.message = None;
-                                        this.receipt.clear();
-                                        cx.notify();
-                                    }
-                                }))
+                                .on_click(cx.listener(move |this, _, _, cx| this.remove_category(key, cx)))
                         }),
                 );
-            list = list.child(category.moved.row(row, super::field_focus_color(), 100.));
+            let row = category.moved.row(row, super::field_focus_color(), 100.);
+            if let Some(error) = error.filter(|_| bad_name || bad_rule) {
+                list = list.child(self.spot("category-error", div().child(row).child(
+                    note(error.message).id("category-alert").role(Role::Alert)
+                        .debug_selector(|| "local-search-category-error".into())
+                        .pl(px(34.)).text_color(gpui::rgb(general::colors().danger)),
+                )));
+            } else {
+                list = list.child(row);
+            }
         }
         list.when(count == 0, |v| v.child(note("暂无分类").py(px(8.))))
     }
@@ -648,6 +761,7 @@ impl Render for Page {
             .child(max_row)
             .child(bundled_row);
 
+        let can_add = self.categories.len() < search_settings::MAX_CATEGORIES;
         let category_group = self
             .spot(
                 "搜索分类",
@@ -661,9 +775,12 @@ impl Render for Page {
                     .gap(px(8.))
                     .mt(px(8.))
                     .child(
-                        add_button("local-search-add", "添加分类", false, true)
-                            .tab_index(0)
-                            .on_click(cx.listener(|this, _, w, cx| this.add_category(w, cx))),
+                        add_button("local-search-add", "添加分类", false, can_add)
+                            .when(can_add, |b| b.tab_index(0)
+                                .on_click(cx.listener(|this, _, w, cx| this.add_category(w, cx))))
+                            .when(!can_add, |b| b.tooltip(|_, cx| cx.new(|_|
+                                crate::panel_chrome::Tooltip(tr("最多可添加 64 个分类").into())
+                            ).into())),
                     )
                     .child(div().flex_1())
                     .child(

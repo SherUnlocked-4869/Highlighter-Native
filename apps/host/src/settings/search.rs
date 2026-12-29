@@ -11,6 +11,7 @@ pub const MAX_BYTES: usize = 96 * 1024;
 pub const PAGE_SIZE: usize = 30;
 pub const MAX_RESULTS_MIN: u32 = 100;
 pub const MAX_RESULTS_MAX: u32 = 2000;
+pub const MAX_CATEGORIES: usize = 64;
 pub const DEFAULT_MAX_RESULTS: u32 = 600;
 pub const SORT_MODES: [&str; 8] = [
     "modified-desc",
@@ -66,21 +67,24 @@ pub fn default_settings() -> SearchSettings {
 pub fn valid_sort(mode: &str) -> bool {
     SORT_MODES.contains(&mode)
 }
+pub fn valid_category_label(label: &str) -> bool {
+    !label.trim().is_empty() && label.len() <= 256 && !label.chars().any(char::is_control)
+}
+pub fn valid_category_rule(rule: &str) -> bool {
+    rule.len() <= 2048 && !rule.chars().any(char::is_control)
+}
 pub fn valid_category(category: &Category) -> bool {
     !category.id.is_empty()
         && category.id.len() <= 64
-        && !category.label.trim().is_empty()
-        && category.label.len() <= 256
-        && category.rule.len() <= 2048
         && !category.id.chars().any(char::is_control)
-        && !category.label.chars().any(char::is_control)
-        && !category.rule.chars().any(char::is_control)
+        && valid_category_label(&category.label)
+        && valid_category_rule(&category.rule)
 }
 fn normalize(mut value: SearchSettings) -> Option<SearchSettings> {
     if !(MAX_RESULTS_MIN..=MAX_RESULTS_MAX).contains(&value.max_results)
         || !valid_sort(&value.sort_mode)
         || value.categories.is_empty()
-        || value.categories.len() > 64
+        || value.categories.len() > MAX_CATEGORIES
         || !value.categories.iter().all(valid_category)
         || {
             let mut ids: Vec<&str> = value.categories.iter().map(|c| c.id.as_str()).collect();
@@ -146,6 +150,25 @@ impl SearchSettings {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn category_limits_use_utf8_bytes_and_allow_the_empty_all_files_rule() {
+        assert!(!valid_category_label("  "));
+        assert!(valid_category_label(&"文".repeat(85)));
+        assert!(!valid_category_label(&"文".repeat(86)));
+        assert!(!valid_category_label("a\nb"));
+        assert!(valid_category_rule(""));
+        assert!(valid_category_rule(&"r".repeat(2048)));
+        assert!(!valid_category_rule(&"r".repeat(2049)));
+        assert!(!valid_category_rule("a\tb"));
+        let mut settings = default_settings();
+        settings.categories = (0..MAX_CATEGORIES).map(|n| Category {
+            id: n.to_string(), label: "custom".into(), rule: String::new(),
+        }).collect();
+        assert!(normalize(settings.clone()).is_some());
+        settings.categories.push(default_categories().remove(0));
+        assert!(normalize(settings).is_none());
+    }
 
     #[test]
     fn defaults_and_validation_match_original_rules() {
