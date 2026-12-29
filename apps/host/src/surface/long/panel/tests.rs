@@ -1,7 +1,7 @@
 //! Synthetic work areas and a disconnected worker channel only. Never open
 //! the controller, create an overlay or capture data from a monitor.
 use super::*;
-use platform_win::{MemoryBitmap, appearance::Tones};
+use platform_win::MemoryBitmap;
 
 fn sample(theme: ToolbarTheme, ready: bool) -> State {
     State {
@@ -30,14 +30,14 @@ fn sample(theme: ToolbarTheme, ready: bool) -> State {
         height: if ready { 438 } else { 0 },
         preview: ready.then(|| {
             let mut bgra = vec![0xff; 320 * 438 * 4];
-            for (n, p) in bgra.chunks_exact_mut(4).enumerate() {
+            for (n, p) in bgra.as_chunks_mut::<4>().0.iter_mut().enumerate() {
                 let (x, y) = (n % 320, n / 320);
                 if (12..308).contains(&x) {
                     if (16..64).contains(&y) {
-                        p.copy_from_slice(&[195, 122, 47, 255]);
+                        *p = [195, 122, 47, 255];
                     }
                     if y >= 80 && y % 24 < 8 && x < [238, 270, 102, 184][y / 24 % 4] {
-                        p.copy_from_slice(&[220, 211, 205, 255]);
+                        *p = [220, 211, 205, 255];
                     }
                 }
             }
@@ -165,6 +165,7 @@ fn hovering_disjoint_commands_keeps_the_scaled_preview_and_matches_a_full_frame(
 #[cfg(feature = "ui-test-fixtures")]
 #[test]
 fn scrolling_capture_panel_uses_the_application_palette_and_shared_icons() {
+    use platform_win::appearance::Tones;
     use platform_win::locale::{Language::*, with_test_language};
     for (tag, language, dpi, theme) in [
         ("ready", Simplified, 96, Tones::resolve(false, 0x155fb0)),
