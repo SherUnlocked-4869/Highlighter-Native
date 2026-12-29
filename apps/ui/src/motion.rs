@@ -183,6 +183,19 @@ struct Hover {
     changed: Instant,
 }
 
+/// Use the same contrast-preserving fills as the task and native toolbars.
+/// A translucent film over the label would reduce its contrast on custom accents.
+pub(crate) fn primary(
+    button: Stateful<Div>, hover: Rgba, pressed: Rgba, ink: Rgba,
+) -> Stateful<Div> {
+    button.hover(move |v| {
+        let v = v.bg(hover);
+        if hover == pressed { v.border_color(ink) } else { v }
+    })
+        .active(move |v| v.bg(pressed).border_color(ink))
+        .focus_visible(move |v| v.border_color(ink))
+}
+
 /// Small buttons share the hover tint. Native press and focus styles still
 /// apply on the input frame. The non-blocking hitbox respects occluding menus.
 pub(crate) fn interactive(button: Stateful<Div>, tint: Rgba, radius: Pixels) -> Stateful<Div> {
@@ -275,7 +288,7 @@ impl Receipt {
         } else {
             return None;
         };
-        let text = platform_win::locale::tr(*label);
+        let text = platform_win::locale::tr(label);
         let size = w.viewport_size();
         let t = crate::home::general::colors();
         let notice = div().id("save-confirmed").debug_selector(|| "save-confirmed".into())

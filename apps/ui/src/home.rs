@@ -417,14 +417,19 @@ pub(crate) fn action_button(
         return button.cursor_default().bg(gpui::rgb(t.raised)).text_color(rgb(0x637486))
             .border_color(rgb(0xe0e6ee));
     }
-    motion::interactive(button, gpui::rgb(if primary { t.on_primary } else { t.ink }), general::edge(6.))
-        .tab_index(0)
-        .cursor_pointer()
-        .text_color(if primary { general::on_accent() } else { rgb(0x20344a) })
-        .bg(rgb(if primary { 0x155fb0 } else { 0xfafcfe }))
-        .border_color(gpui::rgb(if primary { t.primary } else { t.outline }))
-        .active(move |v| v.bg(gpui::rgb(if primary { t.emphasis(true) } else { t.pressed })))
-        .focus_visible(move |v| v.border_color(gpui::rgb(if primary { t.on_primary } else { t.ink })))
+    let button = button.tab_index(0).cursor_pointer();
+    if primary {
+        return motion::primary(
+            button.text_color(general::on_accent()).bg(gpui::rgb(t.primary))
+                .border_color(gpui::rgb(t.primary)),
+            gpui::rgb(t.emphasis(false)), gpui::rgb(t.emphasis(true)), general::on_accent(),
+        );
+    }
+    motion::interactive(button, gpui::rgb(t.ink), general::edge(6.))
+        .text_color(rgb(0x20344a)).bg(rgb(0xfafcfe))
+        .border_color(gpui::rgb(t.outline))
+        .active(move |v| v.bg(gpui::rgb(t.pressed)))
+        .focus_visible(move |v| v.border_color(gpui::rgb(t.ink)))
 }
 
 #[derive(gpui::IntoElement)]

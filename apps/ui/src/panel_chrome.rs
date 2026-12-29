@@ -183,12 +183,15 @@ pub(super) fn button(
         .border_color(if primary { p.primary } else { p.outline })
         .bg(if primary { p.primary } else { p.surface })
         .text_color(if primary { p.on_primary } else { p.text })
-        .active(move |v| v.bg(if primary { p.primary.blend(p.on_primary.alpha(0.15)) } else { p.pressed }))
-        .focus_visible(move |v| v.border_color(if primary { p.on_primary } else { p.text }))
         .child(label);
     #[cfg(all(test, todo_view_tests))]
     let button = button.debug_selector(|| selector);
-    crate::motion::interactive(button, if primary { p.on_primary } else { p.text }, p.radius.min(px(6.)))
+    if primary {
+        return crate::motion::primary(button, p.primary_hover, p.primary_pressed, p.on_primary);
+    }
+    crate::motion::interactive(button, p.text, p.radius.min(px(6.)))
+        .active(move |v| v.bg(p.pressed))
+        .focus_visible(move |v| v.border_color(p.text))
 }
 
 pub(super) fn quiet(p: Palette, button: Stateful<Div>) -> Stateful<Div> {
@@ -198,6 +201,7 @@ pub(super) fn quiet(p: Palette, button: Stateful<Div>) -> Stateful<Div> {
         .bg(p.background.alpha(0.))
         .border_color(p.line.alpha(0.))
         .text_color(p.muted)
+        .hover(move |v| v.text_color(p.text))
 }
 
 #[derive(Clone, Copy)]

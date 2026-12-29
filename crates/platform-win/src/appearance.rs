@@ -219,7 +219,7 @@ impl Tones {
             surface,
             raised: tone(0xf2f3f7, 0x2f323b),
             ink,
-            secondary: tone(0x606778, 0xb6bbc9),
+            secondary: tone(0x5e6576, 0xb6bbc9),
             divider: tone(0xe0e3ea, 0x393c45),
             outline,
             hover: tone(0xe9ecf3, 0x343842),
@@ -427,6 +427,31 @@ mod tests {
                         }
                     }
                 }
+            }
+        }
+    }
+
+    #[test]
+    fn shared_text_and_action_colors_keep_contrast_across_control_states() {
+        for dark in [false, true] {
+            let tones = Tones::resolve(dark, 0x155fb0);
+            for bg in [tones.surface, tones.canvas, tones.rail, tones.raised, tones.hover, tones.pressed] {
+                for fg in [tones.ink, tones.secondary, tones.success, tones.warning, tones.danger] {
+                    assert!(contrast(fg, bg) >= 4.5, "fg={fg:06x} bg={bg:06x}");
+                }
+            }
+            assert!(contrast(tones.danger, tones.danger_soft) >= 4.5);
+            // Expand all #RGB colors plus samples near the black/white transition.
+            let samples = (0u32..4096).map(|n| {
+                ((n >> 8) * 0x110000) | (((n >> 4) & 15) * 0x1100) | ((n & 15) * 0x11)
+            });
+            for accent in samples.chain([0x155fb0, 0x7357bf, 0x757575, 0x767676, 0x777777]) {
+                let t = Tones::resolve(dark, accent);
+                for fill in [t.primary, t.emphasis(false), t.emphasis(true)] {
+                    assert!(contrast(fill, t.on_primary) >= 4.5, "accent={accent:06x} fill={fill:06x}");
+                }
+                assert!(contrast(t.selected, t.selected_ink) >= 4.5, "accent={accent:06x}");
+                assert!(contrast(t.surface, t.link) >= 4.5, "accent={accent:06x}");
             }
         }
     }
