@@ -41,6 +41,7 @@ pub(super) struct Scan {
     pub(super) retained: Option<updates::RetainedTop>,
     results: Results,
     progress: Option<(usize, usize)>,
+    waiting: crate::motion::Waiting,
     job: Option<Job>,
     page: Option<Job>,
 }
@@ -102,6 +103,16 @@ impl Scan {
     pub(super) fn busy(&self) -> bool {
         self.job.is_some()
     }
+
+    pub(super) fn show_progress(&mut self, empty: bool, cx: &mut Context<Panel>) -> bool {
+        // Each scan owns its delay. A quick filter cannot flash the generic
+        // message or inherit the previous timer. Real counts appear at once.
+        let pending = empty && self.busy();
+        let counted = self.progress.is_some();
+        let show = self.waiting.visible(pending && !counted, cx);
+        pending && (counted || show)
+    }
+
     pub(super) fn waiting_label(&self) -> String {
         if let Some((checked, total)) = self.progress {
             tr_format!(

@@ -617,6 +617,43 @@ fn archive_failure_and_disconnection_cancel_the_wait_and_keep_a_way_out() {
 }
 
 #[test]
+fn replacing_a_quick_filter_cancels_its_hint_but_progress_counts_are_immediate() {
+    use std::sync::atomic::AtomicBool;
+    let mut app = TestAppContext::single();
+    let (view, cx) = panel(&mut app, &["local sample"], 380., 420.);
+    let next = Arc::new(AtomicBool::new(false));
+    for stop in [Arc::new(AtomicBool::new(false)), next.clone()] {
+        cx.update(|_, cx| {
+            view.update(cx, |p, cx| {
+                p.wait_for_search();
+                p.selected = None;
+                p.scan = search::Scan::synthetic_pending(stop);
+                cx.notify();
+            })
+        });
+        cx.run_until_parked();
+        cx.executor().advance_clock(Duration::from_millis(100));
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("clip-search-progress").is_none());
+        assert!(cx.debug_bounds("clip-empty").is_none());
+    }
+    cx.update(|_, cx| view.update(cx, |p, cx| p.search_progress(&next, 20, 1000, cx)));
+    cx.run_until_parked();
+    bounds(cx, "clip-search-progress");
+    cx.update(|_, cx| {
+        view.update(cx, |p, cx| {
+            p.scan = search::Scan::default();
+            p.refresh(None, cx);
+        })
+    });
+    cx.executor().advance_clock(Duration::from_millis(200));
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("clip-search-progress").is_none());
+    assert_eq!(cx.read(|cx| view.read(cx).rows.len()), 1);
+    assert_eq!(clipboard(cx), SENTINEL);
+}
+
+#[test]
 fn slow_search_reports_work_without_moving_controls_or_replaying_stale_progress() {
     use std::sync::atomic::{AtomicBool, Ordering};
     for language in locale::Language::ALL {
@@ -634,6 +671,12 @@ fn slow_search_reports_work_without_moving_controls_or_replaying_stale_progress(
                     cx.notify();
                 })
             });
+            cx.run_until_parked();
+            cx.executor().advance_clock(Duration::from_millis(149));
+            cx.run_until_parked();
+            assert!(cx.debug_bounds("clip-search-progress").is_none());
+            assert!(cx.debug_bounds("clip-empty").is_none());
+            cx.executor().advance_clock(Duration::from_millis(2));
             cx.run_until_parked();
             let waiting = bounds(cx, "clip-search-progress");
             cx.update(|_, cx| {

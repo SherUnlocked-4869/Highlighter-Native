@@ -1523,6 +1523,7 @@ impl Render for Panel {
         self.prepare_sheet_drag(window, cx);
         let owner = cx.entity().downgrade();
         let rows = self.rows.clone();
+        let show_search = self.scan.show_progress(rows.is_empty(), cx);
         // The host can find the HWND before the inbox has restored the
         // archive. Avoid announcing an empty history or hiding session rows.
         let opening = self.opening_archive.is_some()
@@ -1582,7 +1583,7 @@ impl Render for Panel {
                     .track_focus(self.nav.handle(Stop::History))
                     .on_mouse_down(MouseButton::Left, |_, w, _| w.prevent_default())
                     .focus_visible(move |s| s.border_color(p.accent))
-                    .when(rows.is_empty() && self.scan.busy(), |v| {
+                    .when(show_search, |v| {
                         v.flex().items_center().justify_center().child(
                             div().debug_selector(|| "clip-search-progress".into())
                                 .text_size(px(13.)).text_color(p.muted)
