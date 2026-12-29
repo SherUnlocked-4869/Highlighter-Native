@@ -86,7 +86,7 @@ impl Settings {
         field
     }
 
-    pub(super) fn new(w: &mut Window, cx: &mut Context<Home>) -> Self {
+    pub(super) fn new(w: &mut Window, cx: &mut Context<Home>, after: AfterOcr) -> Self {
         let mut settings = Self {
             engine: Engine::Unknown,
             checking: false,
@@ -96,7 +96,7 @@ impl Settings {
             confidence: Self::editor(w, cx),
             confidence_error: None,
             store: Options::save,
-            after: AfterOcr::load(),
+            after,
         };
         // Keep the status row current without polling or disturbing a
         // partially typed confidence value when the worker starts or expires.

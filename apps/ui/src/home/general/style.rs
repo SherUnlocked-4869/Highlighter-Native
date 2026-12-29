@@ -139,29 +139,31 @@ impl Style {
         }
     }
 
-    pub(super) fn new(w: &mut Window, cx: &mut Context<Home>) -> Self {
+    pub(super) fn prepare() -> impl FnOnce(&mut Window, &mut Context<Home>) -> Self {
         let value = settings::css();
         let parsed = value.as_deref().map_err(|e| *e).and_then(Sheet::parse);
         let saved = value.unwrap_or_default();
-        let field = input::field(
-            cx,
-            w,
-            NAME,
-            ":root { --primary: #1565bf; }",
-            0,
-            saved.clone(),
-        );
-        field.update(cx, |field, _| field.multiline(6));
-        cx.on_blur(&field.focus_handle(cx), w, |home, _, cx| {
-            home.save_custom_style(cx);
-        })
-        .detach();
-        Self {
-            field,
-            saved,
-            expanded: false,
-            sheet: parsed.unwrap_or_default(),
-            error: parsed.err(),
+        move |w, cx| {
+            let field = input::field(
+                cx,
+                w,
+                NAME,
+                ":root { --primary: #1565bf; }",
+                0,
+                saved.clone(),
+            );
+            field.update(cx, |field, _| field.multiline(6));
+            cx.on_blur(&field.focus_handle(cx), w, |home, _, cx| {
+                home.save_custom_style(cx);
+            })
+            .detach();
+            Self {
+                field,
+                saved,
+                expanded: false,
+                sheet: parsed.unwrap_or_default(),
+                error: parsed.err(),
+            }
         }
     }
 

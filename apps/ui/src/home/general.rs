@@ -174,22 +174,30 @@ impl General {
         self.modules[0]
     }
 
-    pub(super) fn new(w: &mut Window, cx: &mut Context<Home>) -> Self {
-        Self {
-            appearance: Appearance::load(),
+    pub(super) fn prepare() -> impl FnOnce(&mut Window, &mut Context<Home>) -> Self {
+        let appearance = Appearance::load();
+        let start = prefs::auto_start();
+        let tray = prefs::enabled(prefs::TRAY);
+        let log = prefs::enabled(prefs::LOG);
+        let reduce_motion = prefs::enabled(prefs::REDUCE_MOTION);
+        let modules = MODULES.map(|(key, _, _)| prefs::enabled(key));
+        let skin = skin::Skin::prepare();
+        let style = style::Style::prepare();
+        move |w, cx| Self {
+            appearance,
             scroll: Default::default(),
-            start: prefs::auto_start(),
-            tray: prefs::enabled(prefs::TRAY),
-            log: prefs::enabled(prefs::LOG),
-            reduce_motion: prefs::enabled(prefs::REDUCE_MOTION),
-            modules: MODULES.map(|(key, _, _)| prefs::enabled(key)),
+            start,
+            tray,
+            log,
+            reduce_motion,
+            modules,
             tracks: [
                 controls::RangeSlider::new("圆角", 0, 20),
                 controls::RangeSlider::new("皮肤透明度", 0, 100),
             ],
             dragging: None,
-            skin: skin::Skin::new(w, cx),
-            style: style::Style::new(w, cx),
+            skin: skin(w, cx),
+            style: style(w, cx),
         }
     }
 }

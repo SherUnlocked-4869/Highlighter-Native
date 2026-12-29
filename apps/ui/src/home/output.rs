@@ -41,7 +41,7 @@ impl Output {
         Self { path, saved, error: None, picking: false }
     }
 
-    pub(super) fn new(kind: Folder, w: &mut Window, cx: &mut Context<Home>) -> Self {
+    pub(super) fn prepare(kind: Folder) -> impl FnOnce(&mut Window, &mut Context<Home>) -> Self {
         let path = match kind {
             Folder::Export => directory::preferred(),
             Folder::History => gallery::history_directory()
@@ -53,23 +53,25 @@ impl Output {
             Ok(None) => (String::new(), None),
             Err(message) => (String::new(), Some(message)),
         };
-        let hint = if kind == Folder::Export {
-            "请选择保存目录"
-        } else {
-            "请选择本地目录"
-        };
-        let path = input::field(cx, w, kind.title(), hint, 0, saved.clone());
-        path.update(cx, |field, _| field.compact = true);
-        let focus = path.focus_handle(cx);
-        cx.on_blur(&focus, w, move |home, w, cx| {
-            home.commit_output(kind, w, cx)
-        })
-        .detach();
-        Self {
-            path,
-            saved,
-            error,
-            picking: false,
+        move |w, cx| {
+            let hint = if kind == Folder::Export {
+                "请选择保存目录"
+            } else {
+                "请选择本地目录"
+            };
+            let path = input::field(cx, w, kind.title(), hint, 0, saved.clone());
+            path.update(cx, |field, _| field.compact = true);
+            let focus = path.focus_handle(cx);
+            cx.on_blur(&focus, w, move |home, w, cx| {
+                home.commit_output(kind, w, cx)
+            })
+            .detach();
+            Self {
+                path,
+                saved,
+                error,
+                picking: false,
+            }
         }
     }
 

@@ -43,27 +43,36 @@ impl CaptureForm {
         }
     }
 
-    pub(super) fn new(w: &mut Window, cx: &mut Context<Home>) -> Self {
+    pub(super) fn prepare() -> impl FnOnce(&mut Window, &mut Context<Home>) -> Self {
         let mark = Watermark::read();
-        let fields = fields::Editors::new(w, cx, [
+        let values = [
             prefs::mask::text(),
             prefs::output::template(),
             mark.content,
             mark.opacity.to_string(),
             gallery::limit().to_string(),
-        ]);
-        Self {
-            ocr: ocr::Settings::new(w, cx),
-            fields,
+        ];
+        let after = prefs::AfterOcr::load();
+        let shutter = prefs::enabled(prefs::SHUTTER);
+        let cursor = prefs::enabled(prefs::CAPTURE_CURSOR);
+        let auto_save = prefs::enabled(prefs::AUTO_SAVE_COPY);
+        let simple_toolbar = prefs::enabled(prefs::SIMPLE_TOOLBAR);
+        let pins = prefs::pinned_tools::Slots::load();
+        let serial = prefs::enabled(prefs::KEEP_SERIAL);
+        let privacy = PrivacyRules::load();
+        let pin_step = prefs::pin_zoom_step();
+        move |w, cx| Self {
+            fields: fields::Editors::new(w, cx, values),
+            ocr: ocr::Settings::new(w, cx, after),
             date: mark.date,
-            shutter: prefs::enabled(prefs::SHUTTER),
-            cursor: prefs::enabled(prefs::CAPTURE_CURSOR),
-            auto_save: prefs::enabled(prefs::AUTO_SAVE_COPY),
-            simple_toolbar: prefs::enabled(prefs::SIMPLE_TOOLBAR),
-            pins: prefs::pinned_tools::Slots::load(),
-            serial: prefs::enabled(prefs::KEEP_SERIAL),
-            privacy: PrivacyRules::load(),
-            pin_step: prefs::pin_zoom_step(),
+            shutter,
+            cursor,
+            auto_save,
+            simple_toolbar,
+            pins,
+            serial,
+            privacy,
+            pin_step,
         }
     }
 

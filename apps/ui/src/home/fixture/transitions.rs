@@ -6,6 +6,46 @@ mod dashboard;
 mod host;
 
 #[test]
+fn delayed_preferences_create_one_ready_window_with_the_requested_page() {
+    let app = TestAppContext::single();
+    let (tx, rx) = async_channel::bounded(1);
+    let _opening = app.update(|cx| {
+        input::bind(cx);
+        let display = cx.primary_display().unwrap();
+        let preferences = cx.background_spawn(async move { rx.recv().await.unwrap() });
+        open_when_ready(cx, display, preferences, |w, cx, route| {
+            let mut home = sample(w, cx);
+            home.page = Home::requested_page(route).unwrap().0;
+            home
+        })
+    });
+    app.run_until_parked();
+    assert!(app.windows().is_empty());
+    tx.try_send(((1024, 730), OPEN_GALLERY)).unwrap();
+    app.run_until_parked();
+    assert_eq!(app.windows().len(), 1);
+    let window = app.windows()[0];
+    app.update(|cx| {
+        window
+            .update(cx, |_, w, cx| {
+                let home = w.root::<Home>().unwrap().unwrap();
+                assert_eq!(home.read(cx).page, 6);
+            })
+            .unwrap();
+    });
+    for (command, expected) in [
+        (OPEN_MODELS, 4),
+        (OPEN_RECORDING, 11),
+        (OPEN_RECORDED, 11),
+        (OPEN_TODO, TODO_PAGE),
+        (OPEN_TODO_ITEM, TODO_PAGE),
+    ] {
+        assert_eq!(Home::requested_page(command).unwrap().0, expected);
+    }
+    assert!(Home::requested_page(0).is_none());
+}
+
+#[test]
 fn static_forms_do_not_replay_content_effects_on_return() {
     let mut app = TestAppContext::single();
     app.update(|cx| {

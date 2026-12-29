@@ -56,24 +56,41 @@ pub(super) fn open(cx: &mut App) -> gpui::Task<()> {
         cx.quit();
         return gpui::Task::ready(());
     };
-    let area = display.visible_bounds().size;
-    let display_id = Some(display.id());
-    let fit = |(width, height): (u16, u16)| {
-        size(px(f32::from(width)).min(area.width), px(f32::from(height)).min(area.height))
-    };
-    let preferred = home_window_size().filter(valid_home_size).unwrap_or((1024, 730));
-    let bounds = Bounds::centered(display_id, fit(preferred), cx);
-    let opening = cx.open_window(
-        WindowOptions {
-            display_id,
-            window_bounds: Some(WindowBounds::Windowed(bounds)),
-            window_min_size: Some(fit(MIN_HOME)),
-            titlebar: window_frame::custom_titlebar(NAME),
-            ..Default::default()
-        },
-        |w, cx| cx.new(|cx| Home::new(w, cx)),
-    );
+    // Windows can show the HWND before GPUI builds its root. Resolve the
+    // saved values first, without keeping the UI thread or a blank HWND busy.
+    let preferences = cx.background_spawn(async {
+        let preferred = home_window_size().filter(valid_home_size).unwrap_or((1024, 730));
+        (preferred, Initial::prepare())
+    });
+    open_when_ready(cx, display, preferences, Home::new)
+}
+
+fn open_when_ready<T: 'static>(
+    cx: &mut App,
+    display: Rc<dyn gpui::PlatformDisplay>,
+    preferences: gpui::Task<((u16, u16), T)>,
+    build: impl FnOnce(&mut Window, &mut Context<Home>, T) -> Home + 'static,
+) -> gpui::Task<()> {
     cx.spawn(async move |cx| {
+        let (preferred, prepare) = preferences.await;
+        let opening = cx.update(|cx| {
+            let area = display.visible_bounds().size;
+            let display_id = Some(display.id());
+            let fit = |(width, height): (u16, u16)| {
+                size(px(f32::from(width)).min(area.width), px(f32::from(height)).min(area.height))
+            };
+            let bounds = Bounds::centered(display_id, fit(preferred), cx);
+            cx.open_window(
+                WindowOptions {
+                    display_id,
+                    window_bounds: Some(WindowBounds::Windowed(bounds)),
+                    window_min_size: Some(fit(MIN_HOME)),
+                    titlebar: window_frame::custom_titlebar(NAME),
+                    ..Default::default()
+                },
+                move |w, cx| cx.new(|cx| build(w, cx, prepare)),
+            )
+        });
         if opening.await.is_ok() {
             cx.update(|cx| cx.activate(true));
         } else {
@@ -229,6 +246,29 @@ struct Initial {
     keep_shots: bool,
     favorites: Favorites,
     manual_selection: toolbar::Manual,
+}
+
+impl Initial {
+    // Each open gets a fresh snapshot. The returned closure only creates
+    // window-bound fields, listeners and focus handles on the UI thread.
+    fn prepare() -> impl FnOnce(&mut Window, &mut Context<Home>) -> Self + Send + 'static {
+        let favorites = Favorites::load();
+        let general = general::General::prepare();
+        let capture = capture::CaptureForm::prepare();
+        let folders = [Folder::Export, Folder::History].map(output::Output::prepare);
+        let double_copy = highlighter_host::settings::enabled(highlighter_host::settings::DOUBLE_COPY);
+        let keep_shots = gallery::enabled();
+        let manual_selection = toolbar::Manual::default();
+        move |w, cx| Self {
+            favorites,
+            general: general(w, cx),
+            capture_form: capture(w, cx),
+            folders: folders.map(|attach| attach(w, cx)),
+            double_copy,
+            keep_shots,
+            manual_selection,
+        }
+    }
 }
 
 struct Home {
@@ -545,7 +585,11 @@ pub(crate) fn title(text: &'static str) -> Div {
         .child(heading)
 }
 impl Home {
-    fn new(w: &mut Window, cx: &mut Context<Self>) -> Self {
+    fn new(
+        w: &mut Window,
+        cx: &mut Context<Self>,
+        prepare: impl FnOnce(&mut Window, &mut Context<Self>) -> Initial,
+    ) -> Self {
         crate::window_frame::install(w, cx, None);
         crate::window_frame::on_resized(w, remember_size);
         if let Some(hwnd) = handle(w) {
@@ -627,15 +671,7 @@ impl Home {
             cx.notify();
         })
         .detach();
-        let initial = Initial {
-            favorites: Favorites::load(),
-            general: general::General::new(w, cx),
-            capture_form: capture::CaptureForm::new(w, cx),
-            folders: [Folder::Export, Folder::History].map(|kind| output::Output::new(kind, w, cx)),
-            double_copy: highlighter_host::settings::enabled(highlighter_host::settings::DOUBLE_COPY),
-            keep_shots: gallery::enabled(),
-            manual_selection: toolbar::Manual::default(),
-        };
+        let initial = prepare(w, cx);
         let mut home = Self::assemble(initial, search, focus, w, cx);
         home.refresh(w, cx);
         home.load_skin(w, cx);
@@ -851,8 +887,7 @@ impl Home {
         };
         cx.notify();
     }
-    fn open_requested_page(&mut self, w: &mut Window, cx: &mut Context<Self>) {
-        let route = Self::request(w, TAKE_ROUTE);
+    fn requested_page(route: usize) -> Option<(usize, Option<&'static str>)> {
         let message = highlighter_host::settings::data::result_message(route);
         let page = match route {
             OPEN_MODELS => 4,
@@ -861,8 +896,13 @@ impl Home {
             OPEN_RECORDING | OPEN_RECORDED => 11,
             _ if highlighter_host::settings::data::is_reset_result(route) => DIAGNOSTICS_PAGE,
             _ if message.is_some() => 8,
-            _ => return,
+            _ => return None,
         };
+        Some((page, message))
+    }
+    fn open_requested_page(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        let route = Self::request(w, TAKE_ROUTE);
+        let Some((page, message)) = Self::requested_page(route) else { return };
         self.navigate(page, 0, w, cx);
         if self.page != page { return; }
         if page == TODO_PAGE && let (Some(hwnd), Some(page)) = (handle(w), &self.todo) {

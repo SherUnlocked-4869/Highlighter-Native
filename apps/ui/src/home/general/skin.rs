@@ -71,35 +71,38 @@ impl Skin {
         }
     }
 
-    pub(super) fn new(w: &mut Window, cx: &mut Context<Home>) -> Self {
+    pub(super) fn prepare() -> impl FnOnce(&mut Window, &mut Context<Home>) -> Self {
         let result = settings::path();
         let error = result.as_ref().err().copied();
         let saved = result.unwrap_or_default();
-        let field = input::field(cx, w, PATH, r"D:\Pictures\skin.jpg", 0, saved.clone());
-        field.update(cx, |field, _| field.compact = true);
-        cx.on_blur(&field.focus_handle(cx), w, |home, w, cx| {
-            let entry = home.general.skin.field.read(cx);
-            if !entry.composing() {
-                let value = entry.query().trim().trim_matches('"').to_owned();
-                home.set_skin_path(value, w, cx);
+        let opacity = settings::opacity();
+        move |w, cx| {
+            let field = input::field(cx, w, PATH, r"D:\Pictures\skin.jpg", 0, saved.clone());
+            field.update(cx, |field, _| field.compact = true);
+            cx.on_blur(&field.focus_handle(cx), w, |home, w, cx| {
+                let entry = home.general.skin.field.read(cx);
+                if !entry.composing() {
+                    let value = entry.query().trim().trim_matches('"').to_owned();
+                    home.set_skin_path(value, w, cx);
+                }
+            })
+            .detach();
+            cx.on_release(|home, cx| {
+                if let Some(image) = home.general.skin.image.take() {
+                    cx.drop_image(image, None);
+                }
+            })
+            .detach();
+            Self {
+                field,
+                requested: saved.clone(),
+                saved,
+                error,
+                opacity,
+                image: None,
+                loading: false,
+                picking: false,
             }
-        })
-        .detach();
-        cx.on_release(|home, cx| {
-            if let Some(image) = home.general.skin.image.take() {
-                cx.drop_image(image, None);
-            }
-        })
-        .detach();
-        Self {
-            field,
-            requested: saved.clone(),
-            saved,
-            error,
-            opacity: settings::opacity(),
-            image: None,
-            loading: false,
-            picking: false,
         }
     }
 
