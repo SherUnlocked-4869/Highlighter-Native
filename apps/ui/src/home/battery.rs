@@ -10,10 +10,13 @@ const READ_BUDGET: Duration = Duration::from_millis(1200);
 const DISPLAY_LIMIT: Duration = Duration::from_millis(1500);
 
 mod readings;
+#[cfg(all(test, todo_view_tests))]
+mod fixture;
 use readings::{Reading, Readings, State};
 
 pub(super) struct Page {
     readings: Readings,
+    order: Vec<(Kind, String)>,
     timeout: Option<gpui::Task<()>>,
     expiry: Option<gpui::Task<()>>,
     refresh: FocusHandle,
@@ -23,6 +26,7 @@ impl Page {
     pub(super) fn new(cx: &mut Context<Self>) -> Self {
         Self {
             readings: Default::default(),
+            order: Vec::new(),
             timeout: None,
             expiry: None,
             refresh: cx.focus_handle().tab_index(0).tab_stop(true),
@@ -105,6 +109,26 @@ impl Page {
         }));
         cx.notify();
     }
+}
+
+// Readers complete out of order. Only reorder the already-merged presentation,
+// never the source batches or their priority. Identically labelled siblings
+// each keep one slot, and a disconnected device leaves no placeholder.
+fn keep_card_positions(order: &mut Vec<(Kind, String)>, rows: &mut [Reading<'_>]) {
+    let mut placed = 0;
+    for (kind, name) in order.iter() {
+        if let Some(relative) = rows[placed..].iter().position(|r| {
+            r.device.kind == *kind && r.device.name == *name
+        }) {
+            rows[placed..=placed + relative].rotate_right(1);
+            placed += 1;
+        }
+    }
+    if placed != order.len() {
+        order.clear();
+        placed = 0;
+    }
+    order.extend(rows[placed..].iter().map(|r| (r.device.kind, r.device.name.clone())));
 }
 
 fn label(kind: Kind) -> (&'static str, &'static str) {
@@ -295,8 +319,10 @@ fn card(index: usize, reading: Reading<'_>, compact: bool) -> Div {
         .line_height(px(18.))
         .child(name.clone())
         .tooltip(move |_, cx| cx.new(|_| crate::panel_chrome::Tooltip(name.clone().into())).into());
-    div()
-        .flex_none()
+    let card = div();
+    #[cfg(all(test, todo_view_tests))]
+    let card = card.debug_selector(|| format!("battery-card-{}", device.name));
+    card.flex_none()
         .w(px(if compact { 116. } else { 132. }))
         .max_w_full()
         .min_w_0()
@@ -310,8 +336,9 @@ fn card(index: usize, reading: Reading<'_>, compact: bool) -> Div {
         .flex_col()
         .items_center()
         .child(meter(device.level, reading.state, compact))
-        .child(caption)
-        .when_some(reading.success, |v,(sample,[hh,mm,ss])| {
+        // A second line and the timestamp may arrive after the first batch.
+        .child(div().w_full().h(px(36.)).flex().items_center().child(caption))
+        .child(div().h(px(16.)).when_some(reading.success, |v,(sample,[hh,mm,ss])| {
             v.child(note(format!("{hh:02}:{mm:02}:{ss:02}"))
                 .id(("battery-clock", index))
                 .text_size(px(11.))
@@ -322,7 +349,7 @@ fn card(index: usize, reading: Reading<'_>, compact: bool) -> Div {
                         "上次成功读取距今 {seconds} 秒", "Last successful reading {seconds} s ago", "上次成功讀取距今 {seconds} 秒"
                     ).into())).into()
                 }))
-        })
+        }))
         .child(
             div()
                 .mt_auto()
@@ -344,7 +371,8 @@ impl Render for Page {
         let reading = self.readings.reading;
         let compact = general::compact();
         let mut messages = Vec::new();
-        let devices = self.readings.rows(Instant::now());
+        let mut devices = self.readings.rows(Instant::now());
+        keep_card_positions(&mut self.order, &mut devices);
         for issue in self.readings.issues() {
             let message = match issue {
                 Issue::Incomplete => "部分外设未响应，请稍后刷新。",
@@ -365,6 +393,7 @@ impl Render for Page {
             false,
             !reading,
         )
+        .w(px(92.))
         .when(!reading, |v| {
             v.track_focus(&self.refresh)
                 .on_click(cx.listener(|this, _, _, cx| this.request(true, cx)))
