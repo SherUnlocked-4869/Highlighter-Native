@@ -1336,7 +1336,7 @@ impl Canvas {
                 if drawn && copy_label {
                     r.left = icon.right + px(5, dpi);
                     r.right -= px(7, dpi);
-                    text.draw(r, &wide(tr(label)), state.ink, CENTER);
+                    text.caption(text::Caption::Copy, r, tr(label), state.ink);
                 } else if !drawn {
                     let short = wide(&tr(label).chars().take(2).collect::<String>());
                     text.draw(r, &short, state.ink, CENTER);

@@ -173,7 +173,7 @@ pub(super) fn paint(c: &Canvas, dc: HDC, text: &Text) {
         }
         area.left = mark.right + px(4);
         area.right -= px(6);
-        text.draw(area, &wide(tr("本次不存历史")), state.ink, CENTER);
+        text.caption(text::Caption::History, area, tr("本次不存历史"), state.ink);
         if let Some(body) = hint {
             let label = if hovered && e.skip_history_locked && !e.skip_history {
                 "历史已关闭，勾选可跳过复制后自动保存"
