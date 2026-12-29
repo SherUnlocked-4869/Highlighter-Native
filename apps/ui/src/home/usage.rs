@@ -175,6 +175,8 @@ pub(super) struct Usage {
     price_editing: Option<usize>,
     price_origin: Option<husage::PriceVersion>,
     price_removal: Option<husage::PriceVersion>,
+    price_cancel_focus: FocusHandle,
+    price_delete_return: Option<usize>,
     price_errors: PriceErrors,
     price_model: Entity<input::TextInput>,
     price_effective: Entity<input::TextInput>,
@@ -263,6 +265,8 @@ impl Usage {
             scroll: gpui::ScrollHandle::new(), hit: None, prices: Vec::new(), snapshots: Vec::new(), import_text: None,
             import_preview: None, import_error: None, price_editing: None,
             price_origin: None, price_removal: None, price_errors: PriceErrors::default(),
+            price_cancel_focus: cx.focus_handle().tab_index(0).tab_stop(true),
+            price_delete_return: None,
             price_model, price_effective, price_input, price_cached, price_write, price_output,
         }
     }

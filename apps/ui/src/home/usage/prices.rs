@@ -167,6 +167,33 @@ impl Usage {
             .children(self.price_notice())
     }
 
+    pub(super) fn ask_price_removal(
+        &mut self,
+        target: husage::PriceVersion,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.price_receipt.clear();
+        self.price_save_error = None;
+        self.price_removal = Some(target);
+        self.price_delete_return = None;
+        w.focus(&self.price_cancel_focus, cx);
+        cx.notify();
+    }
+
+    fn cancel_price_removal(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        let Some(target) = self.price_removal.take() else {
+            return;
+        };
+        if self.price_editing.is_some() {
+            w.focus(&self.price_input.focus_handle(cx), cx);
+        } else {
+            self.price_delete_return = self.prices.iter().position(|row| row == &target);
+            w.focus(&self.price_cancel_focus, cx);
+        }
+        cx.notify();
+    }
+
     fn removal_prompt(&self, row: &husage::PriceVersion, cx: &Context<Self>) -> Div {
         let target = row.clone();
         let enabled = !self.jobs.busy();
@@ -177,6 +204,15 @@ impl Usage {
             .p(px(8.))
             .rounded(general::edge(6.))
             .bg(gpui::rgb(general::colors().danger_soft))
+            .capture_key_down(cx.listener(|this, event: &KeyDownEvent, w, cx| {
+                match event.keystroke.key.as_str() {
+                    "escape" => this.cancel_price_removal(w, cx),
+                    "enter" | "space" if event.is_held => {}
+                    _ => return,
+                }
+                w.prevent_default();
+                cx.stop_propagation();
+            }))
             .child(
                 div()
                     .flex_1()
@@ -191,6 +227,15 @@ impl Usage {
             )
             .child(div().flex_none().child(effective(row)))
             .child(
+                button("price-remove-cancel", tr("取消").into(), false, true)
+                    .track_focus(&self.price_cancel_focus)
+                    .on_click(cx.listener(|this, event: &gpui::ClickEvent, w, cx| {
+                        if event.click_count() <= 1 {
+                            this.cancel_price_removal(w, cx);
+                        }
+                    })),
+            )
+            .child(
                 button(
                     "price-remove-confirm",
                     pick("确认删除", "Confirm deletion", "確認刪除").into(),
@@ -199,8 +244,13 @@ impl Usage {
                 )
                 .text_color(gpui::rgb(general::colors().danger))
                 .when(enabled, |d| {
-                    d.on_click(cx.listener(move |this, _, _, cx| {
-                        if this.jobs.busy() || this.price_removal.as_ref() != Some(&target) {
+                    d.on_click(cx.listener(move |this, event: &gpui::ClickEvent, _, cx| {
+                        // The first click replaced a row in place. A second
+                        // click at that point must not authorize a deletion.
+                        if event.click_count() > 1
+                            || this.jobs.busy()
+                            || this.price_removal.as_ref() != Some(&target)
+                        {
                             return;
                         }
                         this.price_removal = None;
@@ -214,20 +264,6 @@ impl Usage {
                         this.commit_prices(next, cx);
                     }))
                 }),
-            )
-            .child(
-                button("price-remove-cancel", tr("取消").into(), false, enabled).when(
-                    enabled,
-                    |d| {
-                        d.on_click(cx.listener(|this, _, w, cx| {
-                            this.price_removal = None;
-                            if this.price_editing.is_some() {
-                                w.focus(&this.price_input.focus_handle(cx), cx);
-                            }
-                            cx.notify();
-                        }))
-                    },
-                ),
             )
     }
 
@@ -253,18 +289,20 @@ impl Usage {
                     enabled,
                     |d| {
                         d.text_color(gpui::rgb(general::colors().danger))
-                            .on_click(cx.listener(move |this, _, _, cx| {
+                            .when(self.price_delete_return == Some(i), |d| {
+                                d.track_focus(&self.price_cancel_focus)
+                            })
+                            .on_click(cx.listener(move |this, event: &gpui::ClickEvent, w, cx| {
                                 cx.stop_propagation();
-                                if this.jobs.busy()
+                                if event.click_count() > 1
+                                    || this.jobs.busy()
                                     || this.price_editing.is_some()
+                                    || this.price_removal.is_some()
                                     || this.prices.get(i) != Some(&target)
                                 {
                                     return;
                                 }
-                                this.price_receipt.clear();
-                                this.price_save_error = None;
-                                this.price_removal = Some(target.clone());
-                                cx.notify();
+                                this.ask_price_removal(target.clone(), w, cx);
                             }))
                     },
                 ),

@@ -1037,7 +1037,7 @@ impl Usage {
     }
 
     fn save_price_form(&mut self, w: &mut Window, cx: &mut Context<Self>) {
-        if self.jobs.busy() { return; }
+        if self.jobs.busy() || self.price_removal.is_some() { return; }
         let Some(editing) = self.price_editing else { return; };
         if let Some(original) = &self.price_origin && self.prices.get(editing) != Some(original) {
             self.price_save_error = Some(Self::price_conflict());
@@ -1049,8 +1049,7 @@ impl Usage {
         let effective = self.price_effective.read(cx).query().trim().to_owned();
         let blank = [&self.price_input, &self.price_cached, &self.price_output].iter().all(|f| f.read(cx).query().trim().is_empty());
         if blank && let Some(original) = &self.price_origin {
-            self.price_removal = Some(original.clone());
-            cx.notify();
+            self.ask_price_removal(original.clone(), w, cx);
             return;
         }
         let mut errors = PriceErrors::default();
