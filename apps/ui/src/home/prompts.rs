@@ -22,7 +22,13 @@ pub(super) struct Prompts {
 }
 impl Prompts {
     pub(super) fn new(w: &mut Window, cx: &mut Context<Home>) -> Self {
-        let settings = ai::toolbar();
+        Self::from_settings(w, cx, ai::toolbar(), Self::load_efforts(), ai::transcript::enabled())
+    }
+
+    pub(super) fn from_settings(
+        w: &mut Window, cx: &mut Context<Home>, settings: Result<ai::Toolbar, String>,
+        efforts: Option<Menus>, persist: bool,
+    ) -> Self {
         let mut field = |label, index, content| {
             let field = input::field(cx, w, label, "", index, content);
             field.update(cx, |v, _| v.multiline(4));
@@ -63,7 +69,7 @@ impl Prompts {
             })
             .unwrap_or_default();
         Self {
-            efforts: Self::load_efforts(),
+            efforts,
             custom,
             scroll: gpui::ScrollHandle::new(),
             settings,
@@ -71,7 +77,7 @@ impl Prompts {
             image_translate,
             explain,
             engine: None,
-            persist: ai::transcript::enabled(),
+            persist,
             notice: None,
         }
     }

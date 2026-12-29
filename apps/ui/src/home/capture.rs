@@ -32,6 +32,16 @@ const PRIVACY_FIELDS: [(&str, PrivacyField); 6] = [
 ];
 
 impl CaptureForm {
+    #[cfg(all(test, todo_view_tests))]
+    pub(super) fn synthetic(w: &mut Window, cx: &mut Context<Home>) -> Self {
+        Self {
+            fields: NAMES.map(|name| super::fixture::compact_field(cx, w, name, "")),
+            ocr: ocr::Settings::synthetic(w, cx),
+            date: false, shutter: false, cursor: false, auto_save: false, simple_toolbar: true,
+            pins: Default::default(), serial: false, privacy: Default::default(), pin_step: 10,
+        }
+    }
+
     pub(super) fn new(w: &mut Window, cx: &mut Context<Home>) -> Self {
         let mark = Watermark::read();
         let hints = ["Highlighter_{date}_{time}", "输入水印文字", "0–100"];

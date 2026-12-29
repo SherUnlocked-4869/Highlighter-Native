@@ -350,6 +350,7 @@ impl Home {
             }
         }
         div()
+            .debug_selector(|| "home-nav".into())
             .w(px(width))
             .h_full()
             .flex_none()

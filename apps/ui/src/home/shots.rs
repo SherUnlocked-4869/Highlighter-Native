@@ -266,7 +266,7 @@ impl Gallery {
 
     // Build the page independently of native notifications, preferences and
     // the first disk scan. TestPlatform supplies only in-memory inputs here.
-    fn empty(
+    pub(super) fn empty(
         w: &mut Window,
         cx: &mut Context<Self>,
         resume: Option<Bookmark>,

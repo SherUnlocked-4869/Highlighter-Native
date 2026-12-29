@@ -6,6 +6,7 @@ publish.workspace = true
 license-file.workspace = true
 
 [features]
+ui-test-fixtures = []
 selection-timing = ["windows-sys/Win32_System_Performance", "windows-sys/Win32_System_Diagnostics_Debug"]
 
 [dependencies]

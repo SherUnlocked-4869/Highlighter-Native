@@ -35,7 +35,10 @@ impl Controls {
         }
     }
     pub(super) fn new(w: &mut Window, cx: &mut Context<Home>) -> Option<Box<Self>> {
-        let policy = ClipboardPolicy::load().ok()?;
+        ClipboardPolicy::load().ok().map(|policy| Self::from_policy(w, cx, policy))
+    }
+
+    pub(super) fn from_policy(w: &mut Window, cx: &mut Context<Home>, policy: ClipboardPolicy) -> Box<Self> {
         let limits = policy.limits;
         let storage = policy.storage;
         let sizes = [
@@ -74,7 +77,7 @@ impl Controls {
             })
             .detach();
         }
-        Some(Box::new(Self {
+        Box::new(Self {
             limit,
             days,
             budgets,
@@ -90,7 +93,7 @@ impl Controls {
             pending: None,
             rail: controls::RangeSlider::new("降低数量上限预览", 100, 5000),
             dragging: false,
-        }))
+        })
     }
     fn policy(&self, options: u32, cx: &App) -> Result<ClipboardPolicy, &'static str> {
         let field = self.excluded.read(cx);

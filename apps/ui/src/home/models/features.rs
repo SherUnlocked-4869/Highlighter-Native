@@ -137,6 +137,15 @@ pub(super) fn labels() -> Result<Vec<(String, Caption)>, String> {
 }
 
 impl Models {
+    #[cfg(all(test, todo_view_tests))]
+    pub(in crate::home) fn synthetic_features(&mut self, enabled: bool) {
+        self.features = enabled.then(|| Features {
+            providers: self.saved.providers.clone(),
+            rows: self.saved.assignments.clone(),
+            labels: builtins(),
+        });
+    }
+
     pub(super) fn open_features(&mut self, cx: &App) -> Result<(), String> {
         let providers = self.providers(cx)?;
         let mut previous = self

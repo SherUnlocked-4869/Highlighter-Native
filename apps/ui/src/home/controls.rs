@@ -79,7 +79,7 @@ pub(crate) fn segment(
         .cursor_pointer()
         .child(label);
     #[cfg(all(test, todo_view_tests))]
-    let button = button.debug_selector(|| selector);
+    let button = super::fixture::track(button.debug_selector(|| selector.clone()), selector);
     motion::interactive(button, gpui::rgb(ink), general::edge(6.))
 }
 

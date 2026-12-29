@@ -185,6 +185,18 @@ pub(super) struct Usage {
 }
 
 impl Usage {
+    #[cfg(all(test, todo_view_tests))]
+    pub(super) fn synthetic_dashboard(&mut self, enabled: bool) {
+        self.enabled = enabled;
+        self.loaded = true;
+        self.summary = Some(Default::default());
+        self.pricing_open = true;
+        self.prices = vec![husage::PriceVersion {
+            model: "synthetic-long-model-".repeat(10),
+            input: 1.5, output: 3., ..Default::default()
+        }];
+    }
+
     pub(super) fn new(w: &mut Window, cx: &mut Context<Self>) -> Self {
         let custom_from = input::field(cx, w, "开始日期", "YYYY-MM-DD", 10, String::new());
         custom_from.update(cx, |field, _| field.compact = true);

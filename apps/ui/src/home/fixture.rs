@@ -1,0 +1,320 @@
+//! Render the actual main window with in-memory inputs. Do not call Home::new,
+//! navigate, show or refresh here. Those are native integration boundaries.
+use super::*;
+use gpui::{TestAppContext, VisualTestContext};
+use highlighter_host::recording as record;
+use highlighter_host::settings::search::default_settings;
+use platform_win::locale::{Language, with_test_language};
+use std::cell::RefCell;
+
+type Rect = Bounds<gpui::Pixels>;
+thread_local! {
+    static CONTROLS: RefCell<Option<Vec<(String, Rect)>>> = const { RefCell::new(None) };
+    static WRAPPED: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
+}
+
+pub(super) fn measure_label(button: Div, name: String) -> Div {
+    if !CONTROLS.with_borrow(Option::is_some) {
+        return button;
+    }
+    button.on_children_prepainted(move |children, _, _| {
+        // track() places the measuring canvas directly after the label.
+        if let [text, area, ..] = children.as_slice()
+            && text.size.width > px(0.)
+            && (text.size.height > area.size.height + px(1.)
+                || text.left() + px(1.) < area.left()
+                || text.right() > area.right() + px(1.))
+        {
+            WRAPPED
+                .with_borrow_mut(|lines| lines.push(format!("{name} text {text:?} in {area:?}")));
+        }
+    })
+}
+
+/// The absolute canvas occupies no space. Record every instance, including
+/// repeated IDs within list rows, on the synthetic window only.
+pub(super) fn track(button: Stateful<Div>, name: String) -> Stateful<Div> {
+    if !CONTROLS.with_borrow(Option::is_some) {
+        return button;
+    }
+    button.child(
+        gpui::canvas(
+            move |bounds, _, _| {
+                CONTROLS.with_borrow_mut(|items| {
+                    if let Some(items) = items {
+                        items.push((name.clone(), bounds));
+                    }
+                });
+            },
+            |_, _, _, _| {},
+        )
+        .absolute()
+        .top_0()
+        .left_0()
+        .size_full(),
+    )
+}
+
+pub(super) fn compact_field(
+    cx: &mut App,
+    w: &mut Window,
+    name: &'static str,
+    value: &str,
+) -> Entity<input::TextInput> {
+    let field = input::field(cx, w, name, "", 0, value.to_owned());
+    field.update(cx, |field, _| field.compact = true);
+    field
+}
+
+fn sample(w: &mut Window, cx: &mut Context<Home>) -> Home {
+    let search = input::field(cx, w, "搜索功能或设置", "搜索功能或设置", 1, String::new());
+    search.update(cx, |field, _| field.compact = true);
+    let initial = Initial {
+        favorites: Favorites::default(),
+        general: general::General::synthetic(w, cx),
+        capture_form: capture::CaptureForm::synthetic(w, cx),
+        folders: [Folder::Export, Folder::History]
+            .map(|kind| output::Output::synthetic(kind, w, cx)),
+        mask: compact_field(cx, w, "截图选区遮罩", "rgba(0,0,0,.46)"),
+        shot_limit: compact_field(cx, w, "历史数量上限", "100"),
+        double_copy: true,
+        keep_shots: true,
+        manual_selection: toolbar::Manual::synthetic(),
+    };
+    let mut home = Home::assemble(initial, search, cx.focus_handle(), w, cx);
+    home.states = 64;
+    home.keys.fill(1 << 33);
+    home.rail_model = chrome::RailModel::Read(Some("synthetic model ".repeat(20)));
+    home.prompts = Some(prompts::Prompts::from_settings(
+        w,
+        cx,
+        Ok(Default::default()),
+        None,
+        false,
+    ));
+    home.clips = Some(history::Controls::from_policy(
+        w,
+        cx,
+        ClipboardPolicy {
+            options: 0,
+            limits: Default::default(),
+            storage: Default::default(),
+            excluded: Vec::new(),
+        },
+    ));
+    home.synthetic_bridge(w, cx);
+    let owner = cx.weak_entity();
+    home.about =
+        Some(cx.new(|cx| about::Page::from_source(w, cx, owner.clone(), Ok(String::new()))));
+    home.local_search =
+        Some(cx.new(|cx| local_search::Page::from_settings(w, cx, owner, default_settings())));
+    home.models = Some(cx.new(|cx| models::Models::from_settings(w, cx, Ok(Default::default()))));
+    home.video_page =
+        Some(cx.new(|cx| {
+            recording::Page::with_settings(w, cx, std::ptr::null_mut(), Default::default())
+        }));
+    home.shots = Some(cx.new(|cx| {
+        let query = compact_field(cx, w, "搜索截图", "");
+        shots::Gallery::empty(w, cx, None, query, 0)
+    }));
+    home.battery = Some(cx.new(battery::Page::new));
+    home.usage = Some(cx.new(|cx| usage::Usage::new(w, cx)));
+    home.todo = Some(cx.new(|cx| todo::Page::new(w, cx)));
+    w.focus(&home.focus, cx);
+    home
+}
+
+fn bounds(cx: &mut VisualTestContext, name: &'static str) -> Bounds<gpui::Pixels> {
+    cx.debug_bounds(name)
+        .unwrap_or_else(|| panic!("missing {name}"))
+}
+
+#[test]
+fn every_page_fits_between_caption_navigation_and_status() {
+    let mut issues = std::collections::BTreeSet::new();
+    for language in Language::ALL {
+        with_test_language(language, || check_pages(language, &mut issues));
+    }
+    assert!(
+        issues.is_empty(),
+        "{}",
+        issues.into_iter().collect::<Vec<_>>().join("\n")
+    );
+}
+
+fn check_pages(language: Language, issues: &mut std::collections::BTreeSet<String>) {
+    #[derive(Clone, Copy)]
+    enum State {
+        Default,
+        Dashboard,
+        Recording(u8),
+    }
+    let mut app = TestAppContext::single();
+    app.update(|cx| {
+        input::bind(cx);
+        cx.set_reduce_motion(true);
+    });
+    let (home, cx) = app.add_window_view(sample);
+    let routes: Vec<_> = navigation::pages()
+        .chain([
+            (Route(0, 1), "桌面工具"),
+            (Route(0, FAVORITES_TAB), "常用"),
+            (Route(4, 1), "功能模型"),
+        ])
+        .map(|(route, label)| (route, label, State::Default))
+        .chain([
+            (Route(9, 0), "用量报表", State::Dashboard),
+            (
+                Route(11, 0),
+                "准备中",
+                State::Recording(record::PHASE_STARTING),
+            ),
+            (
+                Route(11, 0),
+                "录制中",
+                State::Recording(record::PHASE_RECORDING),
+            ),
+            (
+                Route(11, 0),
+                "已暂停",
+                State::Recording(record::PHASE_PAUSED),
+            ),
+            (
+                Route(11, 0),
+                "正在停止",
+                State::Recording(record::PHASE_STOPPING),
+            ),
+        ])
+        .collect();
+    assert_eq!(routes.len(), 28);
+    for (width, height) in [
+        (680., 450.),
+        (799., 600.),
+        (800., 450.),
+        (959., 620.),
+        (960., 620.),
+        (1024., 730.),
+        (1440., 900.),
+    ] {
+        cx.simulate_resize(size(px(width), px(height)));
+        let rail = navigation::sidebar_width(width);
+        for compact in [false, true] {
+            for &(Route(page, tab), label, state) in &routes {
+                CONTROLS.set(Some(Vec::new()));
+                cx.update(|_, cx| {
+                    home.update(cx, |home, cx| {
+                        home.page = page;
+                        home.tab = tab;
+                        if page == 4 {
+                            home.models.as_ref().unwrap().update(cx, |m, cx| {
+                                m.synthetic_features(tab == 1);
+                                cx.notify();
+                            });
+                        }
+                        if page == 9 {
+                            home.usage.as_ref().unwrap().update(cx, |u, cx| {
+                                u.synthetic_dashboard(matches!(state, State::Dashboard));
+                                cx.notify();
+                            });
+                        }
+                        if page == 11 {
+                            let phase = match state {
+                                State::Recording(phase) => phase,
+                                _ => record::PHASE_IDLE,
+                            };
+                            home.video_page.as_ref().unwrap().update(cx, |v, cx| {
+                                v.synthetic_phase(phase);
+                                cx.notify();
+                            });
+                        }
+                        home.general.appearance.compact = compact;
+                        home.general.appearance.theme = if home.general.appearance.compact {
+                            2
+                        } else {
+                            1
+                        };
+                        cx.notify();
+                    })
+                });
+                cx.run_until_parked();
+                let controls = CONTROLS.take().unwrap();
+                if page == 11 {
+                    let expected = match state {
+                        State::Recording(record::PHASE_STOPPING) => "record-stopping",
+                        State::Recording(_) => "record-stop",
+                        _ => "record-start",
+                    };
+                    assert!(
+                        controls.iter().any(|(name, _)| name == expected),
+                        "missing {expected}"
+                    );
+                }
+                for issue in WRAPPED.take() {
+                    issues.insert(format!("{language:?} {label} {width} {issue}"));
+                }
+                let title = bounds(cx, "home-titlebar");
+                let pane = bounds(cx, "home-pane");
+                let body = bounds(cx, "home-page");
+                for (i, (name, rect)) in controls.iter().enumerate() {
+                    if rect.top() < body.top() {
+                        continue;
+                    }
+                    if rect.left() < body.left()
+                        || rect.right() > body.right()
+                        || rect.size.width <= px(5.)
+                        || rect.size.height <= px(5.)
+                    {
+                        issues.insert(format!(
+                            "{language:?} {label} {width} {name} {rect:?} in {body:?}"
+                        ));
+                    }
+                    for (other, b) in &controls[..i] {
+                        if name == other && rect == b {
+                            continue;
+                        }
+                        let overlap = rect.intersect(b);
+                        if overlap.size.width > px(1.) && overlap.size.height > px(1.) {
+                            issues.insert(format!("{language:?} {label} {width} {name} {rect:?} overlaps {other} {b:?}"));
+                        }
+                    }
+                }
+                assert!(
+                    pane.left() >= px(rail) && pane.right() <= px(width),
+                    "{label} {width} {pane:?}"
+                );
+                assert_eq!(title.bottom(), pane.top(), "{label} {width}");
+                assert!(
+                    body.left() >= pane.left() && body.right() <= pane.right(),
+                    "{label} {width} {body:?} in {pane:?}"
+                );
+                assert!(
+                    body.top() >= pane.top()
+                        && body.bottom() <= pane.bottom()
+                        && body.size.height > px(300.),
+                    "{label} {width} {body:?} in {pane:?}"
+                );
+                if rail > 0. {
+                    let nav = bounds(cx, "home-nav");
+                    assert_eq!(nav.size.width, px(rail));
+                    assert!(nav.right() <= pane.left());
+                }
+                if matches!(page, 0 | 3 | 4) && !(page == 3 && tab == 2) {
+                    let bar = bounds(cx, "home-status-rail");
+                    assert!(
+                        body.bottom() <= bar.top() && bar.bottom() <= pane.bottom(),
+                        "{label} {width}"
+                    );
+                }
+                cx.update(|_, cx| {
+                    if let Some(scroll) = home.read(cx).settings_scroll() {
+                        assert!(
+                            scroll.max_offset().x <= px(1.),
+                            "horizontal scroll in {label} at {width}: {:?}",
+                            scroll.max_offset()
+                        );
+                    }
+                });
+            }
+        }
+    }
+}

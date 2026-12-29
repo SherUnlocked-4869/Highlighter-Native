@@ -129,6 +129,16 @@ pub(super) struct Style {
 }
 
 impl Style {
+    #[cfg(all(test, todo_view_tests))]
+    pub(super) fn synthetic(w: &mut Window, cx: &mut Context<Home>) -> Self {
+        let field = input::field(cx, w, NAME, "", 0, String::new());
+        field.update(cx, |field, _| field.multiline(6));
+        Self {
+            field,
+            saved: String::new(), expanded: false, sheet: Sheet::default(), error: None,
+        }
+    }
+
     pub(super) fn new(w: &mut Window, cx: &mut Context<Home>) -> Self {
         let value = settings::css();
         let parsed = value.as_deref().map_err(|e| *e).and_then(Sheet::parse);

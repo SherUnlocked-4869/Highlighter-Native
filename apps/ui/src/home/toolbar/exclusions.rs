@@ -14,6 +14,13 @@ pub(in crate::home) struct Manual {
     error: Option<Error>,
 }
 
+#[cfg(all(test, todo_view_tests))]
+impl Manual {
+    pub(in crate::home) fn synthetic() -> Self {
+        Self { synced: true, list: Some(List::default()), expanded: false, pending: false, error: None }
+    }
+}
+
 impl Default for Manual {
     fn default() -> Self {
         let list = List::load().ok();

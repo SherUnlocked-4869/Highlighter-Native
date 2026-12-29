@@ -168,6 +168,7 @@ impl Home {
                 .child("Highlighter"))
         };
         div()
+            .debug_selector(|| "home-titlebar".into())
             .flex_none().flex().h(px(52.)).items_center()
             .child(start)
             .child(
@@ -273,6 +274,7 @@ impl Home {
             }
         };
         div()
+            .debug_selector(|| "home-status-rail".into())
             .flex_none()
             .w_full()
             .h(px(34.))

@@ -288,11 +288,17 @@ fn size_text(bytes: u64) -> String {
 }
 
 impl Page {
+    #[cfg(all(test, todo_view_tests))]
+    pub(super) fn synthetic_phase(&mut self, phase: u8) {
+        self.status = host_recording::Status { phase, ..idle_status() };
+        self.status_known = true;
+    }
+
     pub(super) fn new(w: &mut Window, cx: &mut Context<Self>, owner: HWND) -> Self {
         Self::with_settings(w, cx, owner, RecordingSettings::load())
     }
 
-    fn with_settings(
+    pub(super) fn with_settings(
         w: &mut Window,
         cx: &mut Context<Self>,
         owner: HWND,
@@ -1435,31 +1441,31 @@ impl Render for Page {
         let action = if stoppable {
             control("record-stop", stop_label, true)
                 .tab_index(0)
-                .w(px(92.))
+                .min_w(px(92.)).flex_none()
                 .on_click(cx.listener(|this, _, _, cx| this.stop_recording(cx)))
         } else if self.status.phase == host_recording::PHASE_STOPPING {
             action_button("record-stopping", tr("正在停止录制...").into(), false, false)
-                .w(px(118.))
+                .min_w(px(118.)).flex_none()
         } else if !target_ready || !self.status_known || self.recovering || self.application_prompt.is_some() || self.status_sync.command_pending() {
             action_button("record-start", tr(start_label).into(), true, false)
-                .w(px(112.))
+                .min_w(px(112.)).flex_none()
         } else {
             control("record-start", start_label, true)
                 .tab_index(0)
-                .w(px(112.))
+                .min_w(px(112.)).flex_none()
                 .on_click(cx.listener(|this, _, w, cx| this.start_recording(w, cx)))
         };
         let pause_action = match self.status.phase {
             host_recording::PHASE_RECORDING => Some(
                 control("record-pause", "暂停录制", false)
                     .tab_index(0)
-                    .w(px(92.))
+                    .min_w(px(92.)).flex_none()
                     .on_click(cx.listener(|this, _, _, cx| this.send_recording_command(RECORD_PAUSE, cx))),
             ),
             host_recording::PHASE_PAUSED if self.status.error_code == 0 => Some(
                 control("record-resume", "继续录制", true)
                     .tab_index(0)
-                    .w(px(92.))
+                    .min_w(px(92.)).flex_none()
                     .on_click(cx.listener(|this, _, _, cx| this.send_recording_command(RECORD_RESUME, cx))),
             ),
             _ => None,
@@ -1478,7 +1484,7 @@ impl Render for Page {
                 .child(
                     div()
                         .flex_1()
-                        .min_w_0()
+                        .min_w(px(140.))
                         .child(
                             page_heading(tr(if self.player.is_some() {
                                 "录制剪辑"

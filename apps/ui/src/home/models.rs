@@ -230,8 +230,12 @@ impl Models {
         cx.notify();
     }
     pub(super) fn new(w: &mut Window, cx: &mut Context<Self>) -> Self {
+        Self::from_settings(w, cx, ai::models())
+    }
+
+    pub(super) fn from_settings(w: &mut Window, cx: &mut Context<Self>, loaded: Result<ModelSettings, String>) -> Self {
         let picker = filter_popup::Picker::new(w, cx);
-        let (saved, load_error) = match ai::models() {
+        let (saved, load_error) = match loaded {
             Ok(settings) => (settings, None),
             Err(error) => (ModelSettings::default(), Some(error)),
         };

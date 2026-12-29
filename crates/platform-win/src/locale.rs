@@ -45,7 +45,28 @@ impl Language {
 
 static ACTIVE: AtomicU32 = AtomicU32::new(0);
 
+#[cfg(feature = "ui-test-fixtures")]
+thread_local! {
+    static SAMPLE: std::cell::Cell<Option<Language>> = const { std::cell::Cell::new(None) };
+}
+
+/// Exercise a translated view on the calling test thread without reading or
+/// changing Windows preferences. Restore the previous locale even on panic.
+#[cfg(feature = "ui-test-fixtures")]
+pub fn with_test_language<T>(language: Language, run: impl FnOnce() -> T) -> T {
+    struct Reset(Option<Language>);
+    impl Drop for Reset {
+        fn drop(&mut self) { SAMPLE.set(self.0); }
+    }
+    let _reset = Reset(SAMPLE.replace(Some(language)));
+    run()
+}
+
 pub fn current() -> Language {
+    #[cfg(feature = "ui-test-fixtures")]
+    if let Some(language) = SAMPLE.get() {
+        return language;
+    }
     Language::ALL[ACTIVE.load(Ordering::Relaxed) as usize]
 }
 

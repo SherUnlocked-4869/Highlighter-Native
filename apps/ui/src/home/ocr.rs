@@ -23,6 +23,17 @@ pub(super) struct Settings {
 }
 
 impl Settings {
+    #[cfg(all(test, todo_view_tests))]
+    pub(super) fn synthetic(w: &mut Window, cx: &mut Context<Home>) -> Self {
+        Self {
+            engine: Engine::Windows(Some(vec!["Test".into()])),
+            runtime: 0,
+            pending_hit: None,
+            confidence: super::fixture::compact_field(cx, w, "最低置信度", "0.7"),
+            after: AfterOcr::Show,
+        }
+    }
+
     pub(super) fn new(w: &mut Window, cx: &mut Context<Home>) -> Self {
         let confidence = input::field(cx, w, "最低置信度", "0–1", 0, String::new());
         confidence.update(cx, |field, _| field.compact = true);

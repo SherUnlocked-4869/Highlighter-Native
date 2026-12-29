@@ -66,7 +66,15 @@ impl Page {
         cx: &mut Context<Self>,
         home: gpui::WeakEntity<Home>,
     ) -> Self {
-        let settings = SearchSettings::load();
+        Self::from_settings(w, cx, home, SearchSettings::load())
+    }
+
+    pub(super) fn from_settings(
+        w: &mut Window,
+        cx: &mut Context<Self>,
+        home: gpui::WeakEntity<Home>,
+        settings: SearchSettings,
+    ) -> Self {
         let max_results = input::field(
             cx,
             w,

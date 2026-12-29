@@ -62,6 +62,15 @@ pub(super) struct Skin {
 }
 
 impl Skin {
+    #[cfg(all(test, todo_view_tests))]
+    pub(super) fn synthetic(w: &mut Window, cx: &mut Context<Home>) -> Self {
+        Self {
+            field: crate::home::fixture::compact_field(cx, w, PATH, ""),
+            saved: String::new(), requested: String::new(), image: None, opacity: 0,
+            error: None, loading: false, picking: false,
+        }
+    }
+
     pub(super) fn new(w: &mut Window, cx: &mut Context<Home>) -> Self {
         let result = settings::path();
         let error = result.as_ref().err().copied();

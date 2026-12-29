@@ -120,6 +120,8 @@ mod navigation;
 pub(crate) use navigation::sidebar_width as workspace_rail;
 use navigation::{Route, STARTUP_PAGE, PROXY_PAGE, DIAGNOSTICS_PAGE, TODO_PAGE};
 mod favorites;
+#[cfg(all(test, todo_view_tests))]
+mod fixture;
 use highlighter_host::settings::favorites::Favorites;
 const TABS: [&str; 4] = ["截图", "桌面工具", "快捷键", "常用"];
 const FAVORITES_TAB: usize = 3;
@@ -215,6 +217,19 @@ fn quick_commands() -> impl Iterator<Item = (usize, QuickCommand)> {
         .into_iter()
         .enumerate()
         .flat_map(|(tab, commands)| commands.iter().copied().map(move |command| (tab, command)))
+}
+
+// Keep preference reads and native startup separate from the view state.
+struct Initial {
+    general: general::General,
+    folders: [output::Output; 2],
+    capture_form: capture::CaptureForm,
+    mask: Entity<input::TextInput>,
+    shot_limit: Entity<input::TextInput>,
+    double_copy: bool,
+    keep_shots: bool,
+    favorites: Favorites,
+    manual_selection: toolbar::Manual,
 }
 
 struct Home {
@@ -382,7 +397,10 @@ pub(crate) fn action_button(
     let id = id.into();
     #[cfg(all(test, todo_view_tests))]
     let selector = id.to_string();
-    let button = div()
+    let button = div();
+    #[cfg(all(test, todo_view_tests))]
+    let button = fixture::measure_label(button, selector.clone());
+    let button = button
         .id(id)
         .role(Role::Button)
         .aria_label(text.clone())
@@ -396,7 +414,7 @@ pub(crate) fn action_button(
         .border_1()
         .child(text);
     #[cfg(all(test, todo_view_tests))]
-    let button = button.debug_selector(|| selector);
+    let button = fixture::track(button.debug_selector(|| selector.clone()), selector);
     if !enabled {
         return button.cursor_default().bg(gpui::rgb(t.raised)).text_color(rgb(0x637486))
             .border_color(rgb(0xe0e6ee));
@@ -460,7 +478,7 @@ impl gpui::RenderOnce for SwitchTrack {
 }
 
 fn switch(id: impl Into<gpui::ElementId>, name: &'static str, on: bool) -> Stateful<Div> {
-    div()
+    let switch = div()
         .id(id)
         .role(Role::Button)
         .aria_label(tr(name))
@@ -479,7 +497,10 @@ fn switch(id: impl Into<gpui::ElementId>, name: &'static str, on: bool) -> State
         .hover(|d| d.bg(rgb(0xe3edf7)))
         .active(|d| d.bg(gpui::rgb(general::colors().pressed)))
         .focus_visible(|d| d.border_color(rgb(0x20344a)))
-        .child(SwitchTrack(on))
+        .child(SwitchTrack(on));
+    #[cfg(all(test, todo_view_tests))]
+    let switch = fixture::track(switch, name.to_owned());
+    switch
 }
 
 fn size_label(n: u64) -> String {
@@ -643,6 +664,28 @@ impl Home {
             cx.notify();
         })
         .detach();
+        let initial = Initial {
+            favorites: Favorites::load(),
+            general: general::General::new(w, cx),
+            capture_form: capture::CaptureForm::new(w, cx),
+            folders: [Folder::Export, Folder::History].map(|kind| output::Output::new(kind, w, cx)),
+            mask,
+            double_copy: highlighter_host::settings::enabled(highlighter_host::settings::DOUBLE_COPY),
+            keep_shots: gallery::enabled(),
+            shot_limit,
+            manual_selection: toolbar::Manual::default(),
+        };
+        let mut home = Self::assemble(initial, search, focus, w, cx);
+        home.refresh(w, cx);
+        home.load_skin(w, cx);
+        home.open_requested_page(w, cx);
+        if home.current_route() == Route(0, FAVORITES_TAB) {
+            home.desktop_status(w, cx);
+        }
+        home
+    }
+
+    fn assemble(initial: Initial, search: Entity<input::TextInput>, focus: FocusHandle, w: &mut Window, cx: &mut Context<Self>) -> Self {
         cx.observe(&search, |this, input, cx| {
             let field = input.read(cx);
             if field.composing() {
@@ -656,24 +699,22 @@ impl Home {
             cx.notify();
         })
         .detach();
-        let favorites = Favorites::load();
+        let Initial { general, folders, capture_form, mask, shot_limit, double_copy, keep_shots, favorites, manual_selection } = initial;
         let quick_tab = if favorites.startup { FAVORITES_TAB } else { 0 };
-        let mut home = Self {
+        Self {
             states: 0,
             settings_sync: Default::default(),
             rail_model: chrome::RailModel::Idle,
-            general: general::General::new(w, cx),
+            general,
             picker: filter_popup::Picker::new(w, cx),
             system: system::System::default(),
-            capture_form: capture::CaptureForm::new(w, cx),
-            folders: [Folder::Export, Folder::History].map(|kind| output::Output::new(kind, w, cx)),
+            capture_form,
+            folders,
             mask,
-            double_copy: highlighter_host::settings::enabled(
-                highlighter_host::settings::DOUBLE_COPY,
-            ),
+            double_copy,
             shots: None,
             shots_mark: None,
-            keep_shots: gallery::enabled(),
+            keep_shots,
             shot_limit,
             results_scroll: gpui::ScrollHandle::new(),
             quick_tab,
@@ -705,7 +746,7 @@ impl Home {
             delay: None,
             delay_toast: None,
             toolbar: ToolbarSettings::default(),
-            manual_selection: toolbar::Manual::default(),
+            manual_selection,
             models: None,
             about: None,
             usage: None,
@@ -731,14 +772,7 @@ impl Home {
             key_labels: std::array::from_fn(|_| "未设置".into()),
             recording: None,
             message: None,
-        };
-        home.refresh(w, cx);
-        home.load_skin(w, cx);
-        home.open_requested_page(w, cx);
-        if home.current_route() == Route(0, FAVORITES_TAB) {
-            home.desktop_status(w, cx);
         }
-        home
     }
     pub(crate) fn request(w: &Window, cmd: usize) -> usize {
         let Some(window) = handle(w) else { return 0 };
@@ -1089,13 +1123,7 @@ impl Home {
             self.states & (1 << bit) != 0
         };
         self.spot(name, row())
-            .child(
-                div()
-                    .flex_1()
-                    .text_size(px(14.))
-                    .child(tr(name))
-                    .child(note(detail)),
-            )
+            .child(general::label(name, detail))
             .child(switch(("option", cmd), name, on).on_click(cx.listener(
                 move |this, _, w, cx| {
                     if cmd & CLIP_SETTINGS != 0 {
@@ -1161,6 +1189,7 @@ impl Render for Home {
         let surface = rgb(0xffffff);
         let mut page = div()
             .id(("page", self.page * 8 + self.tab))
+            .debug_selector(|| "home-page".into())
             .flex_1()
             .min_h_0()
             .w_full()
@@ -1228,7 +1257,7 @@ impl Render for Home {
             .child(
                 div().flex().flex_1().min_h_0().w_full().when(!editing, |d| d.pb(px(6.)))
                 .when(!editing && rail_width > 0., |d| d.child(self.sidebar(rail_width, cx)))
-                .child(div().flex_1().min_w_0().h_full().flex().flex_col()
+                .child(div().debug_selector(|| "home-pane".into()).flex_1().min_w_0().h_full().flex().flex_col()
                     .bg(self.general.surface(0xf7f9fc))
                     .when(!editing, |d| d.mr(px(6.)).when(rail_width == 0., |d| d.ml(px(6.)))
                         .rounded(general::workspace_radius()).border_1().border_color(rgb(0xd8e1eb))

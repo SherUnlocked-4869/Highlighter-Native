@@ -70,6 +70,7 @@ try {
     if ($Suite -in 'Shortcuts', 'All') { $filters += 'home::recorder::diagnostics::fixture::' }
     if ($Suite -in 'Controls', 'All') {
         $filters += 'home::controls::fixture::'
+        $filters += 'home::fixture::'
         $filters += 'home::delay::fixture::'
         $filters += 'home::usage::view::prices::fixture::'
         $filters += 'document::fixture::'

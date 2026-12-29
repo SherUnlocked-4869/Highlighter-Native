@@ -102,6 +102,16 @@ impl System {
 }
 
 impl Home {
+    #[cfg(all(test, todo_view_tests))]
+    pub(in crate::home) fn synthetic_bridge(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        self.system.bridge = Some(Form {
+            saved: Config::default(),
+            port: input::field(cx, w, PORT, "", 0, "8080".into()),
+            base: input::field(cx, w, BASE, "", 0, "https://example.invalid".into()),
+            status: None, busy: false, refresh: false, error: None,
+        });
+    }
+
     fn ensure_bridge(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         if self.system.bridge.is_none() {
             self.system.bridge = Some(Form::new(w, cx));

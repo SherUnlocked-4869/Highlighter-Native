@@ -33,6 +33,14 @@ pub(super) struct Output {
 }
 
 impl Output {
+    #[cfg(all(test, todo_view_tests))]
+    pub(super) fn synthetic(kind: Folder, w: &mut Window, cx: &mut Context<Home>) -> Self {
+        let saved = "sample-path-".repeat(25);
+        let path = input::field(cx, w, kind.title(), "", 0, saved.clone());
+        path.update(cx, |field, _| field.compact = true);
+        Self { path, saved, error: None, picking: false }
+    }
+
     pub(super) fn new(kind: Folder, w: &mut Window, cx: &mut Context<Home>) -> Self {
         let path = match kind {
             Folder::Export => directory::preferred(),

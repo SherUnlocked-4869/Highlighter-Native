@@ -61,7 +61,13 @@ pub(super) struct Page {
 
 impl Page {
     pub(super) fn new(w: &mut Window, cx: &mut Context<Self>, home: WeakEntity<Home>) -> Self {
-        let loaded = host_update::load_source();
+        Self::from_source(w, cx, home, host_update::load_source())
+    }
+
+    pub(super) fn from_source(
+        w: &mut Window, cx: &mut Context<Self>, home: WeakEntity<Home>,
+        loaded: Result<String, &'static str>,
+    ) -> Self {
         let (value, message) = match loaded {
             Ok(value) => (value, None),
             Err(error) => (String::new(), Some(error.to_owned())),

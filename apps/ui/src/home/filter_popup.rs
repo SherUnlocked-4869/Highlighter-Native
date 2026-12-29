@@ -401,6 +401,8 @@ impl Picker {
                     }),
             ),
         };
+        #[cfg(all(test, todo_view_tests))]
+        let base = super::fixture::track(base, id.to_string());
         if !enabled {
             return base.bg(gpui::rgb(t.raised)).cursor_default();
         }

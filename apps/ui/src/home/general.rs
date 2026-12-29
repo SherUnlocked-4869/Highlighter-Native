@@ -147,6 +147,26 @@ pub(super) struct General {
     style: style::Style,
 }
 impl General {
+    #[cfg(all(test, todo_view_tests))]
+    pub(super) fn synthetic(w: &mut Window, cx: &mut Context<Home>) -> Self {
+        Self {
+            appearance: Appearance { theme: 1, accent: 0x155fb0, radius: 12, compact: false },
+            scroll: Default::default(),
+            start: false,
+            tray: true,
+            log: false,
+            reduce_motion: true,
+            modules: [true; 3],
+            tracks: [
+                controls::RangeSlider::new("圆角", 0, 20),
+                controls::RangeSlider::new("皮肤透明度", 0, 100),
+            ],
+            dragging: None,
+            skin: skin::Skin::synthetic(w, cx),
+            style: style::Style::synthetic(w, cx),
+        }
+    }
+
     pub(super) fn apply(&self, w: &Window) {
         apply_with_style(self.appearance, w, self.style.sheet);
     }
