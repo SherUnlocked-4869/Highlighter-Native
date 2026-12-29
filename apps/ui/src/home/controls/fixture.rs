@@ -374,3 +374,23 @@ fn tab_skips_disabled_arrows_and_space_activates_the_checkbox_only_once() {
     press(cx, "enter");
     cx.update(|_, cx| assert!(!view.read(cx).checked));
 }
+
+#[test]
+#[ignore = "use tools/test-todo-ui.ps1 -Suite PopupTime in isolation"]
+fn picker_frame_times() {
+    let mut app = TestAppContext::single();
+    let (view, cx) = panel(&mut app, false, false, 8);
+    cx.update(|w, cx| {
+        cx.set_reduce_motion(false);
+        w.activate_window();
+    });
+    cx.run_until_parked();
+    // Release omits debug selectors. The 148 × 32 button starts at (12, 58).
+    let trigger = gpui::point(px(86.), px(74.));
+    crate::popup_fixture::measure(
+        "picker",
+        cx,
+        |cx| cx.simulate_click(trigger, Default::default()),
+        |cx| cx.update(|_, cx| view.read(cx).picker.is_open()),
+    );
+}

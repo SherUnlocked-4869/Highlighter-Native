@@ -6,7 +6,7 @@
 [CmdletBinding()]
 param(
     [switch]$AllowFetch,
-    [ValidateSet('Todo', 'Recording', 'QR', 'Search', 'Clipboard', 'Gallery', 'Inspection', 'Review', 'Shortcuts', 'Motion', 'Transitions', 'Popups', 'FrameTime', 'Controls', 'All')]
+    [ValidateSet('Todo', 'Recording', 'QR', 'Search', 'Clipboard', 'Gallery', 'Inspection', 'Review', 'Shortcuts', 'Motion', 'Transitions', 'Popups', 'PopupTime', 'FrameTime', 'Controls', 'All')]
     [string]$Suite = 'Todo'
 )
 
@@ -58,10 +58,15 @@ try {
     if (!$AllowFetch) { $flags += '--offline' }
     $testFlags = @()
     $filters = @()
-    if ($Suite -eq 'FrameTime') {
+    if ($Suite -in 'FrameTime', 'PopupTime') {
         $flags += '--release', '--no-default-features'
         $testFlags += '--ignored', '--nocapture'
-        $filters += 'home::fixture::latency::page_frame_times'
+        if ($Suite -eq 'PopupTime') {
+            $filters += 'home::fixture::latency::popup_frame_times'
+            $filters += 'home::controls::fixture::picker_frame_times'
+        } else {
+            $filters += 'home::fixture::latency::page_frame_times'
+        }
     }
     if ($Suite -in 'Todo', 'All') { $filters += 'todo::fixture::' }
     if ($Suite -in 'QR', 'All') { $filters += 'qr::fixture::' }
@@ -145,6 +150,19 @@ try {
     if ($Suite -eq 'FrameTime') {
         if (($results -like 'frame_us,[0-9]*').Count -ne 20 -or !($results -like 'test result: ok. 1 passed*')) {
             throw 'Expected a complete timing table for 20 pages.'
+        }
+        return
+    }
+    if ($Suite -eq 'PopupTime') {
+        foreach ($name in 'picker', 'search', 'delay', 'drawer') {
+            foreach ($phase in 'open', 'next_four', 'escape', 'after_escape') {
+                if (!($results -like "gpui_popup_us,$name,$phase,*")) {
+                    throw "Missing popup timings for $name $phase."
+                }
+            }
+        }
+        if (!($results -like 'test result: ok. 2 passed*')) {
+            throw 'Expected both popup timing tests to pass.'
         }
         return
     }

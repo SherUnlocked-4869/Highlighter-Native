@@ -78,3 +78,48 @@ fn page_frame_times() {
         println!("frame_us,{page},{tab},{a},{b},{c},{d}");
     }
 }
+
+#[test]
+#[ignore = "use tools/test-todo-ui.ps1 -Suite PopupTime in isolation"]
+fn popup_frame_times() {
+    for name in ["search", "delay", "drawer"] {
+        let mut app = TestAppContext::single();
+        app.update(|cx| {
+            input::bind(cx);
+            cx.set_reduce_motion(false);
+        });
+        let (home, cx) = app.add_window_view(sample);
+        cx.simulate_resize(size(px(680.), px(450.)));
+        cx.update(|w, cx| {
+            w.activate_window();
+            let focus = home.read(cx).focus.clone();
+            w.focus(&focus, cx);
+        });
+        cx.run_until_parked();
+        // Use the title bar button's center even in optimized builds, where
+        // debug selectors are absent. Verify the visible state below.
+        let nav = gpui::point(px(26.), px(26.));
+        crate::popup_fixture::measure(
+            name,
+            cx,
+            |cx| match name {
+                "search" => {
+                    cx.simulate_keystrokes("ctrl-k");
+                    cx.simulate_input("设置");
+                }
+                "delay" => cx.update(|w, cx| home.update(cx, |h, cx| h.ask_delay(w, cx))),
+                _ => cx.simulate_click(nav, Default::default()),
+            },
+            |cx| match name {
+                "search" => cx.update(|w, cx| {
+                    let search = &home.read(cx).search;
+                    !search.read(cx).query().trim().is_empty()
+                        && !search.read(cx).composing()
+                        && search.focus_handle(cx).is_focused(w)
+                }),
+                "delay" => cx.update(|_, cx| home.read(cx).delay.is_some()),
+                _ => cx.update(|_, cx| home.read(cx).drawer),
+            },
+        );
+    }
+}
