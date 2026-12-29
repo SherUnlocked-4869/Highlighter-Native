@@ -64,23 +64,22 @@ impl Home {
     fn save_key(&mut self, index: usize, code: u32, w: &Window, cx: &mut Context<Self>) {
         self.cancel_recording(w);
         let answer = Self::request(w, SHORTCUT_SET | ((code as usize) << 8) | index);
-        self.message = Some(if answer == 0 {
-            "快捷键未修改"
+        self.message = if answer == 0 {
+            Some("快捷键未修改")
         } else if answer & SHORTCUT_REJECTED != 0 {
-            if answer & (1 << 32) != 0 {
+            Some(if answer & (1 << 32) != 0 {
                 "原快捷键无法恢复，请重新录入"
             } else {
                 "新快捷键不可用，已保留原设置"
-            }
+            })
         } else if answer & (1 << 34) != 0 {
-            "无法保存，仅本次运行有效"
+            Some("无法保存，仅本次运行有效")
         } else if answer & (1 << 32) != 0 {
-            "快捷键冲突或不可用，请重新录入"
-        } else if code == 0 {
-            "快捷键已清除"
+            Some("快捷键冲突或不可用，请重新录入")
         } else {
-            "快捷键已更新"
-        });
+            self.receipt.confirm(if code == 0 { "快捷键已清除" } else { "快捷键已更新" }, cx);
+            None
+        };
         if answer != 0 {
             self.keys[index] = answer & !SHORTCUT_REJECTED;
             self.key_labels[index] = chord(answer as u32).into();

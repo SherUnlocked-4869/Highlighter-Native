@@ -328,7 +328,7 @@ impl Home {
             return;
         }
         if command == Some(RECORD_START) && self.states & 128 != 0 {
-            self.message = Some("请先在「启动与托盘」或托盘关闭游戏模式");
+            self.message = Some(refresh::PAUSED_ACTION);
             cx.notify();
             return;
         }

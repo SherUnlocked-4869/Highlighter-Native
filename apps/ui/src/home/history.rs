@@ -499,16 +499,8 @@ impl Home {
 
     pub(super) fn clipboard_page(&self, container: Div, cx: &mut Context<Self>) -> Div {
         if self.states == 0 {
-            if self.settings_sync.reading() {
-                return container.child(note("读取中…"));
-            }
-            return container
-                .child(note("托盘暂时无响应"))
-                .child(control("retry-host", "重试", true)
-                    .on_click(cx.listener(|this, _, w, cx| {
-                        this.refresh(w, cx);
-                        cx.notify();
-                    })));
+            // The shared banner owns recovery on every page.
+            return container.when(self.settings_sync.reading(), |d| d.child(note("读取中…")));
         }
         let Some(clips) = &self.clips else {
             return container

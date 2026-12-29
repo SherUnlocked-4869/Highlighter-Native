@@ -3,7 +3,9 @@
 use super::*;
 use snapshot::{Reply, Revision};
 
-const UNAVAILABLE: &str = "托盘暂时无响应";
+pub(super) const UNAVAILABLE: &str = "托盘暂时无响应";
+const PAUSED: &str = "游戏模式已开启，截图和快捷键已暂停。可在「启动与托盘」或托盘关闭。";
+pub(super) const PAUSED_ACTION: &str = "请先在「启动与托盘」或托盘关闭游戏模式";
 
 #[derive(Default)]
 pub(super) struct SettingsSync {
@@ -23,6 +25,20 @@ enum Outcome {
 }
 
 impl SettingsSync {
+    // A zero snapshot while waiting for the first reply is not an error.
+    // Explicit action errors must still be visible even during a read.
+    pub(super) fn status(&self, states: usize, message: Option<&'static str>) -> Option<&'static str> {
+        message.or_else(|| {
+            if (states == 0 || self.disconnected) && !self.reading() {
+                Some(UNAVAILABLE)
+            } else if states & 128 != 0 {
+                Some(PAUSED)
+            } else {
+                None
+            }
+        })
+    }
+
     pub(super) fn disconnected(&self) -> bool {
         self.disconnected
     }
@@ -91,6 +107,46 @@ impl Read {
 }
 
 impl Home {
+    pub(super) fn status_banner(&self, message: &'static str, cx: &Context<Self>) -> Div {
+        use platform_win::locale::pick;
+        let retry = message == UNAVAILABLE || (self.states == 0 && self.settings_sync.disconnected());
+        let paused = matches!(message, PAUSED | PAUSED_ACTION);
+        let busy = self.settings_sync.reading() || self.recording.is_some();
+        div()
+            .flex_none()
+            .flex()
+            .items_center()
+            .gap(px(10.))
+            .mx(px(16.))
+            .px(px(12.))
+            .py(px(6.))
+            .rounded(general::edge(6.))
+            .bg(rgb(0xe3edf9))
+            .child(
+                div().id("home-status").role(Role::Status).flex_1().min_w_0()
+                    .child(platform_win::locale::tr_error(message)),
+            )
+            .when(retry, |d| {
+                let label = if self.settings_sync.reading() {
+                    tr("读取中…")
+                } else {
+                    pick("重新读取状态", "Refresh status", "重新讀取狀態")
+                };
+                d.child(action_button("retry-host", label.into(), false, !busy)
+                    .flex_none().when(!busy, |button| button.on_click(cx.listener(|this, _, w, cx| {
+                        // Never replay an action that may already have succeeded.
+                        this.refresh(w, cx);
+                        cx.notify();
+                    }))))
+            })
+            .when(!retry && paused && self.page != STARTUP_PAGE, |d| {
+                d.child(control("open-game-settings", "启动与托盘", false).flex_none()
+                    .on_click(cx.listener(|this, _, w, cx| {
+                        this.open_hit(STARTUP_PAGE, 0, "游戏模式", w, cx);
+                    })))
+            })
+    }
+
     pub(super) fn refresh(&mut self, w: &Window, cx: &mut Context<Self>) {
         if let Some(owner) = handle(w) {
             self.read_settings(owner as usize, false, cx);
@@ -100,6 +156,11 @@ impl Home {
     pub(super) fn read_settings(&mut self, owner: usize, retry: bool, cx: &mut Context<Self>) {
         if !self.settings_sync.begin(self.recording.is_some()) {
             return;
+        }
+        // An older in-flight read must not erase a newer command failure.
+        let recover_notice = self.message == Some(UNAVAILABLE);
+        if recover_notice {
+            cx.notify();
         }
         let read = Read {
             owner,
@@ -166,11 +227,11 @@ impl Home {
                     home.keys = settings.keys;
                     cx.notify();
                 }
+                if recover_notice && home.message == Some(UNAVAILABLE) {
+                    home.message = None;
+                    cx.notify();
+                }
                 if reconnected {
-                    if home.message == Some(UNAVAILABLE) {
-                        home.message = None;
-                        cx.notify();
-                    }
                     if home.page == 11
                         && let Some(video) = &home.video_page
                     {
@@ -194,6 +255,31 @@ impl Home {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn initial_load_and_automatic_retry_do_not_flash_an_offline_banner() {
+        let mut sync = SettingsSync::default();
+        assert!(sync.begin(false));
+        assert_eq!(sync.status(0, None), None);
+        assert_eq!(sync.finish(false, false, false), Outcome::Retry);
+        assert!(sync.begin(false));
+        assert_eq!(sync.status(0, None), None);
+        assert_eq!(sync.status(0, Some("error")), Some("error"));
+        assert_eq!(sync.finish(false, false, true), Outcome::Offline);
+        assert_eq!(sync.status(0, None), Some(UNAVAILABLE));
+        assert!(sync.begin(false));
+        assert_eq!(sync.status(0, Some(UNAVAILABLE)), Some(UNAVAILABLE));
+        assert_eq!(sync.finish(false, true, true), Outcome::Apply);
+    }
+
+    #[test]
+    fn action_feedback_takes_precedence_over_game_mode_and_connection_hints() {
+        let sync = SettingsSync::default();
+        assert_eq!(sync.status(64, None), None);
+        assert_eq!(sync.status(64 | 128, None), Some(PAUSED));
+        assert_eq!(sync.status(64 | 128, Some(PAUSED_ACTION)), Some(PAUSED_ACTION));
+        assert_eq!(sync.status(0, Some("error")), Some("error"));
+    }
 
     #[test]
     fn focus_storm_coalesces_and_discards_slow_reply() {

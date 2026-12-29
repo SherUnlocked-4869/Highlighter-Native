@@ -574,11 +574,10 @@ impl Home {
             }
             let value = field.query().trim();
             if value != highlighter_host::settings::mask::text() {
-                this.message = Some(
-                    highlighter_host::settings::mask::save(value)
-                        .err()
-                        .unwrap_or("已保存，下一次截图生效"),
-                );
+                this.message = highlighter_host::settings::mask::save(value).err();
+                if this.message.is_none() {
+                    this.receipt.confirm("已保存，下一次截图生效", cx);
+                }
                 cx.notify();
             }
         })
@@ -803,11 +802,11 @@ impl Home {
             )
             && !(matches!(cmd, RECORD_TOGGLE | RECORD_TOGGLE_PAUSE) && self.quick_recording.active())
         {
-            self.message = Some("请先在「启动与托盘」或托盘关闭游戏模式");
+            self.message = Some(refresh::PAUSED_ACTION);
         } else {
             let answer = Self::request(w, cmd);
             if answer == 0 {
-                self.message = Some("托盘暂时无响应");
+                self.message = Some(refresh::UNAVAILABLE);
             } else if answer > 1
                 && !matches!(cmd, RECORD_TOGGLE | RECORD_TOGGLE_PAUSE | RECORD_SHOW_BAR)
             {
@@ -825,7 +824,7 @@ impl Home {
         self.cancel_recording(w);
         let sequence = unsafe { GetClipboardSequenceNumber() };
         self.message = if self.states & 128 != 0 {
-            Some("请先在「启动与托盘」或托盘关闭游戏模式")
+            Some(refresh::PAUSED_ACTION)
         } else if sequence == 0 || unsafe { IsClipboardFormatAvailable(13) } == 0 {
             Some("剪贴板没有可解释的文本")
         } else if Self::request(w, CLIP_OWNER) == 0 {
@@ -837,7 +836,7 @@ impl Home {
                 .write_all(&signal.to_le_bytes())
                 .and_then(|_| events.flush())
                 .err()
-                .map(|_| "托盘暂时无响应")
+                .map(|_| refresh::UNAVAILABLE)
         };
         cx.notify();
     }
@@ -1069,7 +1068,8 @@ impl Home {
         self.message = match value {
             Some(n @ 10..=1000) if n == gallery::limit() => None,
             Some(n @ 10..=1000) if gallery::set_limit(n) => {
-                Some("历史数量上限已保存，下次记录截图时生效")
+                self.receipt.confirm("历史数量上限已保存，下次记录截图时生效", cx);
+                None
             }
             Some(10..=1000) => Some("无法保存历史数量上限"),
             _ => Some("请输入 10 到 1000 之间的整数"),
@@ -1207,16 +1207,8 @@ impl Render for Home {
         } else {
             self.settings(cx)
         });
-        let rail = if self.states == 0 {
-            Some("托盘暂时无响应")
-        } else if self.states & 128 != 0 {
-            self.message.or(Some(
-                "游戏模式已开启，截图和快捷键已暂停。可在「启动与托盘」或托盘关闭。",
-            ))
-        } else {
-            self.message
-        };
-        if rail.is_some() { self.receipt.clear(); }
+        let rail = self.settings_sync.status(self.states, self.message);
+        if self.message.is_some() { self.receipt.clear(); }
         div()
             .id("home")
             .relative()
@@ -1246,14 +1238,7 @@ impl Render for Home {
                         v.child(self.tray_warning(cx))
                     })
                     .when_some(rail, |v, message| {
-                        v.child(
-                            div().id("home-status").role(Role::Status)
-                                .mx(px(24.))
-                                .p_2()
-                                .rounded(general::edge(6.))
-                                .bg(rgb(0xe3edf9))
-                                .child(platform_win::locale::tr_error(message)),
-                        )
+                        v.child(self.status_banner(message, cx))
                     })
                     .child(enter(page, ("page-in", self.page * 8 + self.tab),
                         if self.current_route().settings() { Effect::Section } else { Effect::Page }))
