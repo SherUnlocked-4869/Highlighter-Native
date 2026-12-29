@@ -16,6 +16,7 @@ const OK: u32 = 0x36865e;
 pub(super) struct QuickSync {
     running: bool,
     pending: bool,
+    answered: bool,
 }
 
 // Send the action named on screen. A tray change between painting a pause
@@ -364,6 +365,7 @@ impl Home {
                     home.sync_quick_recording(owner, None, cx);
                 } else {
                     home.quick_recording = status;
+                    home.quick_sync.answered = true;
                     cx.notify();
                 }
             });
@@ -383,10 +385,18 @@ impl Home {
         matches!(self.quick_recording.phase, video::PHASE_RECORDING | video::PHASE_PAUSED)
     }
 
+    #[cfg(all(test, todo_view_tests))]
+    pub(super) fn synthetic_recording_action(&mut self, answered: bool, running: bool) -> (&'static str, bool) {
+        self.quick_sync.answered = answered;
+        self.quick_sync.running = running;
+        self.quick_action(RECORD_TOGGLE, "录屏")
+    }
+
     fn quick_action(&self, cmd: usize, name: &'static str) -> (&'static str, bool) {
         let status = &self.quick_recording;
         match cmd {
             RECORD_TOGGLE => match status.phase {
+                0 if self.quick_sync.running && !self.quick_sync.answered => ("正在读取…", false),
                 0 => ("无法读取录制状态", false),
                 video::PHASE_STARTING => ("取消录制", true),
                 video::PHASE_RECORDING | video::PHASE_PAUSED => ("停止录制", true),
@@ -544,9 +554,9 @@ impl Home {
         } else {
             page = page.child(div().flex().flex_wrap().items_center().justify_between().gap(px(6.))
                 .child(self.quick_tabs(cx))
-                .when(self.tab == 1 && self.bridge_running(), |d| {
-                    d.child(action_button("stop-active-proxy", tr("停止翻译代理").into(), false, true)
-                        .on_click(cx.listener(|home, _, _, cx| home.stop_active_bridge(cx))))
+                .when_some(self.bridge_stop_enabled().filter(|_| self.tab == 1), |d, enabled| {
+                    d.child(action_button("stop-active-proxy", tr("停止翻译代理").into(), false, enabled)
+                        .when(enabled, |b| b.on_click(cx.listener(|home, _, _, cx| home.stop_active_bridge(cx)))))
                 })
                 .child(note("单击执行，右键前往快捷键设置。红色键位表示冲突或暂停。").text_size(px(12.))));
         }

@@ -3,6 +3,87 @@
 use super::*;
 use std::collections::BTreeMap;
 
+#[test]
+fn refresh_does_not_report_a_recording_error_or_a_proxy_command() {
+    use highlighter_host::proxy::{Action, Status};
+    for language in Language::ALL {
+        with_test_language(language, || {
+            let mut app = TestAppContext::single();
+            app.update(|cx| {
+                input::bind(cx);
+                cx.set_reduce_motion(true);
+            });
+            let (home, cx) = app.add_window_view(sample);
+            cx.simulate_resize(size(px(680.), px(450.)));
+            let running = Some(Status::Running {
+                port: 8080,
+                lan: false,
+            });
+            cx.update(|_, cx| {
+                home.update(cx, |h, cx| {
+                    assert_eq!(
+                        h.synthetic_recording_action(false, true),
+                        ("正在读取…", false)
+                    );
+                    assert_eq!(
+                        h.synthetic_recording_action(true, false),
+                        ("无法读取录制状态", false)
+                    );
+                    h.tab = 1;
+                    h.synthetic_proxy(None, Some(Action::Status));
+                    assert_eq!(h.bridge_action(), ("正在读取…", false));
+                    h.synthetic_proxy(running, None);
+                    assert_eq!(h.bridge_stop_enabled(), Some(true));
+                    cx.notify();
+                })
+            });
+            cx.run_until_parked();
+            let stop = bounds(cx, "stop-active-proxy");
+            cx.update(|_, cx| {
+                home.update(cx, |h, cx| {
+                    h.synthetic_proxy(running, Some(Action::Status));
+                    assert_eq!(h.bridge_action(), ("停止翻译代理", false));
+                    assert_eq!(h.bridge_stop_enabled(), Some(false));
+                    cx.notify();
+                })
+            });
+            cx.run_until_parked();
+            assert_eq!(stop, bounds(cx, "stop-active-proxy"));
+            cx.update(|_, cx| {
+                home.update(cx, |h, cx| {
+                    h.synthetic_proxy(running, Some(Action::Stop));
+                    assert_eq!(h.bridge_action(), ("正在切换…", false));
+                    h.page = PROXY_PAGE;
+                    h.tab = 0;
+                    h.synthetic_proxy(None, Some(Action::Status));
+                    cx.notify();
+                })
+            });
+            cx.run_until_parked();
+            let anchors = ["proxy-local", "proxy-copy"];
+            let loading = anchors.map(|name| bounds(cx, name));
+            for (state, request) in [
+                (Some(Status::Idle), None),
+                (running, None),
+                (running, Some(Action::Status)),
+            ] {
+                cx.update(|_, cx| {
+                    home.update(cx, |h, cx| {
+                        h.synthetic_proxy(state, request);
+                        cx.notify();
+                    })
+                });
+                cx.run_until_parked();
+                assert_eq!(
+                    loading,
+                    anchors.map(|name| bounds(cx, name)),
+                    "{language:?}"
+                );
+            }
+        });
+    }
+}
+
 fn quick_frame(
     home: &Entity<Home>,
     cx: &mut VisualTestContext,

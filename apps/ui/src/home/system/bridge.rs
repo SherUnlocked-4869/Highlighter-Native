@@ -17,7 +17,7 @@ pub(super) struct Form {
     port: Entity<input::TextInput>,
     base: Entity<input::TextInput>,
     status: Option<Status>,
-    busy: bool,
+    pending: Option<Action>,
     refresh: bool,
     error: Option<&'static str>,
 }
@@ -45,7 +45,7 @@ impl Form {
             ),
             saved,
             status: None,
-            busy: false,
+            pending: None,
             refresh: false,
             error,
         }
@@ -88,6 +88,10 @@ impl Form {
             _ => self.saved.endpoint(),
         }
     }
+
+    fn switching(&self) -> bool {
+        matches!(self.pending, Some(Action::Start | Action::Stop | Action::Toggle))
+    }
 }
 
 impl System {
@@ -108,8 +112,15 @@ impl Home {
             saved: Config::default(),
             port: input::field(cx, w, PORT, "", 0, "8080".into()),
             base: input::field(cx, w, BASE, "", 0, "https://example.invalid".into()),
-            status: None, busy: false, refresh: false, error: None,
+            status: None, pending: None, refresh: false, error: None,
         });
+    }
+
+    #[cfg(all(test, todo_view_tests))]
+    pub(in crate::home) fn synthetic_proxy(&mut self, status: Option<Status>, pending: Option<Action>) {
+        let form = self.system.bridge.as_mut().unwrap();
+        form.status = status;
+        form.pending = pending;
     }
 
     fn ensure_bridge(&mut self, w: &mut Window, cx: &mut Context<Self>) {
@@ -123,14 +134,16 @@ impl Home {
         }
     }
 
-    pub(in crate::home) fn bridge_running(&self) -> bool {
-        self.system.bridge.as_ref().is_some_and(|form| {
-            !form.busy && !self.system.pending && form.status.is_some_and(Status::running)
-        })
+    // A status poll must not remove a visible Stop button. Keep its slot
+    // disabled until the host confirms that stopping is still appropriate.
+    pub(in crate::home) fn bridge_stop_enabled(&self) -> Option<bool> {
+        let form = self.system.bridge.as_ref()?;
+        form.status.is_some_and(Status::running)
+            .then_some(form.pending.is_none() && !self.system.pending)
     }
 
     pub(in crate::home) fn stop_active_bridge(&mut self, cx: &mut Context<Self>) {
-        if self.bridge_running() {
+        if self.bridge_stop_enabled() == Some(true) {
             // A delayed click on Stop must never turn an idle proxy on again.
             self.bridge_command(Action::Stop, cx);
         }
@@ -138,11 +151,12 @@ impl Home {
 
     pub(in crate::home) fn bridge_action(&self) -> (&'static str, bool) {
         let Some(form) = self.system.bridge.as_ref() else { return ("正在读取…", false) };
-        if form.busy { return ("正在切换…", false); }
+        if form.switching() { return ("正在切换…", false); }
+        let enabled = form.pending.is_none() && !self.system.pending;
         match form.status {
-            Some(Status::Running { .. }) => ("停止翻译代理", true),
-            Some(Status::Idle) => ("启动翻译代理", true),
-            Some(Status::Error(_)) => ("翻译代理开关", true),
+            Some(Status::Running { .. }) => ("停止翻译代理", enabled),
+            Some(Status::Idle) => ("启动翻译代理", enabled),
+            Some(Status::Error(_)) => ("翻译代理开关", enabled),
             None => ("正在读取…", false),
         }
     }
@@ -172,7 +186,7 @@ impl Home {
         let Some(form) = &mut self.system.bridge else {
             return;
         };
-        if form.busy {
+        if form.pending.is_some() {
             if matches!(action, Action::Status) {
                 form.refresh = true;
             } else {
@@ -181,7 +195,7 @@ impl Home {
             }
             return;
         }
-        form.busy = true;
+        form.pending = Some(action);
         cx.notify();
         cx.spawn(async move |home, cx| {
             let status = cx
@@ -192,19 +206,21 @@ impl Home {
                 let Some(form) = &mut home.system.bridge else {
                     return;
                 };
-                form.busy = false;
+                form.pending = None;
                 form.status = Some(status);
+                let refresh = std::mem::take(&mut form.refresh);
                 if on_home && !matches!(action, Action::Status) {
-                    home.message = Some(match status {
-                        Status::Running { .. } => "翻译代理已启动",
-                        Status::Idle => "翻译代理已停止",
-                        Status::Error(message) => message,
-                    });
+                    if let Status::Error(message) = status {
+                        home.message = Some(message);
+                    } else {
+                        home.message = None;
+                        home.receipt.confirm(if status.running() { "翻译代理已启动" } else { "翻译代理已停止" }, cx);
+                    }
                 }
-                if std::mem::take(&mut form.refresh) && (home.page == PROXY_PAGE || on_home) {
+                if refresh && (home.page == PROXY_PAGE || on_home) {
                     home.bridge_command(Action::Status, cx);
                 }
-                cx.notify();
+                if home.page == PROXY_PAGE || on_home { cx.notify(); }
             });
         })
         .detach();
@@ -236,7 +252,7 @@ impl Home {
                 .system
                 .bridge
                 .as_ref()
-                .is_none_or(|f| f.busy || f.saved.lan == lan)
+                .is_none_or(|f| f.pending.is_some() || f.saved.lan == lan)
         {
             return;
         }
@@ -298,10 +314,10 @@ impl Home {
             return group();
         };
         let running = form.status.is_some_and(Status::running);
-        let busy = form.busy || self.system.pending;
+        let busy = form.pending.is_some() || self.system.pending;
         let (state, detail) = match form.status {
             None => ("正在读取…", String::new()),
-            Some(Status::Error(reason)) => ("启动或停止失败", platform_win::locale::tr_error(reason)),
+            Some(Status::Error(reason)) => ("异常", platform_win::locale::tr_error(reason)),
             Some(status) => {
                 let mut detail = form.endpoint();
                 if matches!(status, Status::Running { lan: true, .. }) {
@@ -321,9 +337,11 @@ impl Home {
         };
         group()
             .child(self.spot(STATUS, entry(false))
-                .child(div().flex_1().min_w_0().child(tr(STATUS)).child(note(detail)))
-                .child(note(if form.busy && form.status.is_some() { "正在切换…" } else { state })
-                    .text_color(rgb(if running { 0x15803d } else { 0x637486 })))
+                .child(div().flex_1().min_w_0().child(tr(STATUS))
+                    .child(note(detail).line_height(px(19.)).min_h(px(19.))))
+                .child(note(if form.switching() { "正在切换…" } else { state })
+                    .text_color(rgb(if matches!(form.status, Some(Status::Error(_))) { 0xb42318 }
+                        else if running { 0x15803d } else { 0x637486 })))
                 .child(action_button("proxy-toggle",
                     tr(if running { "停止翻译代理" } else { "启动翻译代理" }).into(), !running, !busy)
                     .on_click(cx.listener(move |home, _, _, cx| {
@@ -350,7 +368,7 @@ impl Home {
             .child(self.bridge_input(BASE, "保存后，新请求的网页正文和客户端授权信息会发往此地址。留空使用内置云端接口。", &form.base, cx))
             .child(self.spot(COPY, entry(true))
                 .child(label(COPY, "复制接口地址、模型名与 API Key 的填写说明。"))
-                .child(control("proxy-copy", "复制配置", false).tab_index(0)
+                .child(action_button("proxy-copy", tr("复制配置").into(), false, !busy)
                     .on_click(cx.listener(move |home, _, _, cx| {
                         if busy || !home.save_bridge(None, None, cx) { return; }
                         let Some(form) = &home.system.bridge else { return };
@@ -361,8 +379,8 @@ impl Home {
                             "翻譯服務：OpenAI 相容\n介面位址：{address}\n模型：{}\nAPI Key：任意字串（如 index）\n最大請求頻率：3~5",
                             proxy::MODEL
                         )));
-                        home.message = Some("配置已复制到剪贴板");
-                        cx.notify();
+                        home.message = None;
+                        home.receipt.confirm("配置已复制到剪贴板", cx);
                     }))))
     }
 }

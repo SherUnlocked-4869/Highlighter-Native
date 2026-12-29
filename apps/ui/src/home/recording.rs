@@ -1351,6 +1351,7 @@ impl Render for Page {
                 | host_recording::PHASE_PAUSED
         );
         let (state_text, state_color) = match self.status.phase {
+            _ if !self.status_known && !self.status_sync.timed_out() => (tr("正在读取…"), 0x637486),
             _ if !self.status_known => (tr("录制状态不可用"), 0x637486),
             host_recording::PHASE_STARTING => (tr("准备中"), 0xb56a00),
             host_recording::PHASE_RECORDING => (tr("录制中"), 0x2e7d51),
