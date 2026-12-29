@@ -201,7 +201,6 @@ pub(super) fn quiet(p: Palette, button: Stateful<Div>) -> Stateful<Div> {
         .bg(p.background.alpha(0.))
         .border_color(p.line.alpha(0.))
         .text_color(p.muted)
-        .hover(move |v| v.text_color(p.text))
 }
 
 #[derive(Clone, Copy)]
