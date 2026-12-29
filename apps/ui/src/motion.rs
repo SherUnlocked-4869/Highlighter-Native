@@ -6,6 +6,8 @@ use std::{cell::{Cell, RefCell}, rc::Rc, time::Instant};
 use highlighter_host::settings::{REDUCE_MOTION, enabled};
 use std::{ptr::addr_of_mut, time::Duration};
 use windows_sys::Win32::UI::WindowsAndMessaging::{SPI_GETCLIENTAREAANIMATION, SystemParametersInfoW};
+#[cfg(all(test, todo_view_tests))]
+mod fixture;
 
 fn windows_allows_motion() -> bool {
     let mut animated = 0i32;
@@ -91,33 +93,56 @@ pub(crate) fn enter<E: Styled + IntoElement + 'static>(
 
 struct Entered(Option<Instant>);
 
+impl Effect {
+    // Start with readable content, even on the first frame of a nested menu.
+    // Returning None after the deadline also stops new frame requests.
+    fn opacity(self, elapsed: Duration) -> Option<f32> {
+        let (ms, start) = match self {
+            Self::Page => (125., 0.88),
+            Self::Section => (110., 0.90),
+            Self::Chart => (120., 0.84),
+            Self::Drawer => (110., 0.84),
+            Self::Search => (90., 0.85),
+            Self::Overlay => (125., 0.84),
+            Self::Menu => (85., 0.88),
+            Self::Feedback => (100., 0.85),
+        };
+        let t = elapsed.as_secs_f32() * 1000. / ms;
+        (t < 1.).then(|| 1. - (1. - start) * (1. - t).powi(3))
+    }
+}
+
+#[test]
+fn transitions_are_monotonic_and_stop_requesting_frames_after_the_deadline() {
+    for effect in [Effect::Page, Effect::Section, Effect::Chart, Effect::Drawer,
+                   Effect::Search, Effect::Overlay, Effect::Menu, Effect::Feedback] {
+        let mut previous = 0.8;
+        for ms in 0..=125 {
+            let opacity = effect.opacity(Duration::from_millis(ms)).unwrap_or(1.);
+            assert!((previous..=1.).contains(&opacity));
+            previous = opacity;
+        }
+        assert_eq!(effect.opacity(Duration::from_millis(125)), None);
+    }
+}
+
 impl<E: Styled + IntoElement + 'static> gpui::RenderOnce for Reveal<E> {
     fn render(self, w: &mut Window, cx: &mut App) -> impl IntoElement {
         // Keep live controls at their final coordinates from the first frame.
-        // A page may contain another reveal (model editor, usage chart).
-        let (ms, start) = match self.effect {
-            Effect::Page => (125., 0.88),
-            Effect::Section => (110., 0.90),
-            Effect::Chart => (120., 0.84),
-            Effect::Drawer => (120., 0.75),
-            Effect::Search => (90., 0.85),
-            Effect::Overlay => (190., 0.30),
-            Effect::Menu => (92., 0.25),
-            Effect::Feedback => (100., 0.85),
-        };
-        let progress = w.with_global_id(self.id, |id, w| {
+        let opacity = w.with_global_id(self.id, |id, w| {
             w.with_element_state(id, |prev: Option<Entered>, w| {
                 let state = prev.unwrap_or_else(|| Entered(Some(Instant::now())));
-                if !cx.reduce_motion() && let Some(at) = state.0 {
-                    let t = at.elapsed().as_secs_f32() * 1000. / ms;
-                    if t < 1. && frame(w) {
-                        return (1. - (1. - t).powi(3), state);
-                    }
+                if !cx.reduce_motion()
+                    && let Some(at) = state.0
+                    && let Some(alpha) = self.effect.opacity(at.elapsed())
+                    && frame(w)
+                {
+                    return (alpha, state);
                 }
                 (1., Entered(None))
             })
         });
-        self.element.opacity(start + (1. - start) * progress)
+        self.element.opacity(opacity)
     }
 }
 

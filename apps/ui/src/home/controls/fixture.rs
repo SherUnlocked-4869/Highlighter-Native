@@ -145,10 +145,13 @@ fn nested_page_transitions_never_move_controls_or_popup_anchors() {
     use std::cell::RefCell;
     use std::rc::Rc;
 
-    struct Probe(Rc<RefCell<Vec<Bounds<gpui::Pixels>>>>);
+    struct Probe {
+        samples: Rc<RefCell<Vec<Bounds<gpui::Pixels>>>>,
+        showing: bool,
+    }
     impl Render for Probe {
         fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-            let samples = self.0.clone();
+            let samples = self.samples.clone();
             let anchor = div()
                 .w(px(148.))
                 .h(px(32.))
@@ -157,9 +160,9 @@ fn nested_page_transitions_never_move_controls_or_popup_anchors() {
                     |_, _, _, _| {},
                 ).size_full());
             let section = enter(div().child(anchor), "test-section", Effect::Section);
-            div().size_full().pt(px(52.)).pl(px(16.)).child(enter(
-                div().child(section), "test-page", Effect::Page,
-            ))
+            div().size_full().pt(px(52.)).pl(px(16.)).when(self.showing, |root| {
+                root.child(enter(div().child(section), "test-page", Effect::Page))
+            })
         }
     }
 
@@ -167,14 +170,29 @@ fn nested_page_transitions_never_move_controls_or_popup_anchors() {
         let mut app = TestAppContext::single();
         app.update(|cx| cx.set_reduce_motion(reduced));
         let samples = Rc::new(RefCell::new(Vec::new()));
-        let (_, cx) = app.add_window_view(|w, _| {
+        let (probe, cx) = app.add_window_view(|w, _| {
             w.activate_window();
-            Probe(samples.clone())
+            Probe { samples: samples.clone(), showing: false }
         });
         cx.simulate_resize(size(px(680.), px(450.)));
         cx.run_until_parked();
+        cx.update(|w, cx| {
+            assert!(w.is_window_active());
+            probe.update(cx, |p, cx| {
+                p.showing = true;
+                cx.notify();
+            })
+        });
+        cx.run_until_parked();
+        cx.update(|w, cx| w.simulate_next_frame(cx));
+        cx.run_until_parked();
+        cx.update(|w, cx| {
+            cx.set_reduce_motion(true);
+            w.refresh();
+        });
+        cx.run_until_parked();
         let frames = samples.borrow();
-        assert!(!frames.is_empty());
+        assert!(frames.len() >= 2);
         for bounds in frames.iter() {
             assert_eq!(bounds.origin, gpui::point(px(16.), px(52.)));
             assert_eq!(bounds.size, size(px(148.), px(32.)));

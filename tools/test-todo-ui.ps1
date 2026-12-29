@@ -6,7 +6,7 @@
 [CmdletBinding()]
 param(
     [switch]$AllowFetch,
-    [ValidateSet('Todo', 'Recording', 'QR', 'Search', 'Clipboard', 'Gallery', 'Inspection', 'Review', 'Shortcuts', 'Controls', 'All')]
+    [ValidateSet('Todo', 'Recording', 'QR', 'Search', 'Clipboard', 'Gallery', 'Inspection', 'Review', 'Shortcuts', 'Motion', 'Controls', 'All')]
     [string]$Suite = 'Todo'
 )
 
@@ -68,6 +68,13 @@ try {
     }
     if ($Suite -in 'Review', 'All') { $filters += 'review::fixture::' }
     if ($Suite -in 'Shortcuts', 'All') { $filters += 'home::recorder::diagnostics::fixture::' }
+    if ($Suite -in 'Motion', 'Controls', 'All') {
+        $filters += 'motion::fixture::'
+    }
+    if ($Suite -eq 'Motion') {
+        $filters += 'home::controls::fixture::nested_page_transitions'
+        $filters += 'motion::transitions_are_monotonic'
+    }
     if ($Suite -in 'Controls', 'All') {
         $filters += 'answer::fixture::'
         $filters += 'home::controls::fixture::'
