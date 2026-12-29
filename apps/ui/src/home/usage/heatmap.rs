@@ -49,8 +49,7 @@ impl Usage {
                 cx.notify();
             }));
         if selected == Some(index) {
-            let mut tip = div().flex().flex_col().gap(px(3.)).p(px(10.))
-                .rounded(general::edge(8.)).bg(rgb(0xffffff)).border_1().border_color(line()).shadow_lg()
+            let mut tip = popup::menu(div()).flex().flex_col().gap(px(3.)).p(px(10.))
                 .text_size(px(11.)).text_color(muted()).whitespace_nowrap()
                 .child(time)
                 .child(div().text_size(px(13.)).font_weight(gpui::FontWeight::SEMIBOLD)

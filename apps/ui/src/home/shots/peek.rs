@@ -20,10 +20,7 @@ impl Render for Peek {
         div().when_some(self.image.as_ref(), |d, image| {
             let size = image.size(0);
             let dpi = w.scale_factor();
-            d.p(px(4.))
-                .rounded(general::edge(6.))
-                .bg(rgb(0xffffff))
-                .shadow_lg()
+            popup::menu(d).p(px(3.))
                 .child(
                     gpui::img(image.clone())
                         .w(px(size.width.0 as f32 / dpi))

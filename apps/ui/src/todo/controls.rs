@@ -396,7 +396,7 @@ pub(super) fn veil() -> Div {
         .absolute()
         .inset_0()
         .occlude()
-        .bg(gpui::rgba(0x14212e4a))
+        .bg(crate::home::popup::scrim())
 }
 
 #[cfg(test)]

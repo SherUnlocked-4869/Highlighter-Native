@@ -221,8 +221,7 @@ impl Usage {
     }
 
     fn trend_tip(&self, row: &DailyRow, x: f32, bar_height: f32) -> Div {
-        let mut tip = div().w(px(206.)).flex_none().p(px(10.)).flex().flex_col().gap(px(3.))
-            .border_1().border_color(line()).rounded(general::edge(9.)).bg(rgb(0xffffff)).shadow_lg()
+        let mut tip = popup::menu(div()).w(px(206.)).flex_none().p(px(10.)).flex().flex_col().gap(px(3.))
             .text_size(px(11.)).text_color(muted())
             .child(date_label(&row.day))
             .child(div().text_size(px(13.)).text_color(ink()).font_weight(FontWeight::SEMIBOLD)

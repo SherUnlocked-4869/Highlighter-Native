@@ -1,4 +1,5 @@
 use super::*;
+use crate::home::popup::{self, FRAME, PAD, ROW};
 use gpui::{Pixels, Point};
 use highlighter_host::image_pin::ImagePin;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -87,8 +88,8 @@ impl Panel {
     ) -> Stateful<Div> {
         let p = self.nav.palette;
         let size = w.viewport_size();
-        let height = 30. * ACTIONS.len() as f32 + 12.;
-        div()
+        let height = ROW * ACTIONS.len() as f32 + FRAME;
+        popup::menu(div())
             .id(("image-actions", self.intent))
             .debug_selector(|| "clip-image-menu".into())
             .role(gpui::Role::Menu)
@@ -98,7 +99,7 @@ impl Panel {
             .w(px(168.).min((size.width - px(16.)).max(px(1.))))
             .max_h((size.height - px(16.)).max(px(32.)))
             .overflow_y_scroll()
-            .p(px(5.))
+            .p(px(PAD))
             .flex()
             .flex_col()
             .top(
@@ -108,11 +109,6 @@ impl Panel {
                     .max(px(8.)),
             )
             .left(menu.position.x.min(size.width - px(176.)).max(px(8.)))
-            .bg(p.surface)
-            .border_1()
-            .border_color(p.divider)
-            .shadow_md()
-            .rounded(p.radius.min(px(8.)))
             .on_mouse_down_out(cx.listener(|this, _, w, cx| {
                 w.prevent_default();
                 cx.stop_propagation();
@@ -131,7 +127,7 @@ impl Panel {
                     .flex_none()
                     .flex()
                     .items_center()
-                    .h(px(30.))
+                    .h(px(ROW))
                     .px(px(8.))
                     .rounded(p.radius.min(px(6.)))
                     .cursor_pointer()

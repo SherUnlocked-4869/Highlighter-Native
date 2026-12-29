@@ -233,7 +233,7 @@ impl Usage {
             pick("悬停或用左右键查看数值。", "Hover or use the arrow keys for values.",
                  "停留或用左右鍵查看數值。").to_owned()
         };
-        let panel = card().id("trend-detail-card").occlude().flex_none().shadow_lg()
+        let panel = popup::dialog(div()).id("trend-detail-card").occlude().flex_none().min_w_0()
             .w((size.width - px(48.)).min(px(916.)).max(px(240.)))
             // Loading, empty and populated dates keep the controls in the same place.
             .h((size.height - px(32.)).min(px(436.)))
@@ -247,7 +247,7 @@ impl Usage {
                 .child(content.child(div().text_size(px(11.)).text_color(muted()).child(hint))));
         let shade = div().id("usage-trend-dialog").occlude().tab_group()
             .track_focus(&self.dialog_focus).role(Role::Dialog).aria_label(title)
-            .w(size.width).h(size.height).bg(gpui::rgba(0x13263666))
+            .w(size.width).h(size.height).bg(popup::scrim())
             .flex().items_center().justify_center()
             .capture_key_down(cx.listener(Self::detail_key))
             .on_scroll(|_, _, cx| cx.stop_propagation())

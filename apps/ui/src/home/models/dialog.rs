@@ -325,10 +325,9 @@ impl Dialog {
             Self::Import(catalog) => (tr("获取可用模型").to_owned(), catalog.view(w, cx)),
             Self::Plan(wizard) => wizard.view(w, picker, cx),
         };
-        body = panel()
+        body = popup::dialog(stack())
             .p(px(18.))
             .w(px(676.).min(w.viewport_size().width - px(44.)))
-            .shadow_lg()
             .child(
                 line()
                     .justify_between()
@@ -351,7 +350,7 @@ impl Dialog {
             .flex()
             .items_center()
             .justify_center()
-            .bg(gpui::rgba(0x13263666))
+            .bg(popup::scrim())
             .child(body)
             .capture_key_down(cx.listener(move |this, event: &KeyDownEvent, w, cx| {
                 if picker_open {

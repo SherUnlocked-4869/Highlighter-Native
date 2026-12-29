@@ -343,11 +343,10 @@ impl Render for Preview {
             .on_click(|_, _, cx| cx.stop_propagation())
             .on_scroll(|_, _, cx| cx.stop_propagation())
             .child(
-                card()
+                crate::home::popup::dialog(column()).overflow_hidden()
                     .size_full()
                     .max_w(px(1200.))
                     .max_h(px(900.))
-                    .shadow_lg()
                     .child(head)
                     .child(body)
                     .when(self.pixels.is_some(), |d| {

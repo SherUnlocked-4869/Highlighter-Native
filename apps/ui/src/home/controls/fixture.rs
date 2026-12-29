@@ -201,6 +201,46 @@ fn nested_page_transitions_never_move_controls_or_popup_anchors() {
 }
 
 #[test]
+fn popup_respects_square_corners_and_system_contrast_colors() {
+    for (compact, contrast) in [(false, false), (true, false), (false, true)] {
+        let sample = contrast.then(|| crate::tones::Tones::sample_contrast(true));
+        crate::tones::with_sample_colors(sample, || {
+            let mut app = TestAppContext::single();
+            let (_view, cx) = panel(&mut app, compact, false, 3);
+            let trigger = bounds(cx, "sample-trigger");
+            cx.simulate_click(trigger.center(), Default::default());
+            cx.run_until_parked();
+            let menu = bounds(cx, "filter-panel");
+            cx.update(|w, _| {
+                let scale = w.scale_factor();
+                let rect = menu.scale(scale);
+                let expected = if compact || contrast { 0. } else { 8. * scale };
+                let quads = w.painted_quads();
+                // GPUI paints an unrounded center and clipped edge strips.
+                let at = |point| {
+                    quads
+                        .iter()
+                        .find(|q| {
+                            q.bounds == rect
+                                && q.content_mask.bounds.contains(&point)
+                                && q.background.as_solid().is_some_and(|c| c.a > 0.)
+                        })
+                        .unwrap()
+                };
+                let corners = at(rect.origin).corner_radii;
+                assert_eq!(corners.top_left.0, expected);
+                assert_eq!(corners.bottom_right.0, expected);
+                if let Some(t) = sample {
+                    let fill = at(rect.center()).background.as_solid().unwrap();
+                    assert_eq!(fill, gpui::Hsla::from(gpui::rgb(t.surface)));
+                    assert_eq!(crate::home::popup::scrim().a, 0.);
+                }
+            });
+        });
+    }
+}
+
+#[test]
 fn popup_first_frame_is_opaque_and_dismissal_leaves_no_ghost() {
     for (bottom, reduced) in [(false, false), (true, false), (false, true), (true, true)] {
         let mut app = TestAppContext::single();

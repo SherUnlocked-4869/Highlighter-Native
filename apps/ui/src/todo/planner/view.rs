@@ -106,7 +106,7 @@ impl Picker {
                 },
             )
         };
-        let panel = card()
+        let panel = crate::home::popup::menu(column()).overflow_hidden()
             .occlude()
             .id("todo-picker")
             .on_mouse_down_out(
@@ -125,7 +125,6 @@ impl Picker {
             .max_h(height)
             .p(px(6.))
             .gap(px(3.))
-            .shadow_lg()
             .text_size(px(13.))
             .text_color(rgb(c.ink))
             .on_mouse_move(cx.listener(Self::drag_move))

@@ -590,7 +590,7 @@ impl Search {
                 "按空格键关闭预览"
             })));
         Some(
-            div()
+            crate::home::popup::dialog(div())
                 .id("local-search-preview")
                 .occlude()
                 .absolute()
@@ -598,11 +598,6 @@ impl Search {
                 .right(px(10.))
                 .top(px(4.))
                 .bottom(px(6.))
-                .rounded(p.radius)
-                .border_1()
-                .border_color(p.line)
-                .bg(p.panel)
-                .shadow_lg()
                 .overflow_hidden()
                 .flex()
                 .flex_col()

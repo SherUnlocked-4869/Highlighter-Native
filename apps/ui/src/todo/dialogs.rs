@@ -796,12 +796,7 @@ impl Page {
             .max_h(max)
             .when(quick, |d| d.size_full())
             .when(!quick, |d| {
-                d.w(px(width))
-                    .max_w_full()
-                    .rounded(edge(12.))
-                    .border_1()
-                    .border_color(rgb(c.divider))
-                    .shadow_lg()
+                crate::home::popup::dialog(d).w(px(width)).max_w_full()
             })
             .child(header)
             .child(

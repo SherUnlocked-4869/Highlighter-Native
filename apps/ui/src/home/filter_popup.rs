@@ -1,7 +1,7 @@
 //! Anchored, single-choice menus shared by settings, filter bars and forms.
 //! Only the trigger takes part in layout. Its first child's prepainted bounds
 //! include the page's scroll offset and are already in logical window pixels.
-use super::{general::rgb, input};
+use super::{general::rgb, input, popup::{self, FRAME, PAD, ROW}};
 use crate::panel_chrome::Tooltip;
 use gpui::{
     App, Bounds, ClickEvent, Context, Div, Entity, FocusHandle, Focusable,
@@ -74,7 +74,6 @@ impl<I: PickerItems> VisibleItems<I> {
 type Session = Rc<RefCell<Option<Menu>>>;
 type Choose = Rc<dyn Fn(&Key, &mut Window, &mut App)>;
 
-const ROW: f32 = 30.;
 const SEARCH_AT: usize = 10;
 const MIN_WIDTH: f32 = 150.;
 
@@ -521,7 +520,7 @@ impl Picker {
         let session = self.menu.clone();
         let field = self.search.clone();
         let commit = choose.clone();
-        let mut panel = div()
+        let mut panel = popup::menu(div())
             .when(focus_search, |panel| {
                 let menu_focus = self.focus.clone();
                 let input_focus = self.search.focus_handle(cx);
@@ -543,18 +542,13 @@ impl Picker {
             .aria_label(label)
             .cursor_default()
             .w(width)
-            .h(body_h + px(if searchable { 48. } else { 12. }))
+            .h(body_h + px(if searchable { FRAME + 36. } else { FRAME }))
             .flex_none()
             .flex()
             .flex_col()
-            .p(px(5.))
-            .rounded(super::general::edge(8.))
-            .border_1()
-            .border_color(rgb(0xe0e6ee))
-            .bg(rgb(0xffffff))
+            .p(px(PAD))
             .text_color(rgb(0x152d47))
             .text_size(px(13.))
-            .shadow_md()
             .on_mouse_down_out(move |event, w, cx| {
                 // A second press on the same trigger must reach its click handler
                 // without focus-out dismissing and immediately reopening it.
@@ -701,7 +695,7 @@ impl Placement {
         let bottom = self.page.bottom() - px(8.);
         let above = rect.top() - top - px(5.);
         let below = bottom - rect.bottom() - px(5.);
-        let chrome = px(if searchable { 48. } else { 12. });
+        let chrome = px(if searchable { FRAME + 36. } else { FRAME });
         let natural = px(ROW * count.clamp(1, 8) as f32) + chrome;
         let height = natural.min(px(260.)).min(above.max(below)).max(chrome + px(ROW));
         let y = if below < height && above > below {

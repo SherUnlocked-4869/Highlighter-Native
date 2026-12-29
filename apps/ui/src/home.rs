@@ -113,6 +113,7 @@ mod battery;
 mod filter_popup;
 pub(crate) use filter_popup::{Picker, PickerItems};
 pub(crate) mod general;
+pub(crate) mod popup;
 mod output;
 use general::rgb;
 use output::Folder;
@@ -1309,7 +1310,7 @@ impl Render for Home {
             .when(results, |v| {
                     let width = (w.viewport_size().width - px(16.)).min(px(440.));
                     v.child(
-                        div()
+                        popup::menu(div())
                             .absolute()
                             .id("search-results")
                             .debug_selector(|| "home-search-results".into())
@@ -1330,11 +1331,6 @@ impl Render for Home {
                             .left((w.viewport_size().width - width) / 2.)
                             .w(width)
                             .p(px(6.))
-                            .rounded(general::edge(10.))
-                            .border_1()
-                            .border_color(rgb(0xe0e6ee))
-                            .shadow_lg()
-                            .bg(rgb(0xffffff))
                             .when(self.hits.is_empty(), |v| {
                                 v.child(note("未找到匹配的功能或设置").p_2())
                             })

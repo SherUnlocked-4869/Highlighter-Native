@@ -522,16 +522,12 @@ impl Render for Import {
             .size_full()
             .bg(rgb(c.surface))
             .when(!self.standalone, |d| {
-                d.max_w(px(610.))
+                crate::home::popup::dialog(d).max_w(px(610.))
                     .max_h(px(if review.is_some() || self.draft.len() > 1 {
                         680.
                     } else {
                         558.
                     }))
-                    .rounded(edge(12.))
-                    .shadow_lg()
-                    .border_1()
-                    .border_color(rgb(c.divider))
             })
             .child(head)
             .child(line())

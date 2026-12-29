@@ -344,7 +344,7 @@ impl Page {
         let (width, items) = match menu {
             Menu::Range(_) => (478., items),
             _ => (
-                219.,
+                221.,
                 div().child(
                     div()
                         .id("todo-floating-menu")
@@ -354,7 +354,7 @@ impl Page {
                 ),
             ),
         };
-        let panel = card()
+        let panel = crate::home::popup::menu(column()).overflow_hidden()
             .debug_selector(|| "todo-menu-panel".into())
             .occlude()
             .on_mouse_down_out(cx.listener(|this, e: &gpui::MouseDownEvent, w, cx| {
@@ -366,8 +366,7 @@ impl Page {
                 }
             }))
             .w(px(width))
-            .shadow_lg()
-            .p(px(4.))
+            .p(px(crate::home::popup::PAD))
             .child(items);
         let right = matches!(menu, Menu::Detail | Menu::Move | Menu::Convert);
         outside.child(dates::aligned(anchor, right, panel))

@@ -97,16 +97,13 @@ impl Render for Dialog {
                 "輸入 0 立即截圖，最長 65535 秒。",
             )
         };
-        let panel = div()
+        let panel = popup::dialog(div())
             .debug_selector(|| "capture-delay-panel".into())
             .w(px(376.).min(w.viewport_size().width - px(32.)))
             .p_4()
             .flex()
             .flex_col()
             .gap(px(10.))
-            .rounded(general::radius())
-            .bg(rgb(0xffffff))
-            .shadow_lg()
             .child(
                 div()
                     .text_size(px(15.))
@@ -154,7 +151,7 @@ impl Render for Dialog {
             .on_scroll(|_, _, cx| cx.stop_propagation())
             .w(w.viewport_size().width)
             .h(w.viewport_size().height)
-            .bg(gpui::rgba(0x13263666))
+            .bg(popup::scrim())
             .flex()
             .items_center()
             .justify_center()
