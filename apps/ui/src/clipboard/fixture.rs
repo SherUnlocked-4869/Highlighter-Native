@@ -492,6 +492,39 @@ fn a_millisecond_conversion_keeps_the_first_line_visible_at_minimum_size() {
 }
 
 #[test]
+fn tab_follows_the_status_actions_in_both_directions_with_and_without_an_arrival() {
+    let mut app = TestAppContext::single();
+    let (view, cx) = panel(&mut app, &["first", "second"], 380., 420.);
+    key(cx, "down");
+    for arrival in [false, true] {
+        let mut order = vec![Stop::Close];
+        if arrival {
+            cx.update(|_, cx| view.update(cx, |p, cx| {
+                let id = p.history.add("arrival".to_owned()).unwrap();
+                p.rebuild(Change::Background(id), cx);
+            }));
+            cx.run_until_parked();
+            order.push(Stop::Recent);
+        }
+        order.extend([Stop::Merge, Stop::Refresh, Stop::Search, Stop::Category, Stop::Pinned, Stop::History]);
+        cx.update(|w, cx| {
+            let close = view.read(cx).nav.handle(Stop::Close).clone();
+            w.focus(&close, cx);
+        });
+        cx.run_until_parked();
+        for stop in order.iter().skip(1) {
+            key(cx, "tab");
+            cx.update(|w, cx| assert_eq!(view.read(cx).nav.focused(w), Some(*stop)));
+        }
+        for stop in order.iter().rev().skip(1) {
+            key(cx, "shift-tab");
+            cx.update(|w, cx| assert_eq!(view.read(cx).nav.focused(w), Some(*stop)));
+        }
+        assert_eq!(clipboard(cx), SENTINEL);
+    }
+}
+
+#[test]
 fn recent_button_and_keyboard_reconcile_the_same_item_without_resizing_or_copying() {
     for language in locale::Language::ALL {
         locale::with_test_language(language, || {

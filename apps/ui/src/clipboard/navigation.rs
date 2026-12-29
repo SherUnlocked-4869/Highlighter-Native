@@ -22,6 +22,7 @@ focus_stops! {
     Recent,
     PinnedJump,
     Repair,
+    Merge,
     Refresh,
     Search,
     Category,
@@ -45,7 +46,6 @@ focus_stops! {
     Pin,
     Remove,
     Clear,
-    Merge,
     MergeLine,
     MergeBlank,
     MergeSpace,
@@ -333,7 +333,12 @@ impl Panel {
 #[test]
 fn tab_order_matches_handle_indices_and_search_position() {
     assert_eq!(Stop::ALL.len(), 37);
-    assert_eq!(Stop::ALL[5], Stop::Search);
+    // PinnedJump and Repair are mutually exclusive. The visible actions on
+    // the status rail precede the search field and category strip.
+    assert_eq!(&Stop::ALL[..11], &[
+        Stop::Listen, Stop::Close, Stop::Recent, Stop::PinnedJump, Stop::Repair,
+        Stop::Merge, Stop::Refresh, Stop::Search, Stop::Category, Stop::Pinned, Stop::History,
+    ]);
     assert_eq!(Stop::ALL.last(), Some(&Stop::ClearBack));
     for (index, &stop) in Stop::ALL.iter().enumerate() {
         assert_eq!(stop as usize, index);
