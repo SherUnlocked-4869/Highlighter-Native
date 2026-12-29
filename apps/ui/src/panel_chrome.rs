@@ -111,7 +111,9 @@ pub(super) fn status(p: Palette, id: &'static str, color: Rgba, status: String) 
                 .text_size(px(12.))
                 .text_color(p.muted)
                 .child(status.clone())
-                .tooltip(move |_, cx| cx.new(|_| Tooltip(status.clone())).into()),
+                .when(!status.is_empty(), |d| {
+                    d.tooltip(move |_, cx| cx.new(|_| Tooltip(status.clone())).into())
+                }),
         )
 }
 

@@ -2,6 +2,7 @@
 //! user settings, OS clipboard or paste destination. All input is synthetic.
 use super::*;
 use gpui::{ClipboardItem, Pixels, TestAppContext, VisualTestContext};
+use std::time::Duration;
 
 thread_local! {
     static EXCLUDE_UNKNOWN: Cell<bool> = const { Cell::new(false) };
@@ -520,6 +521,97 @@ fn tab_follows_the_status_actions_in_both_directions_with_and_without_an_arrival
             key(cx, "shift-tab");
             cx.update(|w, cx| assert_eq!(view.read(cx).nav.focused(w), Some(*stop)));
         }
+        assert_eq!(clipboard(cx), SENTINEL);
+    }
+}
+
+#[test]
+fn archive_startup_never_shows_an_empty_result_or_toggles_unknown_recording() {
+    for language in locale::Language::ALL {
+        locale::with_test_language(language, || {
+            let mut app = TestAppContext::single();
+            let (view, cx) = panel(&mut app, &[], 380., 420.);
+            let controls = |cx: &mut VisualTestContext| {
+                [
+                    "panel-title",
+                    "panel-badge",
+                    "clip-Close",
+                    "clip-Category",
+                    "clip-actions",
+                ]
+                .map(|id| bounds(cx, id))
+            };
+            let initial = controls(cx);
+            let hint = "clip-archive-loading";
+            cx.update(|_, cx| {
+                view.update(cx, |p, cx| {
+                    p.opening_archive = Some(Default::default());
+                    p.toggle_media(cx);
+                    assert!(!p.media && p.options == prefs::TEXT);
+                    cx.notify();
+                })
+            });
+            cx.run_until_parked();
+            for elapsed in [149, 2] {
+                cx.executor().advance_clock(Duration::from_millis(elapsed));
+                cx.run_until_parked();
+                assert_eq!(cx.debug_bounds(hint).is_some(), elapsed == 2);
+                assert!(cx.debug_bounds("clip-empty").is_none());
+                assert!(cx.debug_bounds("clip-Listen").is_none());
+                assert_eq!(controls(cx), initial);
+            }
+            cx.update(|_, cx| {
+                view.update(cx, |p, cx| {
+                    p.opening_archive = None;
+                    let id = p.history.add("synthetic result".into()).unwrap();
+                    p.refresh(Some(id), cx);
+                })
+            });
+            cx.run_until_parked();
+            assert!(cx.debug_bounds(hint).is_none());
+            assert!(cx.debug_bounds("clip-Listen").is_some());
+            assert_eq!(controls(cx), initial);
+            cx.update(|w, cx| {
+                assert!(view.read(cx).search.focus_handle(cx).is_focused(w));
+                assert_eq!(view.read(cx).rows.len(), 1);
+            });
+            assert_eq!(clipboard(cx), SENTINEL);
+        });
+    }
+}
+
+#[test]
+fn archive_failure_and_disconnection_cancel_the_wait_and_keep_a_way_out() {
+    for disconnected in [false, true] {
+        let mut app = TestAppContext::single();
+        let (view, cx) = panel(&mut app, &[], 380., 420.);
+        cx.update(|_, cx| {
+            view.update(cx, |p, cx| {
+                p.opening_archive = Some(Default::default());
+                cx.notify();
+            })
+        });
+        cx.run_until_parked();
+        cx.update(|_, cx| {
+            view.update(cx, |p, cx| {
+                if disconnected {
+                    p.inbox_disconnected(cx);
+                } else {
+                    p.attach_archive(Err(std::io::Error::other("synthetic read failure")), cx);
+                }
+                assert!(p.opening_archive.is_none());
+            })
+        });
+        cx.executor().advance_clock(Duration::from_millis(200));
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("clip-archive-loading").is_none());
+        assert_eq!(
+            cx.debug_bounds("clip-archive-error").is_some(),
+            !disconnected
+        );
+        assert_eq!(cx.debug_bounds("clip-empty").is_some(), disconnected);
+        assert_eq!(cx.debug_bounds("clip-Repair").is_some(), !disconnected);
+        bounds(cx, "clip-Close");
         assert_eq!(clipboard(cx), SENTINEL);
     }
 }

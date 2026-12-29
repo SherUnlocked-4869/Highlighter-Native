@@ -129,11 +129,8 @@ pub(super) fn start(cx: &mut Context<Panel>, persistent: bool) -> io::Result<Tas
                 continue;
             }
             let Event::Offer(mut incoming) = event else {
-                let _ = panel.update(cx, |this, cx| {
-                    this.status = "托盘收录已断开，仍可手动收录";
-                    cx.notify();
-                });
-                break;
+                let _ = panel.update(cx, Panel::inbox_disconnected);
+                return;
             };
             if let Ok(Arrival::Collect(item, _)) = &mut incoming {
                 item.verify_duplicate(&panel, cx).await;
@@ -145,15 +142,29 @@ pub(super) fn start(cx: &mut Context<Panel>, persistent: bool) -> io::Result<Tas
                 break;
             }
         }
+        // The pipe can close before the first Ready event, including EOF
+        // during the initial handshake. Never leave the window waiting.
+        let _ = panel.update(cx, |this, cx| {
+            if this.opening_archive.is_some() {
+                this.inbox_disconnected(cx);
+            }
+        });
     }))
 }
 
 impl Panel {
-    fn attach_archive(
+    pub(super) fn inbox_disconnected(&mut self, cx: &mut Context<Self>) {
+        self.opening_archive = None;
+        self.status = "托盘收录已断开，仍可手动收录";
+        cx.notify();
+    }
+
+    pub(super) fn attach_archive(
         &mut self,
         loaded: io::Result<history::archive::Loaded>,
         cx: &mut Context<Self>,
     ) {
+        self.opening_archive = None;
         self.archive_unavailable = true;
         cx.notify();
         let Ok(history::archive::Loaded(mut history, writer, changes)) = loaded else {

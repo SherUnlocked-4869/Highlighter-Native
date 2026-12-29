@@ -98,6 +98,10 @@ impl Panel {
         } else if self.scan.busy() && !self.rows.is_empty() && self.pending_copy.is_none() {
             let count = self.counts[self.category as usize];
             tr_format!("正在搜索 · 已找到 {count} 条", "Searching · {count} found", "搜尋中 · 已找到 {count} 筆")
+        } else if self.opening_archive.is_some()
+            && matches!(self.status, "历史记录未开启" | "记录已暂停")
+        {
+            String::new()
         } else if self.session
             && matches!(
                 self.status,
@@ -141,26 +145,32 @@ impl Panel {
         };
         let active = self.pinned_only;
         let top = panel_chrome::title(p, tr("剪贴板历史"), tr("本地"))
-            .child(
-                quiet(
-                    p,
-                    self.nav.button(
-                        Stop::Listen,
-                        "pause",
-                        if recording {
-                            "暂停记录"
-                        } else if self.options & prefs::ENABLED == 0 {
-                            "启用记录"
-                        } else {
-                            "恢复记录"
-                        },
-                        false,
-                    ),
+            .when(self.opening_archive.is_some(), |title| {
+                title.child(div().w(px(72.)).h(px(28.)).flex_none())
+            })
+            .when(self.opening_archive.is_none(), |title| {
+                title.child(
+                    quiet(
+                        p,
+                        self.nav.button(
+                            Stop::Listen,
+                            "pause",
+                            if recording {
+                                "暂停记录"
+                            } else if self.options & prefs::ENABLED == 0 {
+                                "启用记录"
+                            } else {
+                                "恢复记录"
+                            },
+                            false,
+                        ),
+                    )
+                    .min_w(px(72.))
+                    .occlude()
+                    .aria_keyshortcuts("Control+Shift+H")
+                    .on_click(cx.listener(|this, _, _, cx| this.toggle(cx))),
                 )
-                .occlude()
-                .aria_keyshortcuts("Control+Shift+H")
-                .on_click(cx.listener(|this, _, _, cx| this.toggle(cx))),
-            )
+            })
             .child(
                 self.nav.track(Stop::Close, panel_chrome::close("close"))
                     .on_click(cx.listener(|this, _, w, cx| this.hide(w, cx))),
@@ -303,10 +313,14 @@ impl Panel {
                     .aria_selected(active)
                     .aria_position_in_set(i + 1)
                     .aria_size_of_set(Category::TABS.len())
-                    .aria_label(tr_format!(
-                        "{}，{count} 条，Ctrl+{}", "{}, {count}, Ctrl+{}", "{}，{count} 筆，Ctrl+{}",
-                        tr(name), i + 1
-                    ))
+                    .aria_label(if self.opening_archive.is_some() {
+                        format!("{} · Ctrl+{}", tr(name), i + 1)
+                    } else {
+                        tr_format!(
+                            "{}，{count} 条，Ctrl+{}", "{}, {count}, Ctrl+{}", "{}，{count} 筆，Ctrl+{}",
+                            tr(name), i + 1
+                        )
+                    })
                     .when(active, |tab| self.nav.track(Stop::Category, tab))
                     .on_click(cx.listener(move |this, _, _, cx| {
                         if revision == this.intent {

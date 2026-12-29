@@ -218,6 +218,7 @@ struct Panel {
     counts: [usize; Category::TABS.len()],
     history: History,
     archive: Option<(history::archive::Writer, Task<()>)>,
+    opening_archive: Option<crate::motion::Waiting>,
     archive_unavailable: bool,
     repairing: bool,
     rows: Rc<Vec<usize>>,
@@ -333,8 +334,12 @@ pub(super) fn launch() {
                     panel.session = passive;
                     panel.parked = passive;
                     if session {
-                        match inbox::start(cx, passive && !cfg!(feature = "input-probe")) {
-                            Ok(task) => panel._inbox = Some(task),
+                        let persistent = passive && !cfg!(feature = "input-probe");
+                        match inbox::start(cx, persistent) {
+                            Ok(task) => {
+                                panel.opening_archive = persistent.then(Default::default);
+                                panel._inbox = Some(task);
+                            }
                             Err(_) => panel.status = "无法启动托盘收录，仍可手动收录",
                         }
                     }
@@ -522,6 +527,7 @@ impl Panel {
             counts: [0; Category::TABS.len()],
             history: History::default(),
             archive: None,
+            opening_archive: None,
             archive_unavailable: false,
             repairing: false,
             rows: Rc::default(),
@@ -818,6 +824,9 @@ impl Panel {
         self.reading = false;
     }
     fn toggle_media(&mut self, cx: &mut Context<Self>) {
+        if self.opening_archive.is_some() {
+            return;
+        }
         if self.session {
             let mut options = prefs::clipboard_options();
             if self.media {
@@ -882,7 +891,7 @@ impl Panel {
         }
     }
     fn toggle(&mut self, cx: &mut Context<Self>) {
-        if isolated_mode() || self.search.read(cx).composing() {
+        if self.opening_archive.is_some() || isolated_mode() || self.search.read(cx).composing() {
             return;
         }
         let mut options = if self.session {
@@ -1514,6 +1523,15 @@ impl Render for Panel {
         self.prepare_sheet_drag(window, cx);
         let owner = cx.entity().downgrade();
         let rows = self.rows.clone();
+        // The host can find the HWND before the inbox has restored the
+        // archive. Avoid announcing an empty history or hiding session rows.
+        let opening = self.opening_archive.is_some()
+            && self.history.len() == 0
+            && !self.scan.busy();
+        let show_opening = self
+            .opening_archive
+            .as_mut()
+            .is_some_and(|wait| wait.visible(opening, cx));
         let pinned = selected
             .and_then(|id| self.history.get(id))
             .is_some_and(|v| v.pinned);
@@ -1571,13 +1589,30 @@ impl Render for Panel {
                                 .child(self.scan.waiting_label()),
                         )
                     })
-                    .when(rows.is_empty() && !self.scan.busy(), |v| {
+                    .when(show_opening, |v| {
+                        v.flex().items_center().justify_center().child(
+                            div().debug_selector(|| "clip-archive-loading".into())
+                                .text_size(px(13.)).text_color(p.muted)
+                                .child(locale::pick(
+                                    "正在读取历史记录…",
+                                    "Loading clipboard history…",
+                                    "正在讀取歷史記錄…",
+                                )),
+                        )
+                    })
+                    .when(!opening && rows.is_empty() && !self.scan.busy(), |v| {
+                        let unavailable = self.archive_unavailable && self.history.len() == 0;
                         v.flex()
+                            .debug_selector(move || {
+                                if unavailable { "clip-archive-error" } else { "clip-empty" }.into()
+                            })
                             .flex_col()
                             .items_center()
                             .justify_center()
                             .gap_2()
-                            .child(if self.scan.failed() {
+                            .child(if unavailable {
+                                locale::pick("暂时无法读取历史记录", "History unavailable", "暫時無法讀取歷史記錄")
+                            } else if self.scan.failed() {
                                 tr("部分历史暂时无法搜索，记录已保留")
                             } else if self.history.len() > 0 {
                                 tr("暂无匹配记录")
@@ -1587,7 +1622,15 @@ impl Render for Panel {
                                 tr("还没有收录内容")
                             })
                             .child(div().text_sm().text_color(p.muted).child(
-                                if self.history.len() > 0 {
+                                if unavailable && self.repairing {
+                                    locale::pick("正在重新读取…", "Reloading…", "正在重新讀取…")
+                                } else if unavailable {
+                                    locale::pick(
+                                        "点击上方的「重试」重新读取",
+                                        "Use Retry above to reload",
+                                        "點選上方的「重試」重新讀取",
+                                    )
+                                } else if self.history.len() > 0 {
                                     tr("试试其他分类或关键词")
                                 } else {
                                     tr("开启记录后，在其他应用中复制内容")
