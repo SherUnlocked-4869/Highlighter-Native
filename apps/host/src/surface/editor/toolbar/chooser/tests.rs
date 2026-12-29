@@ -727,3 +727,52 @@ fn native_capture_bar_and_flyout_do_not_change_exported_pixels() {
         assert!(pixels(&c) == before);
     }
 }
+
+// Opt-in Release sample for the same synthetic capture on both revisions.
+// These are GDI costs, without a product window or display presentation.
+#[test]
+#[ignore = "Release CPU and offscreen GDI timing, no elapsed-time assertion"]
+fn capture_menu_paint_times() {
+    fn samples(dpi: i32, phase: &str, mut draw: impl FnMut(usize)) {
+        let mut us = Vec::with_capacity(65);
+        for i in 0..65 {
+            let start = std::time::Instant::now();
+            draw(i);
+            assert_ne!(unsafe { GdiFlush() }, 0);
+            us.push(start.elapsed().as_micros());
+        }
+        let first = us.remove(0);
+        us.sort_unstable();
+        eprintln!("toolbar_us,{dpi},{phase},{first},{},{}", us[32], us[60]);
+    }
+    let target = canvas(1920, 1080, 96);
+    let dc = target.dc;
+    for dpi in [96, 120, 144, 192] {
+        let mut c = canvas(1920, 1080, dpi);
+        c.editor.tool = Tool::Select;
+        samples(dpi, "strip", |_| c.toolbar(dc));
+        samples(dpi, "open", |_| {
+            Panel::new(&c, Action::More, false)
+                .unwrap()
+                .paint(dc, &c.editor)
+        });
+        let mut panel = Panel::new(&c, Action::More, false).unwrap();
+        let mut rows = panel
+            .cells
+            .iter()
+            .filter(|cell| matches!(cell.key, Key::Run(_)));
+        let a = rows.next().unwrap();
+        let b = rows.next().unwrap();
+        let keys = [a.key, b.key];
+        let r = a.rect;
+        let bottom = b.rect.y + b.rect.h;
+        samples(dpi, "hover", |i| unsafe {
+            let saved = SaveDC(dc);
+            assert_ne!(saved, 0);
+            assert!(IntersectClipRect(dc, r.x, r.y, r.x + r.w, bottom) > 1);
+            panel.hover = Some(keys[i % 2]);
+            panel.paint(dc, &c.editor);
+            assert_ne!(RestoreDC(dc, saved), 0);
+        });
+    }
+}

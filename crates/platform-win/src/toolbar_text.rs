@@ -15,6 +15,11 @@ pub fn scale(font_height: i32) -> i32 {
 // Use just one, ignoring the unused high byte written by GDI.
 #[inline]
 pub fn coverage(pixels: &[u32], stride: usize, scale: usize, x: usize, y: usize) -> f32 {
+    sample_sum(pixels, stride, scale, x, y) as f32 / (255 * scale * scale) as f32
+}
+
+#[inline]
+fn sample_sum(pixels: &[u32], stride: usize, scale: usize, x: usize, y: usize) -> u32 {
     let start = (y * stride + x) * scale;
     let mut sum = 0;
     for dy in 0..scale {
@@ -24,7 +29,27 @@ pub fn coverage(pixels: &[u32], stride: usize, scale: usize, x: usize, y: usize)
             .map(|p| p & 255)
             .sum::<u32>();
     }
-    sum as f32 / (255 * scale * scale) as f32
+    sum
+}
+
+// Specialize the small sample grid once per label. Scan order places the
+// output at or behind the first sample just read, even with a padded stride.
+fn compact<const N: usize>(pixels: &mut [u32], stride: usize, w: usize, h: usize, rgb: u32) {
+    let count = (N * N) as u32;
+    for y in 0..h {
+        for x in 0..w {
+            let sum = sample_sum(pixels, stride, N, x, y);
+            let a = (sum + count / 2) / count;
+            pixels[y * stride + x] = match a {
+                0 => 0,
+                255 => 0xff000000 | rgb,
+                _ => {
+                    let channel = |shift: u32| ((((rgb >> shift) & 255) * a + 127) / 255) << shift;
+                    (a << 24) | channel(16) | channel(8) | channel(0)
+                }
+            };
+        }
+    }
 }
 
 /// A reusable white-on-black mask. It owns a separate DC so drawing a
@@ -137,14 +162,12 @@ impl Glyphs<'_> {
         unsafe {
             let pixels =
                 std::slice::from_raw_parts_mut(self.mask.bits, stride * self.height as usize);
-            // Compact into the top left in scan order. Each write is at or
-            // behind the first sample of the block we just finished reading.
-            for y in 0..h as usize {
-                for x in 0..w as usize {
-                    let a = (coverage(pixels, stride, scale as usize, x, y) * 255. + 0.5) as u32;
-                    let channel = |shift: u32| ((((rgb >> shift) & 255) * a + 127) / 255) << shift;
-                    pixels[y * stride + x] = (a << 24) | channel(16) | channel(8) | channel(0);
-                }
+            match scale {
+                1 => compact::<1>(pixels, stride, w as usize, h as usize, rgb),
+                2 => compact::<2>(pixels, stride, w as usize, h as usize, rgb),
+                3 => compact::<3>(pixels, stride, w as usize, h as usize, rgb),
+                4 => compact::<4>(pixels, stride, w as usize, h as usize, rgb),
+                _ => return false,
             }
             AlphaBlend(
                 target,
@@ -166,4 +189,39 @@ impl Glyphs<'_> {
             ) != 0
         }
     }
+}
+
+#[test]
+fn compact_matches_every_gray_coverage_and_preserves_padded_rows() {
+    fn check<const N: usize>() {
+        let rgb = 0x9465da;
+        let count = N * N;
+        let width = count * 255 + 1;
+        let stride = width * N + 5;
+        let mut pixels = vec![0x5a5a5a5a; stride * N * 2];
+        for x in 0..width {
+            for i in 0..count {
+                let shade = (x / count + usize::from(i < x % count)) as u32;
+                let index = (i / N) * stride + x * N + i % N;
+                pixels[index] = shade * 0x010101;
+                pixels[index + stride * N] = (255 - shade) * 0x010101;
+            }
+        }
+        let original = pixels.clone();
+        compact::<N>(&mut pixels, stride, width, 2, rgb);
+        for y in 0..2 {
+            for x in 0..width {
+                let a = (coverage(&original, stride, N, x, y) * 255. + 0.5) as u32;
+                let channel = |shift: u32| ((((rgb >> shift) & 255) * a + 127) / 255) << shift;
+                let expected = (a << 24) | channel(16) | channel(8) | channel(0);
+                assert_eq!(pixels[y * stride + x], expected, "scale {N} gray {x} row {y}");
+            }
+            let padding = y * stride + width..(y + 1) * stride;
+            assert_eq!(pixels[padding.clone()], original[padding]);
+        }
+    }
+    check::<1>();
+    check::<2>();
+    check::<3>();
+    check::<4>();
 }

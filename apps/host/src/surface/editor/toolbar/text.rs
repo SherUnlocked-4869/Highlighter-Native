@@ -76,6 +76,18 @@ impl Text {
         if unsafe { RectVisible(self.dc, &r) } == 0 {
             return;
         }
+        let original = r;
+        // The search field and command rows can be several hundred pixels
+        // wider than their text. Only trim the unused end of left-aligned,
+        // single-line masks. Keep a full em for overhangs and fallbacks.
+        let em = self.height / self.scale;
+        if flags & DT_SINGLELINE != 0
+            && flags & (DT_CENTER | DT_RIGHT | DT_RTLREADING | DT_EXPANDTABS) == 0
+            && r.right - r.left > 5 * em
+            && let Some(size) = self.measure(label)
+        {
+            r.right = r.right.min(r.left + size.cx + em);
+        }
         let w = (r.right - r.left) * self.scale;
         let h = (r.bottom - r.top) * self.scale;
         let paint = |mask: &mut Mask| {
@@ -108,6 +120,7 @@ impl Text {
         if !ok {
             // Keep the normal-size font on the destination for GDI fallback.
             unsafe {
+                r = original;
                 SetTextColor(self.dc, colorref(ink));
                 let label = label.strip_suffix(&[0]).unwrap_or(label);
                 let flags = (flags | DT_NOPREFIX) & !DT_MODIFYSTRING;
