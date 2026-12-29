@@ -2,13 +2,15 @@ use platform_win::locale::tr;
 use super::toolbar::{entry, group};
 use super::*;
 use highlighter_host::settings::{self as prefs, PrivacyRules, watermark::Watermark};
+mod fields;
+use fields::Key;
 mod pins;
 
 pub(super) const SECTION_COUNT: usize = 3;
 
 pub(super) struct CaptureForm {
     pub(super) ocr: ocr::Settings,
-    pub(super) fields: [Entity<input::TextInput>; 3],
+    fields: fields::Editors,
     date: bool,
     shutter: bool,
     cursor: bool,
@@ -19,7 +21,6 @@ pub(super) struct CaptureForm {
     privacy: PrivacyRules,
     pin_step: u32,
 }
-const NAMES: [&str; 3] = ["文件命名模板", "水印文字", "水印不透明度"];
 
 type PrivacyField = fn(&mut PrivacyRules) -> &mut bool;
 const PRIVACY_FIELDS: [(&str, PrivacyField); 6] = [
@@ -35,7 +36,7 @@ impl CaptureForm {
     #[cfg(all(test, todo_view_tests))]
     pub(super) fn synthetic(w: &mut Window, cx: &mut Context<Home>) -> Self {
         Self {
-            fields: NAMES.map(|name| super::fixture::compact_field(cx, w, name, "")),
+            fields: fields::Editors::synthetic(w, cx),
             ocr: ocr::Settings::synthetic(w, cx),
             date: false, shutter: false, cursor: false, auto_save: false, simple_toolbar: true,
             pins: Default::default(), serial: false, privacy: Default::default(), pin_step: 10,
@@ -44,21 +45,13 @@ impl CaptureForm {
 
     pub(super) fn new(w: &mut Window, cx: &mut Context<Home>) -> Self {
         let mark = Watermark::read();
-        let hints = ["Highlighter_{date}_{time}", "输入水印文字", "0–100"];
-        let values = [
+        let fields = fields::Editors::new(w, cx, [
+            prefs::mask::text(),
             prefs::output::template(),
             mark.content,
             mark.opacity.to_string(),
-        ];
-        let fields = std::array::from_fn(|i| {
-            let field = input::field(cx, w, NAMES[i], hints[i], 0, values[i].clone());
-            field.update(cx, |f, _| f.compact = true);
-            cx.on_blur(&field.focus_handle(cx), w, move |home, w, cx| {
-                home.save_capture_field(i, w, cx)
-            })
-            .detach();
-            field
-        });
+            gallery::limit().to_string(),
+        ]);
         Self {
             ocr: ocr::Settings::new(w, cx),
             fields,
@@ -75,72 +68,11 @@ impl CaptureForm {
     }
 
     pub(super) fn input_for(&self, label: &str) -> Option<&Entity<input::TextInput>> {
-        NAMES
-            .iter()
-            .position(|name| *name == label)
-            .map(|i| &self.fields[i])
+        self.fields.input_for(label)
     }
 }
 
 impl Home {
-    fn save_capture_field(&mut self, i: usize, w: &mut Window, cx: &mut Context<Self>) {
-        let field = &self.capture_form.fields[i];
-        if field.read(cx).composing() {
-            return;
-        }
-        let text = field.read(cx).query().trim().to_owned();
-        let result = match i {
-            0 => prefs::output::set_template(&text),
-            1 => {
-                let mut mark = Watermark::read();
-                mark.content = text;
-                mark.save()
-            }
-            _ => {
-                let Ok(n) = text.parse::<i64>() else {
-                    self.message = Some("水印不透明度请输入 0 到 100 之间的整数");
-                    input::notify_after_edit(cx);
-                    return;
-                };
-                let mut mark = Watermark::read();
-                mark.opacity = n.clamp(0, 100) as u8;
-                input::sync_text(field, &mark.opacity.to_string(), w, cx);
-                mark.save()
-            }
-        };
-        self.message = result.err();
-        input::notify_after_edit(cx);
-    }
-
-    fn capture_field(
-        &self,
-        name: &'static str,
-        detail: &'static str,
-        field: &Entity<input::TextInput>,
-        narrow: bool,
-        cx: &Context<Self>,
-    ) -> Div {
-        let input = field.clone();
-        let box_ = div()
-            .min_w_0()
-            .px_2()
-            .rounded(general::edge(6.))
-            .border_1()
-            .border_color(rgb(0xd7e1ec))
-            .bg(rgb(0xffffff))
-            .when(narrow, |v| v.w(px(108.)))
-            .when(!narrow, |v| v.w(gpui::relative(0.45)))
-            .capture_key_down(cx.listener(move |home, event: &KeyDownEvent, w, cx| {
-                if event.keystroke.key == "enter" && !input.read(cx).composing() {
-                    w.focus(&home.focus, cx);
-                    cx.stop_propagation();
-                }
-            }))
-            .child(field.clone());
-        self.spot(name, entry(false))
-            .child(general::label(name, detail))
-            .child(box_)
-    }
 
     pub(super) fn capture_page(&self, container: Div, cx: &mut Context<Self>) -> Div {
         match self.tab {
@@ -191,9 +123,7 @@ impl Home {
                     })),
                 )
         };
-        let field = |i: usize, detail| {
-            self.capture_field(NAMES[i], detail, &self.capture_form.fields[i], i == 2, cx)
-        };
+        let field = |key, detail| self.capture_field(key, detail, cx);
         container
             .child(title("选区与工具栏"))
             .child(group()
@@ -216,13 +146,7 @@ impl Home {
                     false,
                 ))
                 .child(self.spot("长截图默认方向", direction))
-                .child(self.capture_field(
-                    "截图选区遮罩",
-                    "支持十六进制颜色或 rgba。",
-                    &self.mask,
-                    false,
-                    cx,
-                ))
+                .child(field(Key::Mask, "支持十六进制颜色或 rgba。"))
                 .child(toggle("双击复制截图", "", self.double_copy, false))
                 .child(toggle(
                     "精简截图工具栏",
@@ -242,7 +166,7 @@ impl Home {
             .child(group()
                 .child(self.spot("截图导出目录", self.output_row(Folder::Export, cx)))
                 .child(field(
-                    0,
+                    Key::Template,
                     "在时间戳后附加名称，支持 {app}、{date}、{time}、{datetime}。",
                 ))
                 .child(toggle(
@@ -266,8 +190,8 @@ impl Home {
                     self.capture_form.serial,
                     false,
                 ))
-                .child(field(1, "选择水印工具时使用的默认文字。"))
-                .child(field(2, "0–100%"))
+                .child(field(Key::Watermark, "选择水印工具时使用的默认文字。"))
+                .child(field(Key::Opacity, "0–100%"))
                 .child(toggle(
                     "水印附加日期",
                     "在水印文字后附加年月日和时分秒。",
@@ -285,13 +209,7 @@ impl Home {
                     self.keep_shots,
                     false,
                 ))
-                .child(self.capture_field(
-                    "历史数量上限",
-                    "10–1000 张，达到上限后从最早的历史开始清理。",
-                    &self.shot_limit,
-                    true,
-                    cx,
-                ))
+                .child(field(Key::HistoryLimit, "10–1000 张，达到上限后从最早的历史开始清理。"))
                 .child(self.spot("截图历史存储目录", self.output_row(Folder::History, cx)))
             )
     }

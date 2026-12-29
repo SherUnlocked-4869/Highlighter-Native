@@ -74,6 +74,7 @@ try {
         $filters += 'home::fixture::'
         $filters += 'home::local_search::fixture::'
         $filters += 'home::ocr::fixture::'
+        $filters += 'home::capture::fields::fixture::'
         $filters += 'home::delay::fixture::'
         $filters += 'home::usage::view::prices::fixture::'
         $filters += 'document::fixture::'

@@ -224,8 +224,6 @@ struct Initial {
     general: general::General,
     folders: [output::Output; 2],
     capture_form: capture::CaptureForm,
-    mask: Entity<input::TextInput>,
-    shot_limit: Entity<input::TextInput>,
     double_copy: bool,
     keep_shots: bool,
     favorites: Favorites,
@@ -241,12 +239,10 @@ struct Home {
     system: system::System,
     folders: [output::Output; 2],
     capture_form: capture::CaptureForm,
-    mask: Entity<input::TextInput>,
     double_copy: bool,
     shots: Option<Entity<shots::Gallery>>,
     shots_mark: Option<shots::Bookmark>,
     keep_shots: bool,
-    shot_limit: Entity<input::TextInput>,
     results_scroll: gpui::ScrollHandle,
     quick_tab: usize,
     favorites: Favorites,
@@ -574,44 +570,6 @@ impl Home {
         });
         let search = input::field(cx, w, "搜索功能或设置", "搜索功能或设置", 1, String::new());
         search.update(cx, |field, _| field.compact = true);
-        let mask = input::field(
-            cx,
-            w,
-            "截图选区遮罩",
-            "rgba(0,0,0,.46)",
-            1,
-            highlighter_host::settings::mask::text(),
-        );
-        mask.update(cx, |f, _| f.compact = true);
-        cx.on_blur(&mask.focus_handle(cx), w, |this: &mut Home, _, cx| {
-            let field = this.mask.read(cx);
-            if field.composing() {
-                return;
-            }
-            let value = field.query().trim();
-            if value != highlighter_host::settings::mask::text() {
-                this.message = highlighter_host::settings::mask::save(value).err();
-                if this.message.is_none() {
-                    this.receipt.confirm("已保存，下一次截图生效", cx);
-                } else {
-                    input::notify_after_edit(cx);
-                }
-            }
-        })
-        .detach();
-        let shot_limit = input::field(
-            cx,
-            w,
-            "历史数量上限",
-            "10–1000",
-            2,
-            gallery::limit().to_string(),
-        );
-        shot_limit.update(cx, |f, _| f.compact = true);
-        cx.on_blur(&shot_limit.focus_handle(cx), w, |this: &mut Home, _, cx| {
-            this.save_limit(cx)
-        })
-        .detach();
         let focus = cx.focus_handle();
         w.focus(&focus, cx);
         cx.on_blur(&focus, w, |this, w, cx| {
@@ -665,10 +623,8 @@ impl Home {
             general: general::General::new(w, cx),
             capture_form: capture::CaptureForm::new(w, cx),
             folders: [Folder::Export, Folder::History].map(|kind| output::Output::new(kind, w, cx)),
-            mask,
             double_copy: highlighter_host::settings::enabled(highlighter_host::settings::DOUBLE_COPY),
             keep_shots: gallery::enabled(),
-            shot_limit,
             manual_selection: toolbar::Manual::default(),
         };
         let mut home = Self::assemble(initial, search, focus, w, cx);
@@ -711,7 +667,7 @@ impl Home {
             }
         })
         .detach();
-        let Initial { general, folders, capture_form, mask, shot_limit, double_copy, keep_shots, favorites, manual_selection } = initial;
+        let Initial { general, folders, capture_form, double_copy, keep_shots, favorites, manual_selection } = initial;
         let quick_tab = if favorites.startup { FAVORITES_TAB } else { 0 };
         Self {
             states: 0,
@@ -722,12 +678,10 @@ impl Home {
             system: system::System::default(),
             capture_form,
             folders,
-            mask,
             double_copy,
             shots: None,
             shots_mark: None,
             keep_shots,
-            shot_limit,
             results_scroll: gpui::ScrollHandle::new(),
             quick_tab,
             favorites,
@@ -1105,23 +1059,6 @@ impl Home {
             w.focus(&self.focus, cx);
         }
         cx.notify();
-    }
-    fn save_limit(&mut self, cx: &mut Context<Self>) {
-        let field = self.shot_limit.read(cx);
-        if field.composing() {
-            return;
-        }
-        let value = field.query().trim().parse::<u32>().ok();
-        self.message = match value {
-            Some(n @ 10..=1000) if n == gallery::limit() => None,
-            Some(n @ 10..=1000) if gallery::set_limit(n) => {
-                self.receipt.confirm("历史数量上限已保存，下次记录截图时生效", cx);
-                None
-            }
-            Some(10..=1000) => Some("无法保存历史数量上限"),
-            _ => Some("请输入 10 到 1000 之间的整数"),
-        };
-        input::notify_after_edit(cx);
     }
     fn setting(
         &self,

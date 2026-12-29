@@ -75,8 +75,6 @@ pub(super) fn sample(w: &mut Window, cx: &mut Context<Home>) -> Home {
         capture_form: capture::CaptureForm::synthetic(w, cx),
         folders: [Folder::Export, Folder::History]
             .map(|kind| output::Output::synthetic(kind, w, cx)),
-        mask: compact_field(cx, w, "截图选区遮罩", "rgba(0,0,0,.46)"),
-        shot_limit: compact_field(cx, w, "历史数量上限", "100"),
         double_copy: true,
         keep_shots: true,
         manual_selection: toolbar::Manual::synthetic(),

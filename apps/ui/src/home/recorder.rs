@@ -165,16 +165,6 @@ impl Home {
             cx.stop_propagation();
             return;
         }
-        if self.page == 3
-            && key == "enter"
-            && [&self.shot_limit, &self.mask]
-                .iter()
-                .any(|f| f.focus_handle(cx).is_focused(w) && !f.read(cx).composing())
-        {
-            w.focus(&self.focus, cx);
-            cx.stop_propagation();
-            return;
-        }
         if self.search.read(cx).composing() {
             return;
         }
