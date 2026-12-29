@@ -40,6 +40,7 @@ pub(super) struct Scan {
     detail: Option<usize>,
     pub(super) retained: Option<updates::RetainedTop>,
     results: Results,
+    progress: Option<(usize, usize)>,
     job: Option<Job>,
     page: Option<Job>,
 }
@@ -53,6 +54,17 @@ fn narrower(previous: &str, query: &str) -> bool {
 }
 
 impl Scan {
+    #[cfg(all(test, todo_view_tests))]
+    pub(super) fn synthetic_pending(stop: Arc<AtomicBool>) -> Self {
+        Self {
+            job: Some(Job {
+                stop,
+                _task: Task::ready(()),
+            }),
+            ..Self::default()
+        }
+    }
+
     pub(super) fn incomplete(&self) -> bool {
         self.busy() || self.page.is_some()
     }
@@ -89,6 +101,17 @@ impl Scan {
 
     pub(super) fn busy(&self) -> bool {
         self.job.is_some()
+    }
+    pub(super) fn waiting_label(&self) -> String {
+        if let Some((checked, total)) = self.progress {
+            tr_format!(
+                "正在搜索 · 已检查 {checked}/{total}",
+                "Searching · Checked {checked}/{total}",
+                "搜尋中 · 已檢查 {checked}/{total}"
+            )
+        } else {
+            tr("正在搜索…").into()
+        }
     }
     pub(super) fn failed(&self) -> bool {
         self.results.failed
@@ -135,6 +158,28 @@ impl Results {
 struct Batch {
     results: Results,
     finished: bool,
+}
+
+enum Update {
+    Matches(Batch, Option<Watch>),
+    Checked(usize, usize),
+}
+
+// Report the number examined, never the number of matches. Updates are
+// optional and use the same bounded channel as results. No polling timer.
+#[derive(Default)]
+struct Progress {
+    last: Duration,
+}
+
+impl Progress {
+    fn due(&mut self, elapsed: Duration) -> bool {
+        if elapsed.saturating_sub(self.last) < Duration::from_millis(200) {
+            return false;
+        }
+        self.last = elapsed;
+        true
+    }
 }
 
 // Read in display order. Yield after the first short slice, the first
@@ -186,7 +231,12 @@ impl<'a> Reader<'a> {
     }
 
     fn next_batch(&mut self) -> Option<Batch> {
-        if self.records.len() == 0 {
+        self.read_batch(|_| {})
+    }
+
+    fn read_batch(&mut self, mut on_remaining: impl FnMut(usize)) -> Option<Batch> {
+        let remaining = self.records.len();
+        if remaining == 0 {
             return None;
         }
         let mut results = Results::default();
@@ -224,6 +274,9 @@ impl<'a> Reader<'a> {
             {
                 break;
             }
+            if (index + 1).is_multiple_of(16) && index + 1 < remaining {
+                on_remaining(remaining - index - 1);
+            }
         }
         self.first = false;
         (!self.stop.load(Ordering::Acquire)).then_some(Batch {
@@ -245,6 +298,30 @@ fn scan(records: Vec<(usize, Record)>, query: &str, stop: &AtomicBool) -> Result
 }
 
 impl Panel {
+    pub(super) fn search_progress(
+        &mut self,
+        current: &Arc<AtomicBool>,
+        checked: usize,
+        total: usize,
+        cx: &mut Context<Self>,
+    ) {
+        // Once a result is visible the header already reports matches. Never
+        // rebuild the grid, touch the selection or revive a superseded query.
+        if self.parked
+            || !self.rows.is_empty()
+            || current.load(Ordering::Acquire)
+            || !self
+                .scan
+                .job
+                .as_ref()
+                .is_some_and(|job| Arc::ptr_eq(&job.stop, current))
+        {
+            return;
+        }
+        self.scan.progress = Some((checked, total));
+        cx.notify();
+    }
+
     pub(super) fn search_saved(
         &mut self,
         change: Change,
@@ -344,7 +421,7 @@ impl Panel {
                         ..Results::default()
                     };
                     let _ = tx
-                        .send((
+                        .send(Update::Matches(
                             Batch {
                                 results,
                                 finished: true,
@@ -354,7 +431,14 @@ impl Panel {
                         .await;
                     return;
                 }
-                while let Some(mut batch) = reader.next_batch() {
+                let total = reader.records.len();
+                let started = std::time::Instant::now();
+                let mut progress = Progress::default();
+                while let Some(mut batch) = reader.read_batch(|remaining| {
+                    if progress.due(started.elapsed()) {
+                        let _ = tx.try_send(Update::Checked(total - remaining, total));
+                    }
+                }) {
                     let verified = if batch.finished {
                         let witness = watch.take();
                         batch.results.failed |= witness.as_ref().is_some_and(|w| !w.unchanged());
@@ -362,16 +446,30 @@ impl Panel {
                     } else {
                         None
                     };
-                    if tx.send((batch, verified)).await.is_err() {
+                    if tx.send(Update::Matches(batch, verified)).await.is_err() {
                         return;
                     }
                 }
             });
             let mut published = false;
-            while let Ok((batch, verified)) = rx.recv().await {
+            while let Ok(update) = rx.recv().await {
                 if current.load(Ordering::Acquire) {
                     return;
                 }
+                let (batch, verified) = match update {
+                    Update::Matches(batch, verified) => (batch, verified),
+                    Update::Checked(checked, total) => {
+                        if panel
+                            .update(cx, |this, cx| {
+                                this.search_progress(&current, checked, total, cx);
+                            })
+                            .is_err()
+                        {
+                            return;
+                        }
+                        continue;
+                    }
+                };
                 let finished = batch.finished;
                 if panel
                     .update(cx, |this, cx| {
@@ -389,6 +487,7 @@ impl Panel {
                         }
                         if finished {
                             this.scan.job.take();
+                            this.scan.progress = None;
                             if !this.scan.failed() {
                                 this.scan.watch = verified;
                             }

@@ -132,6 +132,45 @@ fn complete_previews_obey_source_changes_and_known_failures() {
 }
 
 #[test]
+fn slow_scan_progress_is_throttled_and_does_not_delay_cancellation_or_change_matches() {
+    let mut gate = Progress::default();
+    for (ms, due) in [
+        (0, false),
+        (199, false),
+        (200, true),
+        (201, false),
+        (399, false),
+        (400, true),
+    ] {
+        assert_eq!(gate.due(Duration::from_millis(ms)), due);
+    }
+    let sample = mixed(512, false);
+    let stop = AtomicBool::new(false);
+    let records = || sample.saved.records(Category::All, false);
+    let query = "absent";
+    let mut reader = Reader::new(records(), query, &stop);
+    let total = reader.records.len();
+    let mut checked = 0;
+    let mut found = Results::default();
+    while let Some(batch) = reader.read_batch(|remaining| {
+        assert!(remaining > 0 && total - remaining > checked);
+        checked = total - remaining;
+    }) {
+        found.merge(batch.results);
+    }
+    assert!(checked > 0 && checked < total);
+    assert!(!found.failed);
+    assert_eq!(found.ids, scan(records(), query, &stop).ids);
+    let mut reader = Reader::new(records(), query, &stop);
+    while reader
+        .read_batch(|_| stop.store(true, Ordering::Release))
+        .is_some()
+    {}
+    assert!(stop.load(Ordering::Acquire));
+    assert!(!reader.records.as_slice().is_empty());
+}
+
+#[test]
 fn prioritize_current_tab_and_pins_stop_before_reading_the_tail() {
     let sample = mixed(500, false);
     let records = sample.saved.records(Category::Files, true);

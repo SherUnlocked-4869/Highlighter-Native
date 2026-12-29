@@ -1571,7 +1571,13 @@ impl Render for Panel {
                     .track_focus(self.nav.handle(Stop::History))
                     .on_mouse_down(MouseButton::Left, |_, w, _| w.prevent_default())
                     .focus_visible(move |s| s.border_color(p.accent))
-                    .when(rows.is_empty() && self.scan.busy(),|v|v.flex().items_center().justify_center().child(tr("正在搜索…")))
+                    .when(rows.is_empty() && self.scan.busy(), |v| {
+                        v.flex().items_center().justify_center().child(
+                            div().debug_selector(|| "clip-search-progress".into())
+                                .text_size(px(13.)).text_color(p.muted)
+                                .child(self.scan.waiting_label()),
+                        )
+                    })
                     .when(rows.is_empty() && !self.scan.busy(), |v| {
                         v.flex()
                             .flex_col()

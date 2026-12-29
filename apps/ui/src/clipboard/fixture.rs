@@ -525,6 +525,60 @@ fn tab_follows_the_status_actions_in_both_directions_with_and_without_an_arrival
 }
 
 #[test]
+fn slow_search_reports_work_without_moving_controls_or_replaying_stale_progress() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    for language in locale::Language::ALL {
+        locale::with_test_language(language, || {
+            let mut app = TestAppContext::single();
+            let (view, cx) = panel(&mut app, &["fresh synthetic row"], 380., 420.);
+            let footer = bounds(cx, "clip-actions");
+            let first = Arc::new(AtomicBool::new(false));
+            let next = Arc::new(AtomicBool::new(false));
+            cx.update(|_, cx| {
+                view.update(cx, |p, cx| {
+                    p.wait_for_search();
+                    p.selected = None;
+                    p.scan = search::Scan::synthetic_pending(first.clone());
+                    cx.notify();
+                })
+            });
+            cx.run_until_parked();
+            let waiting = bounds(cx, "clip-search-progress");
+            cx.update(|_, cx| {
+                view.update(cx, |p, cx| {
+                    p.search_progress(&first, 4896, 5000, cx);
+                    assert!(p.scan.waiting_label().contains("4896/5000"));
+                })
+            });
+            cx.run_until_parked();
+            let working = bounds(cx, "clip-search-progress");
+            assert_eq!(waiting.center().y, working.center().y);
+            assert_eq!(bounds(cx, "clip-actions"), footer);
+            cx.update(|w, cx| {
+                view.update(cx, |p, cx| {
+                    p.scan = search::Scan::synthetic_pending(next.clone());
+                    assert!(first.load(Ordering::Acquire));
+                    p.search_progress(&first, 4999, 5000, cx);
+                    assert!(!p.scan.waiting_label().contains("5000"));
+                    input::sync_text(&p.search, "fresh", w, cx);
+                })
+            });
+            cx.run_until_parked();
+            cx.update(|_, cx| {
+                view.update(cx, |p, cx| {
+                    assert!(next.load(Ordering::Acquire));
+                    p.search_progress(&next, 200, 230, cx);
+                    assert!(!p.scan.busy() && !p.scan.waiting_label().contains("230"));
+                    assert_eq!(p.rows.len(), 1);
+                })
+            });
+            assert!(cx.debug_bounds("clip-search-progress").is_none());
+            assert_eq!(clipboard(cx), SENTINEL);
+        });
+    }
+}
+
+#[test]
 fn recent_button_and_keyboard_reconcile_the_same_item_without_resizing_or_copying() {
     for language in locale::Language::ALL {
         locale::with_test_language(language, || {
