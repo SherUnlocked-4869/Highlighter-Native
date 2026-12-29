@@ -1,6 +1,66 @@
 use super::*;
 use platform_win::appearance::{Tones, ToolbarTheme};
 
+#[test]
+fn rounded_controls_blend_symmetrically_and_survive_partial_paint() {
+    let pixel = |dc, x, y| unsafe { GetPixel(dc, x, y) };
+    let r = RECT {
+        left: 9,
+        top: 11,
+        right: 118,
+        bottom: 80,
+    };
+    let background = 0xebebeb;
+    for dpi in [96, 120, 144, 168, 192, 240, 480] {
+        for (fill, edge) in [(0x342318, 0x8c745a), (0xede2ae, 0xede2ae), (0xffffff, 0)] {
+            let full = canvas();
+            let diameter = px(18, dpi);
+            round(full.dc, r, fill, edge, diameter);
+            assert_eq!(pixel(full.dc, r.left - 1, r.top + 20), background);
+            assert_eq!(pixel(full.dc, r.right, r.bottom - 20), background);
+            assert_eq!(pixel(full.dc, r.left, r.top), background);
+            assert_eq!(pixel(full.dc, r.left + 50, r.top), edge);
+            assert_eq!(pixel(full.dc, r.left + 50, r.top + 1), fill);
+            let tile = canvas();
+            let x0 = r.left + 2;
+            let y0 = r.top + 1;
+            unsafe {
+                assert_ne!(SetViewportOrgEx(tile.dc, 1 - x0, 1 - y0, null_mut()), 0);
+                assert!(IntersectClipRect(tile.dc, x0, y0, r.right, r.bottom) > 1);
+            }
+            round(tile.dc, r, fill, edge, diameter);
+            unsafe {
+                assert_ne!(SetViewportOrgEx(tile.dc, 0, 0, null_mut()), 0);
+                SelectClipRgn(tile.dc, null_mut());
+            }
+            let mut shades = std::collections::HashSet::new();
+            for y in 0..=(diameter / 2).min(34) {
+                assert_eq!(pixel(tile.dc, 0, y), background);
+                for x in 0..=(diameter / 2).min(34) {
+                    let a = pixel(full.dc, r.left + x, r.top + y);
+                    let right = r.right - 1 - x;
+                    let bottom = r.bottom - 1 - y;
+                    assert_eq!(a, pixel(full.dc, right, r.top + y));
+                    assert_eq!(a, pixel(full.dc, r.left + x, bottom));
+                    assert_eq!(a, pixel(full.dc, right, bottom));
+                    assert_eq!(a, pixel(tile.dc, right - x0 + 1, bottom - y0 + 1));
+                    if x >= 2 && y >= 1 {
+                        assert_eq!(a, pixel(tile.dc, x - 1, y));
+                    }
+                    if ![fill, edge, background].contains(&a) {
+                        shades.insert(a);
+                    }
+                }
+            }
+            assert!(
+                shades.len() >= 5,
+                "only {} intermediate shades at {dpi} dpi",
+                shades.len()
+            );
+        }
+    }
+}
+
 pub(super) fn canvas() -> Canvas {
     let screen = Area {
         x: 0,

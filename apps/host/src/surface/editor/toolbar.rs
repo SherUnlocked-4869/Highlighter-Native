@@ -1,6 +1,7 @@
 use super::*;
 use platform_win::appearance::colorref;
 pub(in crate::surface) mod chooser;
+mod corners;
 mod direct;
 mod history;
 mod mode;
@@ -601,7 +602,7 @@ pub(in crate::surface) fn round(dc: HDC, r: RECT, fill: u32, edge: u32, diameter
         SetDCPenColor(dc, edge);
         if diameter <= 1 {
             Rectangle(dc, r.left, r.top, r.right, r.bottom);
-        } else {
+        } else if !corners::paint(dc, r, fill, edge, diameter) {
             RoundRect(dc, r.left, r.top, r.right, r.bottom, diameter, diameter);
         }
     }
