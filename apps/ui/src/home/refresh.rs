@@ -112,6 +112,16 @@ impl Read {
 }
 
 impl Home {
+    // An unconfirmed bit is not "off". Give the first real switch a fresh
+    // thumb so loading an enabled setting doesn't look like a user action.
+    pub(super) fn pending_switch(&self, name: &'static str) -> Stateful<Div> {
+        let status = tr(if self.settings_sync.reading() { "读取中…" } else { "读取失败" });
+        div().id(name).role(Role::Status).aria_label(format!("{} · {status}", tr(name)))
+            .debug_selector(move || format!("pending-{name}"))
+            .flex_none().w(px(44.)).h(px(28.)).flex().items_center().justify_center()
+            .child(div().w(px(24.)).h(px(4.)).rounded_full().bg(gpui::rgb(general::colors().outline)))
+    }
+
     pub(super) fn status_banner(&self, message: &'static str, cx: &Context<Self>) -> Div {
         use platform_win::locale::pick;
         let retry = message == UNAVAILABLE || (self.states == 0 && self.settings_sync.disconnected());

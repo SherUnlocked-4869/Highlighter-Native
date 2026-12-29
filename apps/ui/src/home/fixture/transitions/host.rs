@@ -1,6 +1,66 @@
 use super::*;
 
 #[test]
+fn unconfirmed_settings_never_paint_a_false_switch_or_accept_edits() {
+    for language in Language::ALL {
+        with_test_language(language, || {
+            let mut app = TestAppContext::single();
+            app.update(|cx| {
+                input::bind(cx);
+                cx.set_reduce_motion(false);
+            });
+            let (home, cx) = app.add_window_view(sample);
+            cx.simulate_resize(size(px(800.), px(600.)));
+            cx.update(|w, _| w.activate_window());
+            for (page, placeholder, name) in [
+                (STARTUP_PAGE, "pending-游戏模式", "游戏模式"),
+                (1, "pending-启用自动划词", "启用自动划词"),
+                (2, "pending-启用剪贴板历史", "启用剪贴板历史"),
+            ] {
+                CONTROLS.set(Some(Vec::new()));
+                cx.update(|_, cx| {
+                    home.update(cx, |h, cx| {
+                        h.page = page;
+                        h.tab = 0;
+                        h.states = 0;
+                        h.settings_sync = refresh::SettingsSync::synthetic_reading(true);
+                        cx.notify();
+                    })
+                });
+                cx.run_until_parked();
+                let pending = bounds(cx, placeholder);
+                assert!(!CONTROLS.take().unwrap().iter().any(|(id, _)| id == name));
+                let clip_row = (page == 2).then(|| bounds(cx, "clip-option-1"));
+                if page == 2 {
+                    assert!(cx.debug_bounds("save-clips").is_none());
+                }
+                cx.simulate_click(pending.center(), Default::default());
+                cx.run_until_parked();
+                CONTROLS.set(Some(Vec::new()));
+                cx.update(|_, cx| {
+                    home.update(cx, |h, cx| {
+                        assert!(h.message.is_none() && h.draft.is_none());
+                        h.states = 64 | 128 | (1 << 8) | (1 << 16);
+                        h.settings_sync = Default::default();
+                        cx.notify();
+                    })
+                });
+                cx.run_until_parked();
+                let controls = CONTROLS.take().unwrap();
+                assert!(cx.debug_bounds(placeholder).is_none());
+                if let Some(row) = clip_row {
+                    assert_eq!(row, bounds(cx, "clip-option-1"), "{language:?}");
+                    assert!(cx.debug_bounds("save-clips").is_some());
+                } else {
+                    let field = controls.iter().find(|(id, _)| id == name).unwrap().1;
+                    assert_eq!(pending.center(), field.center(), "{language:?} {name}");
+                }
+            }
+        });
+    }
+}
+
+#[test]
 fn shortcut_rows_are_present_but_read_only_until_the_first_snapshot() {
     for language in Language::ALL {
         with_test_language(language, || {

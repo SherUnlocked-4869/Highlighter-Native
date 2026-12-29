@@ -322,7 +322,11 @@ impl Home {
         on: bool,
         cx: &Context<Self>,
     ) -> Div {
-        self.spot(name, row()).child(label(name, detail)).child(
+        let row = self.spot(name, row()).child(label(name, detail));
+        if self.states == 0 && matches!(id, OptionId::TrayInstant | OptionId::Game) {
+            return row.child(self.pending_switch(name));
+        }
+        row.child(
             switch(name, name, on)
                 .tab_index(0)
                 .on_click(cx.listener(move |this, _, w, cx| this.preference(id, !on, w, cx))),

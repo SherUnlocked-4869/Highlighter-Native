@@ -480,7 +480,7 @@ impl Home {
             .child(self.spot("清空普通记录", div().p(px(2.)).rounded(general::edge(6.)).child(
                 action_button("clear-ordinary", tr("清空普通记录").into(), false, clearable)
                     .when(clearable, |d| {
-                        d.text_color(rgb(0xb42318)).hover(|s| s.bg(rgb(0xffedea))).on_click(
+                        d.text_color(rgb(0xb42318)).on_click(
                             cx.listener(|this, _, w, cx| this.clear_records(false, w, cx)),
                         )
                     }),
@@ -488,7 +488,7 @@ impl Home {
             .child(self.spot("清空全部记录（含置顶）", div().p(px(2.)).rounded(general::edge(6.)).child(
                 action_button("clear-all", tr("清空全部记录（含置顶）").into(), false, clearable)
                     .when(clearable, |d| {
-                        d.text_color(rgb(0xb42318)).hover(|s| s.bg(rgb(0xffedea)))
+                        d.text_color(rgb(0xb42318))
                             .on_click(cx.listener(|this, _, w, cx| this.clear_records(true, w, cx)))
                     }),
             )));
@@ -501,8 +501,47 @@ impl Home {
     }
 
     pub(super) fn clipboard_page(&self, container: Div, cx: &mut Context<Self>) -> Div {
+        let container = container
+            .child(note("本地加密保存文本、链接、静态图片和复制的文件路径。关闭后停止采集并保留历史。"))
+            .child(title("记录内容"));
+        let ready = self.states != 0 && self.clips.is_some();
+        let mut settings = card();
+        let draft = self.clipboard_draft();
+        for (flag, label) in [
+            (ENABLED, "启用剪贴板历史"),
+            (PAUSED, "暂停记录"),
+            (TEXT, "记录文本与链接"),
+            (IMAGES, "记录静态图片"),
+            (FILES, "记录复制的文件（仅保存路径）"),
+        ] {
+            let row = self
+                .spot(label, form_row())
+                .debug_selector(move || format!("clip-option-{flag}"))
+                .child(div().flex_1().min_w_0().child(tr(label)));
+            if !ready {
+                settings = settings.child(row.child(self.pending_switch(label)));
+                continue;
+            }
+            let on = draft & flag != 0;
+            let toggle = row
+                .id(("clip-setting", flag as usize))
+                .tab_index(0)
+                .role(Role::Button)
+                .aria_label(tr(label))
+                .aria_toggled(if on { Toggled::True } else { Toggled::False })
+                .cursor_pointer()
+                .focus_visible(|v| v.border_color(rgb(0x20344a)))
+                .child(SwitchTrack(on))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.draft = Some(this.clipboard_draft() ^ flag);
+                    this.message = None;
+                    cx.notify();
+                }));
+            settings = settings.child(toggle);
+        }
+        let container = container.child(settings);
         if self.states == 0 {
-            // The shared banner owns recovery on every page.
+            // Keep the shape of the first card, never expose a guessed draft.
             return container.when(self.settings_sync.reading(), |d| d.child(note("读取中…")));
         }
         let Some(clips) = &self.clips else {
@@ -515,34 +554,6 @@ impl Home {
                         cx.notify();
                     })));
         };
-        let mut settings = card();
-        let draft = self.clipboard_draft();
-        for (flag, label) in [
-            (ENABLED, "启用剪贴板历史"),
-            (PAUSED, "暂停记录"),
-            (TEXT, "记录文本与链接"),
-            (IMAGES, "记录静态图片"),
-            (FILES, "记录复制的文件（仅保存路径）"),
-        ] {
-            let on = draft & flag != 0;
-            let toggle = self
-                .spot(label, form_row())
-                .id(("clip-setting", flag as usize))
-                .tab_index(0)
-                .role(Role::Button)
-                .aria_label(tr(label))
-                .aria_toggled(if on { Toggled::True } else { Toggled::False })
-                .cursor_pointer()
-                .child(div().flex_1().min_w_0().child(tr(label)))
-                .focus_visible(|v| v.border_color(rgb(0x20344a)))
-                .child(SwitchTrack(on))
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    this.draft = Some(this.clipboard_draft() ^ flag);
-                    this.message = None;
-                    cx.notify();
-                }));
-            settings = settings.child(toggle);
-        }
         let enabled = self.states & ((ENABLED as usize) << 16) != 0;
         let privacy = card().child(
             self.spot("排除应用", form_row().border_b(px(0.)))
@@ -569,9 +580,6 @@ impl Home {
                     },
                 )));
         container
-            .child(note("本地加密保存文本、链接、静态图片和复制的文件路径。关闭后停止采集并保留历史。"))
-            .child(title("记录内容"))
-            .child(settings)
             .child(title("隐私与排除"))
             .child(note("复制的文件只记录路径，不读取文件内容。复制敏感内容前请先暂停记录，或排除相关应用。"))
             .child(privacy)

@@ -295,6 +295,19 @@ impl Home {
         let mut order = group().py(px(6.));
         let count = buttons.len() - usize::from(!self.toolbar.enabled(Tool::Open));
         for (i, tool) in buttons.into_iter().enumerate() {
+            // Do not present the default order as the user's saved order or
+            // allow it to be dragged back to the host during the first read.
+            if self.states == 0 {
+                if i == 0 {
+                    order = order.child(entry(total == 1).child(note(
+                        if self.settings_sync.reading() { "读取中…" } else { "读取失败" }
+                    )));
+                } else if self.settings_sync.reading() {
+                    order = order.child(entry(i + 1 == total)
+                        .child(div().w(px(112.)).h(px(8.)).rounded_full().bg(rgb(0xe0e6ee))));
+                }
+                continue;
+            }
             let custom = self.custom_settings().and_then(|s| s.action(tool));
             let enabled = if tool == Tool::Todo {
                 self.custom_settings().is_some_and(|s| s.todo_enabled(self.toolbar))

@@ -1078,13 +1078,16 @@ impl Home {
         bit: usize,
         cx: &mut Context<Self>,
     ) -> Div {
+        let row = self.spot(name, row()).child(general::label(name, detail));
+        if self.states == 0 {
+            return row.child(self.pending_switch(name));
+        }
         let on = if cmd & CLIP_SETTINGS != 0 {
             self.clipboard_draft() & (cmd as u32 & 31) != 0
         } else {
             self.states & (1 << bit) != 0
         };
-        self.spot(name, row())
-            .child(general::label(name, detail))
+        row
             .child(switch(("option", cmd), name, on).on_click(cx.listener(
                 move |this, _, w, cx| {
                     if cmd & CLIP_SETTINGS != 0 {
