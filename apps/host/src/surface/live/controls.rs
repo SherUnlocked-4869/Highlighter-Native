@@ -254,18 +254,13 @@ impl Panel {
     }
 }
 
-fn draw(dc: HDC, mut r: RECT, text: &str, align: u32, color: u32) {
-    let mut text = wide(text);
-    unsafe {
-        SetTextColor(dc, color);
-        DrawTextW(
-            dc,
-            text.as_mut_ptr(),
-            -1,
-            &mut r,
-            align | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX,
-        );
-    }
+fn draw(dc: HDC, r: RECT, text: &str, align: u32, ink: u32) {
+    UiText::new(dc, 13).draw(
+        r,
+        &wide(text),
+        ink,
+        align | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS,
+    );
 }
 pub(in crate::surface) fn paint(hwnd: HWND, dc: HDC, c: &Canvas) {
     SESSIONS.with_borrow(|all| {
@@ -295,11 +290,16 @@ pub(in crate::surface) fn paint(hwnd: HWND, dc: HDC, c: &Canvas) {
             }
             dib::select_caption_font(dc);
             SetBkMode(dc, TRANSPARENT as i32);
-            SelectObject(dc, GetStockObject(DC_BRUSH));
-            SelectObject(dc, GetStockObject(NULL_PEN));
-            SetDCBrushColor(dc, 0x262120);
+            use platform_win::appearance::colorref;
+            let t = l.theme.tones;
             let r = panel.bounds;
-            RoundRect(dc, r.left, r.top, r.right, r.bottom, 10, 10);
+            crate::chrome::round(
+                dc,
+                r,
+                colorref(t.surface),
+                colorref(t.divider),
+                l.theme.radius.min(8) * 2,
+            );
             draw(
                 dc,
                 RECT {
@@ -310,28 +310,21 @@ pub(in crate::surface) fn paint(hwnd: HWND, dc: HDC, c: &Canvas) {
                 },
                 &l.status(),
                 DT_LEFT,
-                0xffffff,
+                t.ink,
             );
             for (r, id, label) in panel.buttons {
                 let selected = id == SMOOTH && l.rate == FLUID;
-                SetDCBrushColor(
-                    dc,
-                    if l.pressed == Some(id) {
-                        0xb88b54
-                    } else if selected {
-                        0x8e6124
-                    } else {
-                        0xefefef
-                    },
-                );
-                RoundRect(dc, r.left, r.top, r.right, r.bottom, 4, 4);
-                draw(
+                let button = l
+                    .theme
+                    .button(false, selected, false, l.pressed == Some(id), false);
+                crate::chrome::round(
                     dc,
                     r,
-                    label,
-                    DT_CENTER,
-                    if selected { 0xffffff } else { 0x202020 },
+                    colorref(button.fill),
+                    colorref(button.edge),
+                    l.theme.button_radius.min(6) * 2,
                 );
+                draw(dc, r, label, DT_CENTER, button.ink);
             }
             RestoreDC(dc, old);
         }

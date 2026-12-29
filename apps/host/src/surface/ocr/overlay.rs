@@ -544,14 +544,17 @@ fn outline(dc: HDC, body: RECT, dpi: i32) {
     }
 }
 
-fn badge(dc: HDC, mut tag: RECT, dpi: i32) {
+fn badge(dc: HDC, mut tag: RECT, view: &View) {
     unsafe {
-        let radius = pixels(9, dpi);
-        SetDCBrushColor(dc, 0x9e5d14);
-        SelectObject(dc, GetStockObject(NULL_PEN));
-        SelectObject(dc, GetStockObject(DC_BRUSH));
-        RoundRect(dc, tag.left, tag.top, tag.right, tag.bottom, radius, radius);
-        SetTextColor(dc, 0xffffff);
+        let action = view.theme.button(true, false, false, false, false);
+        crate::chrome::round(
+            dc,
+            tag,
+            colorref(action.fill),
+            colorref(action.edge),
+            pixels((view.theme.button_radius * 2).min(10), view.dpi),
+        );
+        SetTextColor(dc, colorref(action.ink));
         DrawTextW(
             dc,
             wide(tr("全文")).as_mut_ptr(),
@@ -623,7 +626,7 @@ pub(super) fn paint(
                 SelectObject(dc, fonts.handles[TRANSLATION.len() - 1]);
             }
             for tag in slots.iter().filter_map(|s| s.tag) {
-                badge(dc, tag, view.dpi);
+                badge(dc, tag, view);
             }
         }
         if let Some(slot) = t.active.and_then(|i| slots.get(i))

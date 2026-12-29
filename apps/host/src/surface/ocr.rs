@@ -3,6 +3,7 @@
 use super::*;
 use std::sync::mpsc::{self, Receiver};
 mod marks;
+mod toolbar;
 mod overlay;
 mod paragraphs;
 mod proof;
@@ -13,6 +14,7 @@ mod scan;
 mod snapshot;
 mod translate;
 use crate::local_ocr::Image;
+use platform_win::appearance::{ToolbarTheme, colorref};
 use reading::translation_ready;
 pub(super) use reading::{original_size, reflow, scrolled};
 use std::sync::{
@@ -76,6 +78,8 @@ enum DisplayMode {
 #[derive(Default)]
 pub(super) struct View {
     pub(super) dpi: i32,
+    // Snapshot on entry, never query preferences from the paint loop.
+    theme: ToolbarTheme,
     capture: bool,
     mode: DisplayMode,
     peek: Option<std::time::Instant>,
@@ -389,10 +393,11 @@ impl View {
             }
             dib::select_caption_font(dc);
             SetBkMode(dc, TRANSPARENT as _);
+            let tones = self.theme.tones;
             if self.loading {
                 SetBkMode(dc, OPAQUE as _);
-                SetBkColor(dc, 0x302118);
-                SetTextColor(dc, 0xffffff);
+                SetBkColor(dc, colorref(tones.surface));
+                SetTextColor(dc, colorref(tones.ink));
                 let label = wide(tr("正在识字…"));
                 TextOutW(dc, 4, 4, label.as_ptr(), label.len() as i32 - 1);
             } else if let Some(result) = self.result.as_ref() {
@@ -410,59 +415,10 @@ impl View {
                     RestoreDC(dc, saved);
                     return;
                 }
-                let tools = self.hovered || !self.plain.is_null();
-                // Compact controls keep the same hit targets at every zoom.
-                // The recognition layer above always uses its own text size.
-                let english =
-                    platform_win::locale::current() == platform_win::locale::Language::English;
-                if english {
-                    SelectObject(dc, GetStockObject(DEFAULT_GUI_FONT));
-                }
-                for (action, label, mut r) in self.controls(screen).filter(|_| tools) {
-                    SetDCBrushColor(dc, 0x262120);
-                    FillRect(dc, &r, GetStockObject(DC_BRUSH));
-                    r.left += 2;
-                    r.right -= 1;
-                    if r.bottom - r.top > 22 {
-                        r.top += 3;
-                        r.bottom -= 3;
-                    }
-                    let fill = if self.selected(action) {
-                        0xa55e18
-                    } else if self.hot == Some(action) {
-                        0x886449
-                    } else {
-                        0x433735
-                    };
-                    SetDCBrushColor(dc, fill);
-                    SetDCPenColor(dc, fill);
-                    SelectObject(dc, GetStockObject(DC_PEN));
-                    SelectObject(dc, GetStockObject(DC_BRUSH));
-                    RoundRect(dc, r.left, r.top, r.right, r.bottom, 8, 8);
-                    SetTextColor(dc, 0xffffff);
-                    let caption = match label {
-                        "退出" => pick("退出", "Exit", "退出"),
-                        "对照" if english => "Pair",
-                        "原位" if english => "Inline",
-                        "原图" if english => "Image",
-                        "复制原文" if english => "Copy source",
-                        "复制译文" if english => "Copy target",
-                        "文字标注" if english => "Annotate",
-                        "翻译" if english && r.right - r.left < 60 => "Trans.",
-                        "原文" if english && r.right - r.left < 40 => "Src",
-                        _ => tr(label),
-                    };
-                    DrawTextW(
-                        dc,
-                        wide(caption).as_mut_ptr(),
-                        -1,
-                        &mut r,
-                        DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX,
-                    );
-                }
+                self.paint_tools(dc, screen);
                 if let Some((mut bounds, label)) = self.summary(screen) {
-                    SetDCBrushColor(dc, 0x55351c);
-                    SetTextColor(dc, 0xffffff);
+                    SetDCBrushColor(dc, colorref(tones.selected));
+                    SetTextColor(dc, colorref(tones.selected_ink));
                     FillRect(dc, &bounds, GetStockObject(DC_BRUSH));
                     DrawTextW(
                         dc,
@@ -491,8 +447,8 @@ impl View {
                         top: (screen.h - 28).max(0),
                         bottom: screen.h,
                     };
-                    SetDCBrushColor(dc, 0x35271c);
-                    SetTextColor(dc, 0xffffff);
+                    SetDCBrushColor(dc, colorref(tones.surface));
+                    SetTextColor(dc, colorref(tones.ink));
                     FillRect(dc, &bounds, GetStockObject(DC_BRUSH));
                     DrawTextW(
                         dc,
@@ -853,6 +809,7 @@ fn start(
         // A pending batch and a manual correction must survive the switch.
         update(hwnd, |c| {
             let view = &mut c.editor.recognition;
+            view.theme = ToolbarTheme::load();
             view.visible = true;
             view.mode = DisplayMode::Overlay;
             view.manual_mode = view.translated.is_some() || view.translating;
@@ -941,6 +898,7 @@ fn launch(
         editor: None,
     }));
     update(hwnd, |c| {
+        c.editor.recognition.theme = ToolbarTheme::load();
         c.editor.recognition.loading = true;
         c.editor.status = None;
     });

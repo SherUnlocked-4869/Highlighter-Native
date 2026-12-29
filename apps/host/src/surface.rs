@@ -365,7 +365,9 @@ impl Canvas {
 
     fn draw_guide(&self, dc: HDC, a: Area) {
         let screens = monitor_choice::visible(self);
-        if screens.is_some_and(|choice| choice.paint(dc, self.screen, self.editor.strip_dpi)) {
+        if screens.is_some_and(|choice| {
+            choice.paint(dc, self.screen, self.editor.strip_dpi, &self.editor.toolbar_theme)
+        }) {
             return;
         }
         // Probe instructions share the strip and the readout follows the sampled pixel.

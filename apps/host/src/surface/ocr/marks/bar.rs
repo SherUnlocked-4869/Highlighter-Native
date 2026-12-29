@@ -86,33 +86,32 @@ impl Bar {
             .find_map(|(cmd, a, _)| inside(a, p).then_some(cmd))
     }
 
-    pub fn paint(&self, dc: HDC, state: &State, scene: &Scene) {
+    pub fn paint(
+        &self,
+        dc: HDC,
+        state: &State,
+        scene: &Scene,
+        theme: &platform_win::appearance::ToolbarTheme,
+    ) {
+        let t = theme.tones;
+        let rect = |x, y, w, h| RECT {
+            left: x,
+            top: y,
+            right: x + w,
+            bottom: y + h,
+        };
         unsafe {
             let a = self.area;
-            SelectObject(dc, GetStockObject(DC_BRUSH));
-            SelectObject(dc, GetStockObject(DC_PEN));
-            SetDCBrushColor(dc, color(0x18191e));
-            SetDCPenColor(dc, color(0x18191e));
-            RoundRect(dc, a.x, a.y, a.x + a.w, a.y + a.h, 16, 16);
-            let font = CreateFontW(
-                -12,
-                0,
-                0,
-                0,
-                600,
-                0,
-                0,
-                0,
-                DEFAULT_CHARSET.into(),
-                0,
-                0,
-                ANTIALIASED_QUALITY.into(),
-                0,
-                w!("Microsoft YaHei UI"),
+            crate::chrome::round(
+                dc,
+                rect(a.x, a.y, a.w, a.h),
+                color(t.surface),
+                color(t.divider),
+                theme.radius.min(8) * 2,
             );
-            let old_font = SelectObject(dc, font);
+            let text = UiText::new(dc, 13);
+            let center = DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS;
             SetBkMode(dc, TRANSPARENT as i32);
-            SetTextColor(dc, color(0xffffff));
             for (cmd, button, separator) in self.buttons() {
                 let Area { x, y, w, h } = button;
                 let (cx, cy) = (x + w / 2, y + h / 2);
@@ -125,23 +124,39 @@ impl Bar {
                             w: 1,
                             h: h - 4,
                         },
-                        0x414247,
+                        t.divider,
                     );
                 }
                 let active = state.applied(cmd);
-                if active || state.hover == Some(cmd) {
-                    SetDCBrushColor(dc, color(if active { 0x364967 } else { 0x38393e }));
-                    SetDCPenColor(dc, color(if active { 0x7db7ff } else { 0x38393e }));
-                    let radius = if matches!(cmd, Color(_)) { w } else { 12 };
-                    RoundRect(dc, x, y, x + w, y + h, radius, radius);
+                let hot = state.hover == Some(cmd);
+                let style = theme.button(false, active, hot, false, false);
+                if active || hot {
+                    let diameter = if matches!(cmd, Color(_)) {
+                        w
+                    } else {
+                        theme.button_radius.min(6) * 2
+                    };
+                    let edge = if active { t.selected_ink } else { style.edge };
+                    crate::chrome::round(
+                        dc,
+                        rect(x, y, w, h),
+                        color(style.fill),
+                        color(edge),
+                        diameter,
+                    );
                 }
                 let extent = (w.min(h) / 2 - 1).max(1);
                 match cmd {
                     Color(n) => {
                         let r = extent.min(9);
-                        SetDCBrushColor(dc, color(COLORS[n as usize - 1]));
-                        SetDCPenColor(dc, color(0x18191e));
-                        Ellipse(dc, cx - r, cy - r, cx + r, cy + r);
+                        // The three marker colors are document data. Theme only the rim.
+                        crate::chrome::round(
+                            dc,
+                            rect(cx - r, cy - r, r * 2, r * 2),
+                            color(COLORS[n as usize - 1]),
+                            color(t.outline),
+                            r * 2,
+                        );
                     }
                     Underline | Strike => {
                         let r = extent.min(if cmd == Underline { 8 } else { 9 });
@@ -154,30 +169,29 @@ impl Bar {
                                 w: r * 2,
                                 h: 2,
                             },
-                            0xffffff,
+                            style.ink,
                         );
                     }
                     Width(n) => {
-                        let mut r = RECT {
-                            left: x,
-                            top: y,
-                            right: x + w,
-                            bottom: y + h,
-                        };
-                        DrawTextW(
-                            dc,
-                            wide(&n.to_string()).as_ptr(),
-                            -1,
-                            &mut r,
-                            DT_SINGLELINE | DT_CENTER | DT_VCENTER | DT_NOPREFIX,
-                        );
+                        text.draw(rect(x, y, w, h), &wide(&n.to_string()), style.ink, center);
                     }
                     Clear | ClearAll => {
                         let r = extent.min(7);
-                        SetDCPenColor(dc, color(0xff8a80));
+                        SetDCPenColor(
+                            dc,
+                            color(if t.high_contrast() {
+                                style.ink
+                            } else {
+                                t.danger
+                            }),
+                        );
                         for dx in [-1, 0, 1] {
                             MoveToEx(dc, cx - r + dx, cy + r, null_mut());
                             LineTo(dc, cx + r + dx, cy - r);
+                            if cmd == ClearAll {
+                                MoveToEx(dc, cx - r + dx, cy - r, null_mut());
+                                LineTo(dc, cx + r + dx, cy + r);
+                            }
                         }
                     }
                 }
@@ -207,26 +221,17 @@ impl Bar {
                     a.y + a.h + 5
                 };
                 if y + 24 <= scene.screen.h {
-                    SetDCBrushColor(dc, color(0x20232b));
-                    SetDCPenColor(dc, color(0x53555b));
-                    RoundRect(dc, x, y, x + w, y + 24, 10, 10);
-                    let mut r = RECT {
-                        left: x,
-                        top: y,
-                        right: x + w,
-                        bottom: y + 24,
-                    };
-                    DrawTextW(
+                    let r = rect(x, y, w, 24);
+                    crate::chrome::round(
                         dc,
-                        wide(&label).as_ptr(),
-                        -1,
-                        &mut r,
-                        DT_SINGLELINE | DT_CENTER | DT_VCENTER | DT_NOPREFIX | DT_END_ELLIPSIS,
+                        r,
+                        color(t.ink),
+                        color(t.ink),
+                        theme.radius.min(6) * 2,
                     );
+                    text.draw(r, &wide(&label), t.surface, center);
                 }
             }
-            SelectObject(dc, old_font);
-            DeleteObject(font);
         }
     }
 }

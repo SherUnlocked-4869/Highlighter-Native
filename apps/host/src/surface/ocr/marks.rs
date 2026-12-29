@@ -3,6 +3,8 @@
 use super::*;
 use std::{collections::VecDeque, ops::Range};
 mod bar;
+#[cfg(test)]
+mod chrome_tests;
 mod text;
 use text::{Row, Scene};
 

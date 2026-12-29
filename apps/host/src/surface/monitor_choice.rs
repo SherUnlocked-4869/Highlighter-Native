@@ -108,7 +108,15 @@ impl Choice {
 
     // Draw only into the window DC. The physical arrangement helps distinguish
     // two identically sized displays without collecting desktop thumbnails.
-    pub(super) fn paint(&self, dc: HDC, screen: Area, dpi: i32) -> bool {
+    pub(super) fn paint(
+        &self,
+        dc: HDC,
+        screen: Area,
+        dpi: i32,
+        theme: &platform_win::appearance::ToolbarTheme,
+    ) -> bool {
+        use platform_win::appearance::colorref;
+        let t = theme.tones;
         let Some(selected) = self.pending else {
             return false;
         };
@@ -118,21 +126,28 @@ impl Choice {
         let x = (screen.w - w) / 2;
         let y = (screen.h - h) / 2;
         let line = dip(36).min(h / 3);
-        let label = |mut bounds: RECT, value: &str, color| unsafe {
-            SetTextColor(dc, color);
-            DrawTextW(
-                dc,
-                wide(value).as_mut_ptr(),
-                -1,
-                &mut bounds,
-                DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX,
+        let text = UiText::new(dc, dip(13));
+        let label = |bounds: RECT, value: &str, ink| {
+            text.draw(
+                bounds,
+                &wide(value),
+                ink,
+                DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS,
             );
         };
         unsafe {
-            SelectObject(dc, GetStockObject(NULL_PEN));
-            SelectObject(dc, GetStockObject(DC_BRUSH));
-            SetDCBrushColor(dc, 0x302118);
-            RoundRect(dc, x, y, x + w, y + h, dip(16), dip(16));
+            crate::chrome::round(
+                dc,
+                RECT {
+                    left: x,
+                    top: y,
+                    right: x + w,
+                    bottom: y + h,
+                },
+                colorref(t.surface),
+                colorref(t.divider),
+                dip(theme.radius * 2),
+            );
             SetBkMode(dc, TRANSPARENT as i32);
             dib::select_caption_font(dc);
             label(
@@ -143,7 +158,7 @@ impl Choice {
                     bottom: y + line,
                 },
                 &self.label(),
-                0xffffff,
+                t.ink,
             );
             let hint = pick(
                 "Tab / 数字选屏    Enter 确认    Esc 取消",
@@ -158,7 +173,7 @@ impl Choice {
                     bottom: y + h,
                 },
                 hint,
-                0xf7e2cf,
+                t.secondary,
             );
             let bounds = Area {
                 x: x + dip(16),
@@ -167,11 +182,21 @@ impl Choice {
                 h: h - line * 2,
             };
             for (i, r) in self.map(bounds).into_iter().enumerate() {
-                let color = if i == selected { 0xc76617 } else { 0x68523e };
-                SetDCBrushColor(dc, color);
-                RoundRect(dc, r.left, r.top, r.right, r.bottom, dip(8), dip(8));
+                let choice = theme.button(i == selected, false, false, false, false);
+                let edge = if i == selected {
+                    choice.edge
+                } else {
+                    t.outline
+                };
+                crate::chrome::round(
+                    dc,
+                    r,
+                    colorref(choice.fill),
+                    colorref(edge),
+                    dip(theme.button_radius * 2),
+                );
                 if r.right - r.left >= 16 && r.bottom - r.top >= 16 {
-                    label(r, &(i + 1).to_string(), 0xffffff);
+                    label(r, &(i + 1).to_string(), choice.ink);
                 }
             }
         }
@@ -345,6 +370,43 @@ fn switch(hwnd: HWND, target: Area) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn monitor_picker_paints_the_selected_display_in_the_active_theme() {
+        use platform_win::appearance::{Tones, ToolbarTheme, colorref};
+        let monitors = identity::sample_layout();
+        let mut choice = Choice::new(monitors.clone(), monitors[0].screen).unwrap();
+        assert_eq!(choice.step(VK_TAB, false), Step::Preview);
+        for (dpi, dark) in [(96, false), (120, true), (144, false)] {
+            let screen = Area {
+                x: 0,
+                y: 0,
+                w: 490 * dpi / 96,
+                h: 272 * dpi / 96,
+            };
+            let theme = ToolbarTheme::new(Tones::resolve(dark, 0x1455cf), 12, false);
+            crate::surface::paint_sample(
+                &format!("display-menu-{dpi}"),
+                screen.w,
+                screen.h,
+                |dc| {
+                    assert!(choice.paint(dc, screen, dpi, &theme));
+                    let selected = choice.pending.unwrap();
+                    let map = choice.map(Area {
+                        x: (screen.w - 410 * dpi / 96) / 2 + 16 * dpi / 96,
+                        y: (screen.h - 192 * dpi / 96) / 2 + 36 * dpi / 96,
+                        w: (410 - 32) * dpi / 96,
+                        h: (192 - 72) * dpi / 96,
+                    });
+                    let r = map[selected];
+                    assert_eq!(
+                        unsafe { GetPixel(dc, r.left + 6, (r.top + r.bottom) / 2) },
+                        colorref(theme.tones.primary)
+                    );
+                },
+            );
+        }
+    }
 
     #[test]
     fn preview_never_commits_a_target_until_enter() {

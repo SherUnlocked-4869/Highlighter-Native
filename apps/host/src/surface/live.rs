@@ -35,6 +35,7 @@ enum State {
     Static,
 }
 struct Live {
+    theme: platform_win::appearance::ToolbarTheme,
     id: u64,
     source: Source,
     watch: Watch,
@@ -114,6 +115,7 @@ fn notice(hwnd: HWND, message: &'static str) {
 }
 pub(super) fn start(hwnd: HWND, id: u64, source: Source) {
     let live = Live {
+        theme: platform_win::appearance::ToolbarTheme::load(),
         id,
         source,
         watch: Watch::new(source),

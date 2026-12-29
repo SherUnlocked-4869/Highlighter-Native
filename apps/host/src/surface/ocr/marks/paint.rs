@@ -163,7 +163,7 @@ pub(super) fn draw(
         && state.quickbar
         && let Some(bar) = bar::Bar::new(state, &scene)
     {
-        bar.paint(dc, state, &scene);
+        bar.paint(dc, state, &scene, &view.theme);
     }
     unsafe {
         RestoreDC(dc, saved);
