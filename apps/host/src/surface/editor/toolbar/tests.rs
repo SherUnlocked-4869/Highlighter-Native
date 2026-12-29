@@ -107,6 +107,78 @@ fn translucent_edge_uses_the_capture_under_it_even_when_the_mask_is_reused() {
     assert!(translucent >= 12);
 }
 
+// Optional visual proof from actual offscreen GDI pixels, with no desktop
+// capture. Each 12 x 12 square is one unfiltered source pixel. Left is the
+// old native primitive, right is the same panel using the production blend.
+#[test]
+#[cfg(feature = "ui-test-fixtures")]
+fn magnified_toolbar_corner_pairs_share_their_geometry_and_colors() {
+    const SIDE: i32 = 25;
+    const TILE: i32 = SIDE * 12;
+    const STEP: i32 = TILE + 12;
+    const DIM: i32 = STEP + TILE;
+    let theme = ToolbarTheme::new(Tones::resolve(false, 0x146bb8), 12, false);
+    let fill = colorref(theme.tones.surface);
+    let edge = colorref(theme.tones.divider);
+    crate::surface::paint_sample("toolbar-corners", DIM, DIM, |dc| {
+        let sample = canvas();
+        let bounds = RECT {
+            left: 0,
+            top: 0,
+            right: 96,
+            bottom: 80,
+        };
+        let bar = RECT {
+            left: 4,
+            top: 4,
+            ..bounds
+        };
+        for (row, dpi) in [(0, 96), (1, 144)] {
+            let diameter = px(2 * theme.radius, dpi);
+            for col in 0..2 {
+                round(sample.dc, bounds, 0x7c7c7c, 0x7c7c7c, 0);
+                if col == 0 {
+                    unsafe {
+                        SetDCBrushColor(sample.dc, fill);
+                        SetDCPenColor(sample.dc, edge);
+                        assert_ne!(
+                            RoundRect(
+                                sample.dc, bar.left, bar.top, bar.right, bar.bottom, diameter,
+                                diameter
+                            ),
+                            0
+                        );
+                    }
+                } else {
+                    round(sample.dc, bar, fill, edge, diameter);
+                }
+                unsafe {
+                    assert_eq!(GetPixel(sample.dc, bar.left, bar.top), 0x7c7c7c);
+                    assert_eq!(GetPixel(sample.dc, SIDE - 1, bar.top), edge);
+                    assert_eq!(GetPixel(sample.dc, SIDE - 1, SIDE - 1), fill);
+                    SetStretchBltMode(dc, COLORONCOLOR);
+                    assert_ne!(
+                        StretchBlt(
+                            dc,
+                            col * STEP,
+                            row * STEP,
+                            TILE,
+                            TILE,
+                            sample.dc,
+                            0,
+                            0,
+                            SIDE,
+                            SIDE,
+                            SRCCOPY
+                        ),
+                        0
+                    );
+                }
+            }
+        }
+    });
+}
+
 pub(super) fn canvas() -> Canvas {
     let screen = Area {
         x: 0,
