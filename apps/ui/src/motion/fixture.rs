@@ -3,6 +3,86 @@ use super::*;
 use gpui::{Context, TestAppContext, VisualTestContext};
 
 #[derive(Default)]
+struct Feedback {
+    busy: bool,
+    waiting: Waiting,
+    receipt: Receipt,
+    shows_wait: bool,
+}
+
+impl Render for Feedback {
+    fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.shows_wait = self.waiting.visible(self.busy, cx);
+        div().size_full().children(self.receipt.view(w, cx))
+    }
+}
+
+fn advance(cx: &mut VisualTestContext, ms: u64) {
+    cx.executor().advance_clock(Duration::from_millis(ms));
+    cx.run_until_parked();
+}
+
+#[test]
+fn waiting_wakes_once_and_a_quick_change_cannot_reuse_an_old_timer() {
+    let mut app = TestAppContext::single();
+    let (view, cx) = app.add_window_view(|_, _| Feedback::default());
+    let set = |cx: &mut VisualTestContext, busy| {
+        cx.update(|_, cx| {
+            view.update(cx, |v, cx| {
+                v.busy = busy;
+                cx.notify();
+            })
+        });
+        cx.run_until_parked();
+        assert!(!cx.read(|cx| view.read(cx).shows_wait));
+    };
+    set(cx, true);
+    advance(cx, 100);
+    set(cx, false);
+    set(cx, true);
+    advance(cx, 149);
+    assert!(!cx.read(|cx| view.read(cx).shows_wait));
+    advance(cx, 1);
+    assert!(cx.read(|cx| view.read(cx).shows_wait));
+    assert_eq!(batch(cx), None);
+    set(cx, false);
+    advance(cx, 1000);
+    assert!(!cx.read(|cx| view.read(cx).shows_wait));
+}
+
+#[test]
+fn a_confirmation_expires_on_its_own_clock_without_a_second_interaction() {
+    for reduced in [true, false] {
+        let mut app = TestAppContext::single();
+        app.update(|cx| cx.set_reduce_motion(reduced));
+        let (view, cx) = app.add_window_view(|w, _| {
+            w.activate_window();
+            Feedback::default()
+        });
+        cx.run_until_parked();
+        cx.update(|_, cx| {
+            view.update(cx, |v, cx| {
+                v.receipt.confirm("快捷键已更新", cx);
+                cx.notify();
+            })
+        });
+        cx.run_until_parked();
+        advance(cx, 120);
+        cx.update(|w, cx| w.simulate_next_frame(cx));
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("save-confirmed").is_some());
+        assert_eq!(batch(cx), None);
+        advance(cx, 1780);
+        assert_eq!(cx.debug_bounds("save-confirmed").is_none(), reduced);
+        advance(cx, 100);
+        cx.update(|w, cx| w.simulate_next_frame(cx));
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("save-confirmed").is_none());
+        assert_eq!(batch(cx), None);
+    }
+}
+
+#[derive(Default)]
 struct Burst {
     pending: usize,
     accepted: usize,

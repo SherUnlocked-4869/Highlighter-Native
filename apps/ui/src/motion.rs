@@ -265,10 +265,13 @@ impl Waiting {
             self.0 = None;
             return false;
         }
-        if let Some((at, _)) = &self.0 { return at.elapsed() >= Duration::from_millis(150); }
-        let at = Instant::now();
-        let wait = cx.background_executor().timer(Duration::from_millis(150));
-        self.0 = Some((at, cx.spawn(async move |owner, cx| {
+        // The comparison and the single wakeup must share the same clock.
+        let clock = cx.background_executor();
+        if let Some((deadline, _)) = &self.0 { return clock.now() >= *deadline; }
+        let delay = Duration::from_millis(150);
+        let deadline = clock.now() + delay;
+        let wait = clock.timer(delay);
+        self.0 = Some((deadline, cx.spawn(async move |owner, cx| {
             wait.await;
             let _ = owner.update(cx, |_, cx| cx.notify());
         })));
@@ -283,7 +286,7 @@ pub(crate) struct Receipt(Option<(&'static str, Instant, gpui::Task<()>)>);
 
 impl Receipt {
     pub(crate) fn confirm<T: 'static>(&mut self, label: &'static str, cx: &mut Context<T>) {
-        let at = Instant::now();
+        let at = cx.background_executor().now();
         let wait = cx.background_executor().timer(Duration::from_millis(1900));
         self.0 = Some((label, at, cx.spawn(async move |owner, cx| {
             wait.await;
@@ -298,7 +301,7 @@ impl Receipt {
     /// it, or become invisible when that form is scrolled away from its header.
     pub(crate) fn view(&self, w: &Window, cx: &App) -> Option<Stateful<Div>> {
         let (label, at, _) = self.0.as_ref()?;
-        let ms = at.elapsed().as_secs_f32() * 1000.;
+        let ms = cx.background_executor().now().duration_since(*at).as_secs_f32() * 1000.;
         let opacity = if cx.reduce_motion() {
             if ms >= 1900. { return None; }
             1.
