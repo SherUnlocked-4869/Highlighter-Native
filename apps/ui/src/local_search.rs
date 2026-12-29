@@ -604,6 +604,7 @@ impl Search {
         let focused = self.input.focus_handle(cx).is_focused(w);
         let boxed = div()
             .id("local-search-box")
+            .debug_selector(|| "search-query-box".into())
             .occlude()
             .w((w.viewport_size().width - rail - px(112.)).min(px(600.)).max(px(160.)))
             .min_w_0()
@@ -671,11 +672,8 @@ impl Search {
 struct SearchHint(String);
 
 impl Render for SearchHint {
-    fn render(&mut self, w: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        let p = Palette::current(w);
-        div().max_w(px(340.)).px(px(10.)).py(px(6.)).rounded(general::edge(7.))
-            .border_1().border_color(p.line).shadow_md().bg(p.surface)
-            .text_size(px(12.)).text_color(p.text).child(self.0.clone())
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        crate::panel_chrome::tooltip(self.0.clone().into())
     }
 }
 
@@ -764,6 +762,17 @@ impl Search {
             )
         };
         let sort_mode = self.settings.sort_mode.as_str();
+        let can_refresh = !self.searching && (!self.status_busy || !self.keyword.trim().is_empty());
+        let refresh_label = if !ready && self.keyword.trim().is_empty() {
+            tr("重新检查")
+        } else {
+            platform_win::locale::pick("刷新 F5", "Refresh F5", "重新整理 F5")
+        };
+        let summary = if count_text.is_empty() {
+            status.clone()
+        } else {
+            format!("{status} · {count_text}")
+        };
         let sort_control = self.sort_picker.sort_button(
             "local-search-sort",
             format!("{} · {}", tr("排序方式"), tr(sort_label(sort_mode))),
@@ -786,6 +795,7 @@ impl Search {
             cx,
         );
         div()
+            .debug_selector(|| "search-footer".into())
             .flex_none()
             .h(px(38.))
             .flex()
@@ -796,32 +806,52 @@ impl Search {
             .border_color(p.line)
             .text_size(px(11.))
             .child(div().flex_none().size(px(6.)).rounded_full().bg(tone))
+            // Only this text region changes with result count. Keep the three
+            // controls under the pointer as data arrives or a query is cleared.
             .child(
                 div()
                     .id("local-search-status")
+                    .debug_selector(|| "search-service-status".into())
                     .role(Role::Status)
-                    .aria_label(status.clone())
+                    .aria_label(summary.clone())
+                    .flex()
                     .flex_1()
                     .min_w_0()
-                    .text_ellipsis()
-                    .text_color(if failed { p.danger } else { p.muted })
-                    .child(status.clone())
-                    .tooltip(move |_, cx| cx.new(|_| SearchHint(status.clone())).into()),
+                    .line_height(px(15.))
+                    .when(narrow, |d| d.flex_col())
+                    .when(!narrow, |d| d.items_center().gap(px(10.)))
+                    .child(div().min_w_0().text_ellipsis()
+                        .when(!narrow, |d| d.flex_1())
+                        .text_color(if failed { p.danger } else { p.muted })
+                        .child(status))
+                    .when(!count_text.is_empty(), |bar| bar.child(
+                        div().debug_selector(|| "search-count".into())
+                            .flex_none().text_color(p.muted).text_ellipsis().child(count_text)
+                    ))
+                    .tooltip(move |_, cx| cx.new(|_| SearchHint(summary.clone())).into()),
             )
-            .when(!self.searching && (!self.status_busy || !self.keyword.trim().is_empty()), |bar| {
-                let label = if !ready && self.keyword.trim().is_empty() { tr("重新检查") }
-                    else { platform_win::locale::pick("刷新 F5", "Refresh F5", "重新整理 F5") };
-                bar.child(div().id("local-search-recheck").role(Role::Button)
-                    .aria_label(label).cursor_pointer().flex_none()
-                    .text_color(p.accent).child(label)
-                    .on_click(cx.listener(|this, _, w, cx| {
-                        this.refresh_results(cx);
-                        w.focus(&this.input.focus_handle(cx), cx);
-                    })))
-            })
+            .child(
+                div().id("local-search-recheck").role(Role::Button)
+                    .debug_selector(|| "search-recheck".into())
+                    .aria_label(refresh_label).aria_keyshortcuts("F5")
+                    .flex_none().flex().items_center().justify_center().h(px(26.))
+                    .min_w(px(platform_win::locale::pick(54., 80., 76.)))
+                    .rounded(p.radius.min(px(4.))).border_1().border_color(gpui::transparent_black())
+                    .text_color(if can_refresh { p.accent } else { p.muted })
+                    .child(refresh_label)
+                    .when(can_refresh, |d| d.tab_index(0).cursor_pointer()
+                        .focus_visible(|d| d.border_color(p.accent))
+                        .hover(|d| d.bg(p.hover))
+                        .on_click(cx.listener(|this, _, w, cx| {
+                            this.refresh_results(cx);
+                            w.focus(&this.input.focus_handle(cx), cx);
+                        }))),
+            )
             .child(
                 div()
                     .id("local-search-match-path")
+                    .debug_selector(|| "search-path".into())
+                    .min_h(px(26.))
                     .role(Role::CheckBox)
                     .aria_label(tr("同时匹配文件名和完整路径"))
                     .aria_toggled(match_on.into())
@@ -841,15 +871,7 @@ impl Search {
                     .child(tr("匹配路径"))
                     .on_click(cx.listener(|this, _, _, cx| this.toggle_match_path(cx))),
             )
-            .child(sort_control)
-            .when(!count_text.is_empty(), |bar| {
-                bar.child(
-                    div()
-                        .flex_none()
-                        .text_color(p.muted)
-                        .child(count_text),
-                )
-            })
+            .child(sort_control.debug_selector(|| "search-sort".into()))
     }
 }
 
@@ -898,6 +920,6 @@ impl Render for Search {
                     .rounded(general::workspace_radius()).overflow_hidden()
                     .child(area)
                     .when_some(self.shelf_bar(work_width, cx), |d, bar| d.child(bar))
-                    .child(self.footer(work_width < px(610.), waiting, cx))))
+                    .child(self.footer(work_width < px(740.), waiting, cx))))
     }
 }

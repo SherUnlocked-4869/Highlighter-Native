@@ -127,6 +127,81 @@ fn query_focused(view: &Entity<Search>, cx: &mut VisualTestContext) {
     });
 }
 
+#[test]
+fn query_and_footer_targets_stay_in_place_for_empty_busy_long_count_and_error() {
+    use platform_win::locale::{Language, with_test_language};
+    let samples = Samples::new();
+    let mut issues = Vec::new();
+    for language in Language::ALL {
+        with_test_language(language, || {
+            let mut app = TestAppContext::single();
+            let (view, cx) = samples.panel(&mut app);
+            let data = cx.read(|cx| view.read(cx).results.clone());
+            for width in [620., 739., 740., 781., 782., 840., 911., 912., 1100.] {
+                cx.simulate_resize(size(px(width), px(HEIGHT)));
+                let mut initial = None;
+                for phase in 0..4 {
+                    cx.update(|w, cx| {
+                        view.update(cx, |s, cx| {
+                            s.keyword = if phase == 0 {
+                                String::new()
+                            } else {
+                                "合同".into()
+                            };
+                            input::sync_text(&s.input, &s.keyword, w, cx);
+                            s.searching = phase == 1;
+                            s.results = if phase == 0 {
+                                Rc::default()
+                            } else {
+                                data.clone()
+                            };
+                            s.visible = s.results.len();
+                            s.total = if phase == 2 {
+                                u32::MAX
+                            } else {
+                                s.visible as u32
+                            };
+                            s.error = (phase == 3).then(|| "Test error ".repeat(32));
+                            s.active = (!s.results.is_empty()).then_some(0);
+                            cx.notify();
+                        })
+                    });
+                    cx.run_until_parked();
+                    let [field, bar, status, refresh, path, sort] = [
+                        "search-query-box",
+                        "search-footer",
+                        "search-service-status",
+                        "search-recheck",
+                        "search-path",
+                        "search-sort",
+                    ]
+                    .map(|id| {
+                        cx.debug_bounds(id)
+                            .unwrap_or_else(|| panic!("missing {id}"))
+                    });
+                    let stable = *initial.get_or_insert([field, bar, refresh, path, sort])
+                        == [field, bar, refresh, path, sort];
+                    if !stable
+                        || status.size.width < px(112.)
+                        || status.top() < bar.top()
+                        || status.bottom() > bar.bottom()
+                        || status.right() > refresh.left()
+                        || refresh.right() > path.left()
+                        || path.right() > sort.left()
+                        || sort.right() > bar.right()
+                        || status.right() > path.left()
+                        || bar.right() > px(width)
+                        || bar.bottom() > px(HEIGHT)
+                    {
+                        issues.push(format!("{language:?} {width} {phase} stable={stable} status={:?} path={:?} sort={:?}",status.size.width,path.left(),sort.right()));
+                    }
+                }
+            }
+        });
+    }
+    assert!(issues.is_empty(), "{}", issues.join("\n"));
+}
+
 fn stage_two(view: &Entity<Search>, cx: &mut VisualTestContext) {
     query_focused(view, cx);
     key(cx, "ctrl-shift-a");

@@ -22,7 +22,7 @@ impl Render for Tooltip {
     }
 }
 
-fn tooltip(text: SharedString) -> Div {
+pub(super) fn tooltip(text: SharedString) -> Div {
     // Use the host's applied snapshot. Loading a utility palette on hover
     // would overwrite the main window's custom skin.
     let t = home::general::colors();
