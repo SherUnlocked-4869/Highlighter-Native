@@ -123,7 +123,7 @@ impl<E: Styled + IntoElement + 'static> gpui::RenderOnce for Reveal<E> {
 
 // Only retain geometry on dismissal. No old content, focus handles, passwords,
 // hitboxes or callbacks survive in the decorative exit layer.
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub(crate) struct Trail(Rc<Cell<Option<(Bounds<Pixels>, Option<Instant>)>>>);
 
 impl Trail {

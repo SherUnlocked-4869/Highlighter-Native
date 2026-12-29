@@ -83,6 +83,7 @@ pub(super) fn open(cx: &mut App) -> gpui::Task<()> {
 }
 
 mod capture;
+mod delay;
 mod chrome;
 mod controls;
 use controls::{add_button, disclosure, icon_action};
@@ -258,8 +259,7 @@ struct Home {
     clipboard_scroll: gpui::ScrollHandle,
     capture_scroll: [gpui::ScrollHandle; capture::SECTION_COUNT],
     highlight: Option<search::Highlight>,
-    delay: Option<Entity<input::TextInput>>,
-    delay_error: bool,
+    delay: Option<Entity<delay::Dialog>>,
     delay_toast: Option<(u16, gpui::Task<()>)>,
     toolbar: ToolbarSettings,
     manual_selection: toolbar::Manual,
@@ -703,7 +703,6 @@ impl Home {
             capture_scroll: Default::default(),
             highlight: None,
             delay: None,
-            delay_error: false,
             delay_toast: None,
             toolbar: ToolbarSettings::default(),
             manual_selection: toolbar::Manual::default(),
@@ -1377,8 +1376,6 @@ impl Render for Home {
                         ),
                 )
             })
-            .when_some(self.delay.as_ref(), |v, delay| {
-                v.child(self.delay_dialog(delay, w, cx))
-            })
+            .children(self.delay.iter().cloned())
     }
 }

@@ -395,35 +395,21 @@ impl Home {
         self.cancel_recording(w);
         self.message = None;
         self.delay_toast = None;
-        self.delay_error = false;
-        let field = input::field(cx, w, "延迟秒数", "", 1, "3".into());
-        field.update(cx, |field, cx| field.focus_and_select_all(w, cx));
-        self.delay = Some(field);
+        let previous = w.focused(cx).unwrap_or_else(|| self.focus.clone());
+        let dialog = cx.new(|cx| delay::Dialog::new(self.delay_trail.clone(), w, cx));
+        cx.subscribe_in(&dialog, w, move |this, _, result: &delay::Finish, w, cx| {
+            this.delay = None;
+            w.focus(&previous, cx);
+            if let Some(seconds) = result.0 {
+                this.capture_after(seconds, w, cx);
+            }
+            cx.notify();
+        }).detach();
+        self.delay = Some(dialog);
         cx.notify();
     }
 
-    pub(super) fn finish_delay(&mut self, accept: bool, w: &mut Window, cx: &mut Context<Self>) {
-        let Some(field) = self.delay.take() else {
-            return;
-        };
-        if !accept {
-            w.focus(&self.focus, cx);
-            cx.notify();
-            return;
-        }
-        let value = field.read(cx).query().trim();
-        let seconds = if value.is_empty() {
-            0
-        } else if let Ok(n) = value.parse::<u16>() {
-            n
-        } else {
-            self.delay_error = true;
-            field.update(cx, |field, cx| field.focus_and_select_all(w, cx));
-            self.delay = Some(field);
-            cx.notify();
-            return;
-        };
-        w.focus(&self.focus, cx);
+    fn capture_after(&mut self, seconds: u16, w: &mut Window, cx: &mut Context<Self>) {
         let cmd = if seconds == 0 {
             CAPTURE
         } else {
@@ -443,69 +429,6 @@ impl Home {
             });
             self.delay_toast = Some((seconds, task));
         }
-    }
-
-    pub(super) fn delay_dialog(
-        &self,
-        field: &Entity<input::TextInput>,
-        w: &Window,
-        cx: &Context<Self>,
-    ) -> impl IntoElement + use<> {
-        let dialog = div()
-            .id("capture-delay")
-            .occlude()
-            .w(w.viewport_size().width)
-            .h(w.viewport_size().height)
-            .bg(gpui::rgba(0x13263666))
-            .flex()
-            .items_center()
-            .justify_center()
-            .child(
-                self.delay_trail.track(div())
-                    .w(px(352.))
-                    .p_4()
-                    .flex()
-                    .flex_col()
-                    .gap_3()
-                    .rounded(general::radius())
-                    .bg(rgb(0xffffff))
-                    .shadow_lg()
-                    .child(
-                        div()
-                            .text_size(px(15.))
-                            .font_weight(gpui::FontWeight::SEMIBOLD)
-                            .child(tr("延迟秒数")),
-                    )
-                    .child(
-                        div()
-                            .px_2()
-                            .rounded(general::edge(6.))
-                            .border_1()
-                            .border_color(if self.delay_error { gpui::rgb(general::colors().danger) } else { field_focus_color() })
-                            .child(field.clone()),
-                    )
-                    .when(self.delay_error, |v| {
-                        v.child(note("请输入 0 到 65535 之间的整数").text_color(gpui::rgb(general::colors().danger)))
-                    })
-                    .child(
-                        div()
-                            .flex()
-                            .justify_end()
-                            .gap_2()
-                            .child(control("delay-ok", "确定", true).on_click(
-                                cx.listener(|this, _, w, cx| this.finish_delay(true, w, cx)),
-                            ))
-                            .child(control("delay-cancel", "取消", false).on_click(
-                                cx.listener(|this, _, w, cx| this.finish_delay(false, w, cx)),
-                            )),
-                    ),
-            );
-        gpui::deferred(
-            gpui::anchored()
-                .position(gpui::point(px(0.), px(0.)))
-                .child(enter(dialog, "delay-in", Effect::Overlay)),
-        )
-        .priority(2)
     }
 
     fn direction(&self, cx: &mut Context<Self>) -> Div {
