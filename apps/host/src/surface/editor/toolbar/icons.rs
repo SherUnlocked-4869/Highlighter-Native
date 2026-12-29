@@ -5,7 +5,18 @@ use super::*;
 const DESIGN: usize = 18;
 const SLOTS: usize = 64;
 type Point = (i32, i32);
-type Key = (Action, u32, u32);
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Glyph {
+    Command(Action),
+    Search,
+    Back,
+    Up,
+    Down,
+    Forward,
+    Check,
+}
+
+type Key = (Glyph, u32, u32);
 
 // 0 = transparent, 1 = button foreground, 2 = annotation swatch.
 struct Drawing {
@@ -260,6 +271,25 @@ impl Drawing {
                 }
             }
         }
+    }
+    fn glyph(&mut self, glyph: Glyph) -> bool {
+        match glyph {
+            Glyph::Command(action) => return self.draw(action),
+            Glyph::Search => {
+                self.dot((7, 7), 12.4, 1);
+                self.dot((7, 7), 9.6, 0);
+                self.path(&[(11, 11), (15, 15)]);
+            }
+            Glyph::Back => {
+                self.bar(3, 15, 8);
+                self.path(&[(8, 3), (3, 8), (8, 13)]);
+            }
+            Glyph::Up => self.path(&[(4, 11), (9, 6), (14, 11)]),
+            Glyph::Down => self.path(&[(4, 6), (9, 11), (14, 6)]),
+            Glyph::Forward => self.path(&[(7, 5), (11, 9), (7, 13)]),
+            Glyph::Check => self.path(&[(3, 9), (7, 13), (15, 5)]),
+        }
+        true
     }
     fn draw(&mut self, action: Action) -> bool {
         match action {
@@ -595,7 +625,7 @@ impl Atlas {
         }
         let drawing = &mut self.drawing;
         drawing.mask.fill(0);
-        if !drawing.draw(key.0) {
+        if !drawing.glyph(key.0) {
             return None;
         }
         let index = self.next;
@@ -626,6 +656,19 @@ pub(super) fn paint(
     accent: u32,
     dpi: i32,
 ) -> bool {
+    let swatch = match action {
+        Action::Palette => accent,
+        Action::Color(value) => value,
+        _ => 0,
+    };
+    render(dc, rect, (Glyph::Command(action), color, swatch), dpi)
+}
+
+pub(super) fn glyph(dc: HDC, rect: RECT, symbol: Glyph, color: u32, dpi: i32) -> bool {
+    render(dc, rect, (symbol, colorref(color), 0), dpi)
+}
+
+fn render(dc: HDC, rect: RECT, key: Key, dpi: i32) -> bool {
     let width = rect.right - rect.left;
     let height = rect.bottom - rect.top;
     // Use the same 18 DIP size for every button. Adjacent hit boxes
@@ -634,11 +677,6 @@ pub(super) fn paint(
     if width.min(height) < size || dc.is_null() {
         return false;
     }
-    let swatch = match action {
-        Action::Palette => accent,
-        Action::Color(value) => value,
-        _ => 0,
-    };
     ICONS.with(|cache| {
         let Ok(mut cache) = cache.try_borrow_mut() else {
             return false;
@@ -652,7 +690,7 @@ pub(super) fn paint(
         let Some(atlas) = cache.as_mut() else {
             return false;
         };
-        let Some(slot) = atlas.slot((action, color, swatch)) else {
+        let Some(slot) = atlas.slot(key) else {
             return false;
         };
         unsafe {

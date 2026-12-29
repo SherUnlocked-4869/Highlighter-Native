@@ -5,7 +5,9 @@ use crate::settings::pinned_tools::Extra;
 mod input;
 mod layout;
 mod paint;
+mod shadow;
 pub(in crate::surface) use input::event;
+const SEARCH_INSET: i32 = 33;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Key {
@@ -20,7 +22,14 @@ enum Key {
     Close,
     Previous,
     Next,
+    Heading,
     Label,
+}
+
+impl Key {
+    fn interactive(self) -> bool {
+        !matches!(self, Self::Heading | Self::Label)
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -294,21 +303,31 @@ impl Panel {
     fn hit(&self, (x, y): Pt) -> Option<Key> {
         self.cells
             .iter()
-            .find(|v| v.key != Key::Label && inside(v.rect, (x, y)))
+            .find(|v| v.key.interactive() && inside(v.rect, (x, y)))
             .map(|v| v.key)
+    }
+
+    fn disabled(&self, key: Key, editor: &Editor) -> bool {
+        match key {
+            Key::Run(a) => editor.disabled(a),
+            Key::Reset => self.source.slots == Slots::default(),
+            Key::Next => self.offset == self.limit,
+            Key::Previous => self.offset == 0,
+            _ => false,
+        }
     }
 
     pub(super) fn cursor(&self, at: Pt, editor: &Editor) -> *const u16 {
         match self.hit(at) {
             Some(Key::Search) => IDC_IBEAM,
-            Some(Key::Run(a)) if editor.disabled(a) => IDC_ARROW,
+            Some(key) if self.disabled(key, editor) => IDC_ARROW,
             Some(_) => IDC_HAND,
             None => IDC_ARROW,
         }
     }
 
     fn invalidate(&self, hwnd: HWND) {
-        Canvas::invalidate_bar_area(hwnd, self.area);
+        Canvas::invalidate_bar_area(hwnd, self.damage());
     }
 
     fn cell(&self, key: Key) -> Option<Area> {

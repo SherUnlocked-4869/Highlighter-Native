@@ -10,13 +10,15 @@ thread_local! {
     // Reuse one small surface for hover and drag repaints. Large multiline
     // hints get a temporary mask instead of increasing idle memory use.
     static SCRATCH: RefCell<Option<Mask>> = const { RefCell::new(None) };
-    static FONT: RefCell<Option<ToolbarFont>> = const { RefCell::new(None) };
+    // Menu headings and normal rows alternate during a single repaint.
+    static FONTS: RefCell<[Option<ToolbarFont>; 2]> = const { RefCell::new([None, None]) };
 }
 
 pub(crate) struct Text {
     dc: HDC,
     height: i32,
     scale: i32,
+    bold: bool,
 }
 
 impl Text {
@@ -26,13 +28,20 @@ impl Text {
             dc,
             height: height * scale,
             scale,
+            bold: false,
         }
     }
 
+    pub(super) fn heading(mut self) -> Self {
+        self.bold = true;
+        self
+    }
+
     fn font(&self) -> Option<HFONT> {
-        FONT.with_borrow_mut(|cache| {
+        FONTS.with_borrow_mut(|fonts| {
+            let cache = &mut fonts[usize::from(self.bold)];
             if cache.as_ref().is_none_or(|f| f.0 != self.height) {
-                let font = labels::font(self.height, false);
+                let font = labels::font(self.height, self.bold);
                 if font.is_null() {
                     return None;
                 }

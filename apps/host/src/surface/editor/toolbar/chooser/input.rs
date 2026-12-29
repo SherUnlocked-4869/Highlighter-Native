@@ -124,7 +124,7 @@ impl Panel {
             Key::Run(Action::ConvertMenu) => self.enter_page(Page::Document, key),
             Key::Run(Action::Arrange) => self.enter_page(Page::Layers, key),
             Key::Run(a) => return Effect::Execute(a),
-            Key::Label => {}
+            Key::Heading | Key::Label => {}
         }
         Effect::Stay
     }
@@ -220,7 +220,7 @@ impl Panel {
                 let entries = self
                     .cells
                     .iter()
-                    .filter(|v| v.key != Key::Label)
+                    .filter(|v| v.key.interactive())
                     .map(|v| (v.key, v.rect))
                     .collect::<Vec<_>>();
                 let focused = self.focus.and_then(|f| self.cell(f));
@@ -462,14 +462,10 @@ pub(in crate::surface) fn event(hwnd: HWND, msg: u32, wp: usize, lp: isize, p: P
         original = Some(c.bmp);
         let held = panel.pressed.is_some();
         let previous_hover = panel.hover;
-        let previous_area = panel.area;
+        let previous_area = panel.damage();
         let leave = matches!(msg, WM_KILLFOCUS | WM_CANCELMODE | WM_CLOSE)
             || (msg == WM_CAPTURECHANGED && held);
-        let disabled = |id| match id {
-            Some(Key::Run(a)) => e.disabled(a),
-            Some(Key::Reset) => e.pinned_tools == Slots::default(),
-            _ => false,
-        };
+        let disabled = |id: Option<Key>| id.is_some_and(|key| panel.disabled(key, e));
         consumed = !leave;
         effect = if leave {
             Effect::Close(false)
@@ -531,7 +527,7 @@ pub(in crate::surface) fn event(hwnd: HWND, msg: u32, wp: usize, lp: isize, p: P
                     }
                 }
             } else if msg != WM_MOUSEMOVE {
-                if panel.area != previous_area {
+                if panel.damage() != previous_area {
                     Canvas::invalidate_bar_area(hwnd, previous_area);
                 }
                 panel.invalidate(hwnd);
@@ -598,11 +594,12 @@ impl Canvas {
     pub(in crate::surface) fn search_caret(&self) -> Option<RECT> {
         let panel = self.editor.chooser.as_ref()?;
         let r = panel.cell(Key::Search).unwrap_or(panel.area);
+        let p = |v| panel.source.scale(v);
         Some(RECT {
-            left: r.x + 8,
-            top: r.y + 4,
-            right: r.x + r.w - 8,
-            bottom: r.y + r.h - 4,
+            left: r.x + p(SEARCH_INSET),
+            top: r.y + p(4),
+            right: r.x + r.w - p(9),
+            bottom: r.y + r.h - p(4),
         })
     }
 }

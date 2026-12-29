@@ -90,6 +90,7 @@ impl Panel {
         match self.page {
             Page::More => {
                 let query = self.query.trim().to_lowercase();
+                let mut found = 0;
                 for &(action, label) in &self.commands {
                     let lane = group(action);
                     if self.source.simple && !wide && query.is_empty() && lane != self.tab {
@@ -101,7 +102,13 @@ impl Panel {
                         } else {
                             short(action, label)
                         };
-                        lanes[if wide { lane } else { 0 }].push((Key::Run(action), name));
+                        let column = match (wide, query.is_empty()) {
+                            (false, _) => 0,
+                            (true, true) => lane,
+                            (true, false) => found % 3,
+                        };
+                        lanes[column].push((Key::Run(action), name));
+                        found += 1;
                     }
                 }
             }
@@ -167,8 +174,7 @@ impl Panel {
             .min(available)
         };
         let head = p(32);
-        let row = s.row();
-        let tabs = groups && (wide || self.query.trim().is_empty());
+        let tabs = groups && self.query.trim().is_empty();
         let headings = if groups { p(30) } else { 0 };
         let fixed = s.fixed(groups);
         // Prefer to clear both strips. If that leaves too little room,
@@ -180,14 +186,16 @@ impl Panel {
             for &(a, _) in &self.commands {
                 lengths[group(a)] += 1;
             }
-            lengths.into_iter().max().unwrap_or(1)
+            lengths.into_iter().max().unwrap_or(1).max(1)
         } else if more {
             self.commands.len().max(1)
         } else {
             max
         };
-        let ideal = fixed + row * reserved as i32;
-        let room = s.room(s.anchor_for(ideal));
+        let room = s.room(s.anchor_for(fixed + p(28)));
+        // Avoid adding a second page for just the last row on short screens.
+        // Derive the density from the unfiltered menu so typing cannot move it.
+        let row = ((room - fixed) / reserved as i32).clamp(p(28), s.row());
         self.rows = (((room - fixed) / row).max(1) as usize).min(reserved);
         self.limit = max.saturating_sub(self.rows);
         self.offset = self.offset.min(self.limit);
@@ -210,7 +218,7 @@ impl Panel {
             if back { "←" } else { "×" },
         );
         right = close.x - gap;
-        if self.limit != 0 || (groups && !wide) || self.rows < reserved {
+        if self.limit != 0 {
             for (key, arrow) in [(Key::Next, "↓"), (Key::Previous, "↑")] {
                 right -= head;
                 self.push(
@@ -225,6 +233,23 @@ impl Panel {
                 );
                 right -= gap;
             }
+        } else if (groups && !wide) || self.rows < reserved {
+            // Narrow cross-group results may paginate even when a single
+            // tab fits. Keep the edit field stationary, without dead arrows.
+            let width = 2 * head + gap;
+            let count: usize = lanes.iter().map(Vec::len).sum();
+            right -= width;
+            self.push(
+                Key::Label,
+                Area {
+                    x: right,
+                    y: top,
+                    w: width,
+                    h: head,
+                },
+                format!("{count}{}", pick(" 项", "", " 項")),
+            );
+            right -= gap;
         }
         let title = Area {
             x: left,
@@ -257,7 +282,7 @@ impl Panel {
                 Page::Options(Choices::Opacity) => tr("浓度"),
                 _ => tr("工具属性"),
             };
-            self.push(Key::Label, title, title_text);
+            self.push(Key::Heading, title, title_text);
         }
         let table = top + head + gap;
         if tabs {
@@ -277,24 +302,24 @@ impl Panel {
             for (col, label) in labels.into_iter().enumerate() {
                 let x = left + inner * col as i32 / 3;
                 let r = Area {
-                    x,
-                    y: table,
+                    x: if wide { x } else { x + gap / 2 },
+                    y: if wide { table } else { table + p(2) },
                     w: inner / 3 - gap,
-                    h: headings - p(2),
+                    h: headings - if wide { p(2) } else { p(6) },
                 };
-                self.push(if wide { Key::Label } else { Key::Tab(col) }, r, label);
+                self.push(if wide { Key::Heading } else { Key::Tab(col) }, r, label);
             }
         }
         if groups && !tabs {
             self.push(
-                Key::Label,
+                Key::Heading,
                 Area {
                     x: left,
                     y: table,
                     w: inner,
                     h: headings,
                 },
-                pick("全部分组", "All groups", "全部群組"),
+                pick("搜索结果", "Search results", "搜尋結果"),
             );
         }
         let y = table + headings;
@@ -305,9 +330,13 @@ impl Panel {
                     x: left,
                     y,
                     w: inner,
-                    h: row,
+                    h: row * self.rows as i32,
                 },
-                pick("没有匹配的工具", "No matching tools", "沒有符合的工具"),
+                pick(
+                    "没有匹配的工具，按 Esc 清空搜索",
+                    "No matches · Esc clears search",
+                    "沒有符合的工具，按 Esc 清空搜尋",
+                ),
             );
         }
         for (col, lane) in lanes.into_iter().enumerate() {
@@ -339,7 +368,7 @@ impl Panel {
                     format!("{} · {hint}", i + 1)
                 } else {
                     format!(
-                        "{} {}  ·  {}  ›",
+                        "{} {}  ·  {}",
                         pick("固定", "Pin", "固定"),
                         i + 1,
                         title.unwrap_or_else(|| pick("未设置", "None", "未設定"))

@@ -183,6 +183,10 @@ fn contrast(a: u32, b: u32) -> f32 {
 }
 
 impl Tones {
+    pub const fn high_contrast(self) -> bool {
+        self.contrast_mode
+    }
+
     /// Keep native title bars in sync with the palette captured for this
     /// window. In contrast mode Windows owns all non-client colors.
     pub fn dark_caption(self) -> Option<bool> {

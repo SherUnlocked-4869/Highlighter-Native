@@ -239,6 +239,10 @@ fn a_click_requires_a_matching_press_capture_and_release() {
 fn verify(p: &Panel) {
     let r = p.area;
     let s = p.source;
+    let damage = p.damage();
+    assert!(damage.x >= 0 && damage.y >= 0);
+    assert!(damage.x + damage.w <= s.screen.w && damage.y + damage.h <= s.screen.h);
+    assert!(!overlaps(damage, s.anchor));
     assert!(
         r.x >= 0 && r.y >= 0 && r.x + r.w <= s.screen.w && r.y + r.h <= s.screen.h,
         "{r:?} {:?}",
@@ -255,7 +259,7 @@ fn verify(p: &Panel) {
                 && a.w > 0
                 && a.h > 0
         );
-        if cell.key != Key::Label {
+        if cell.key.interactive() {
             assert!(p.hit(point(a)) == Some(cell.key), "{}", cell.text);
         }
         for item in &p.cells[..n] {
@@ -411,10 +415,187 @@ fn full_capture_more_uses_the_strip_commands_without_direct_mode_controls() {
 }
 
 #[test]
+fn short_screen_retains_measure_and_search_does_not_move_the_pins() {
+    let mut c = canvas(1090, 710, 96);
+    c.selection = Area {
+        x: 181,
+        y: 101,
+        w: 726,
+        h: 355,
+    };
+    let mut panel = Panel::new(&c, Action::More, false).unwrap();
+    assert!(panel.cell(Key::Run(Action::Measure)).is_some());
+    assert!(!overlaps(panel.damage(), panel.source.strip));
+    assert!(panel.cell(Key::Next).is_none());
+    let anchors = |p: &Panel| (p.area, p.cell(Key::Search), p.cell(Key::Slot(0)));
+    let initial = anchors(&panel);
+    for query in ["ocr", "no-such-tool", "图片", "F2", ""] {
+        panel.query = query.into();
+        panel.filter();
+        verify(&panel);
+        assert_eq!(anchors(&panel), initial);
+        if let Some(item) = panel.first() {
+            assert_eq!(
+                panel.cell(item).unwrap().x,
+                panel.cell(Key::Search).unwrap().x
+            );
+        }
+    }
+}
+
+#[test]
+fn clipped_repaint_restores_the_flyout_shadow_and_toolbar_after_close() {
+    let (w, h) = (1280, 800);
+    let mut c = canvas(w, h, 120);
+    let (bitmap, bits) = unsafe { platform_win::MemoryBitmap::dib32(c.dc, w, h) }.unwrap();
+    let dc = bitmap.dc();
+    let paint = |c: &mut Canvas, area: Area| unsafe {
+        let r = RECT {
+            left: area.x,
+            top: area.y,
+            right: area.x + area.w,
+            bottom: area.y + area.h,
+        };
+        let saved = SaveDC(dc);
+        assert_ne!(saved, 0);
+        assert!(IntersectClipRect(dc, r.left, r.top, r.right, r.bottom) > 1);
+        c.paint_layers(null_mut(), dc, r);
+        assert_ne!(RestoreDC(dc, saved), 0);
+        assert_ne!(GdiFlush(), 0);
+        std::slice::from_raw_parts(bits, (w * h) as usize)
+            .iter()
+            .map(|v| v & 0xffffff)
+            .collect::<Vec<_>>()
+    };
+    let full = Area { x: 0, y: 0, w, h };
+    let before = paint(&mut c, full);
+    let p = Panel::new(&c, Action::More, false).unwrap();
+    let (damage, trigger) = (p.damage(), p.source.anchor);
+    let row = p.cell(Key::Run(Action::Recognize)).unwrap();
+    c.editor.chooser = Some(Box::new(p));
+    let opened = paint(&mut c, full);
+    assert!(opened != before);
+    c.editor.chooser.as_mut().unwrap().hover = Some(Key::Run(Action::Recognize));
+    let partial = paint(&mut c, row);
+    assert!(partial != opened);
+    assert!(partial == paint(&mut c, full));
+    c.editor.chooser = None;
+    paint(&mut c, damage);
+    let closed = paint(&mut c, trigger);
+    assert_eq!(closed.iter().zip(&before).position(|(x, y)| x != y), None);
+}
+
+#[test]
+#[cfg(feature = "ui-test-fixtures")]
+fn translated_menus_preserve_transfer_labels_and_system_contrast() {
+    use platform_win::locale::{Language, with_test_language};
+    let mut c = canvas(1920, 1200, 120);
+    c.editor.tool = Tool::Select;
+    for language in Language::ALL {
+        with_test_language(language, || {
+            for dpi in [96, 120, 144, 168, 192] {
+                c.editor.strip_dpi = dpi;
+                let tones = Tones::sample_contrast(dpi == 144);
+                c.editor.toolbar_theme =
+                    ToolbarTheme::new(tones, if dpi == 168 { 0 } else { 10 }, false);
+                let mut panel = Panel::new(&c, Action::More, false).unwrap();
+                verify(&panel);
+                let s = panel.source;
+                let label = Text::new(c.dc, s.scale(13));
+                let check_labels = |p: &Panel| {
+                    for cell in &p.cells {
+                        if matches!(
+                            cell.key,
+                            Key::Run(
+                                Action::ImageTranslate | Action::Translate | Action::Convert(_)
+                            )
+                        ) {
+                            let width = label.measure(&wide(&cell.text)).unwrap().cx;
+                            let room = cell.rect.w - s.scale(34) - s.scale(7);
+                            assert!(
+                                width <= room,
+                                "{dpi} {language:?}: {} ({width} > {room})",
+                                cell.text
+                            );
+                        }
+                    }
+                };
+                check_labels(&panel);
+                let reset = panel.cell(Key::Reset).unwrap();
+                assert_eq!(panel.cursor(point(reset), &c.editor), IDC_ARROW);
+                let search = panel.cell(Key::Search).unwrap();
+                let inside = (search.x + search.w / 2, search.y + 2);
+                let outside = (inside.0, panel.area.y - 1);
+                let background = RECT {
+                    left: 0,
+                    top: 0,
+                    right: c.screen.w,
+                    bottom: c.screen.h,
+                };
+                round(c.dc, background, 0x797979, 0x797979, 0);
+                let previous = unsafe { GetPixel(c.dc, outside.0, outside.1) };
+                panel.paint(c.dc, &c.editor);
+                assert_eq!(unsafe { GetPixel(c.dc, outside.0, outside.1) }, previous);
+                assert_eq!(
+                    unsafe { GetPixel(c.dc, inside.0, inside.1) },
+                    colorref(tones.raised)
+                );
+                if language == Language::English && dpi == 144 {
+                    let area = panel.damage();
+                    crate::surface::paint_sample(
+                        "high-contrast-menu",
+                        area.w,
+                        area.h,
+                        |dc| unsafe {
+                            BitBlt(dc, 0, 0, area.w, area.h, c.dc, area.x, area.y, SRCCOPY);
+                        },
+                    );
+                }
+                panel.choose(Key::Run(Action::ConvertMenu));
+                check_labels(&panel);
+                panel.choose(Key::Back);
+                c.editor.chooser = Some(Box::new(panel));
+                let caret = c.search_caret().unwrap();
+                assert_eq!(caret.left, search.x + s.scale(SEARCH_INSET));
+                assert!(caret.right > caret.left && caret.bottom > caret.top);
+                c.editor.chooser = None;
+            }
+        });
+    }
+}
+
+#[test]
 fn native_capture_bar_and_flyout_do_not_change_exported_pixels() {
     for (name, w, h, dpi, tool, menu, dark) in [
         ("direct", 900, 510, 96, Tool::Select, None, false),
         ("direct-arrow", 1000, 638, 120, Tool::Arrow, None, false),
+        (
+            "full-more",
+            1280,
+            800,
+            120,
+            Tool::Select,
+            Some(Action::More),
+            false,
+        ),
+        (
+            "compact-more",
+            1600,
+            1130,
+            144,
+            Tool::Pen,
+            Some(Action::More),
+            true,
+        ),
+        (
+            "filtered-more",
+            1024,
+            720,
+            120,
+            Tool::Select,
+            Some(Action::More),
+            false,
+        ),
         (
             "direct-more",
             1090,
@@ -453,7 +634,13 @@ fn native_capture_bar_and_flyout_do_not_change_exported_pixels() {
         ),
     ] {
         let mut c = canvas(w, h, dpi);
-        c.editor.toolbar_theme = ToolbarTheme::new(Tones::resolve(dark, 0x146bb8), 12, false);
+        let compact = name == "compact-more";
+        let accent = if compact { 0x9972de } else { 0x146bb8 };
+        c.editor.toolbar_theme = ToolbarTheme::new(Tones::resolve(dark, accent), 12, compact);
+        c.editor.simple_toolbar = name != "full-more";
+        if compact {
+            c.editor.pinned_tools = Slots::default().replace(0, Some(Extra::Table)).unwrap();
+        }
         c.editor.tool = tool;
         c.selection = Area {
             x: w / 6,
@@ -507,6 +694,13 @@ fn native_capture_bar_and_flyout_do_not_change_exported_pixels() {
             let mut p = Panel::new(&c, a, false).unwrap();
             if name == "direct-pins" {
                 p.choose(Key::Slot(0));
+            } else if name == "filtered-more" {
+                for unit in "OCR".encode_utf16() {
+                    p.character(unit);
+                }
+                p.key(VK_DOWN, false, true);
+            } else if compact || name == "full-more" {
+                p.hover = Some(Key::Run(Action::Recognize));
             }
             c.editor.chooser = Some(Box::new(p));
         }
