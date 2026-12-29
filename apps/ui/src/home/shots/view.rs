@@ -586,6 +586,82 @@ impl Gallery {
     }
 }
 
+impl Gallery {
+    pub(super) fn counts_known(&self) -> bool {
+        !self.items.is_empty() || matches!(self.last_listing, Some(Ok(())))
+    }
+
+    pub(super) fn result_count(&self) -> String {
+        if self.counts_known() && !self.index.searching {
+            format!("{} / {}", self.shown().len(), self.rows.len())
+        } else {
+            "—".into()
+        }
+    }
+
+    // Index progress may appear and disappear several times during a batch.
+    // Give space back to the bottom of the list, never move its first row.
+    fn history_footer(&self, cx: &mut Context<Self>) -> Option<Div> {
+        let progress = self.index.progress(&self.items);
+        let partial = self.index.incomplete && !self.index.searching;
+        let more = self.rows.len() > self.loaded;
+        let error = self.last_listing.and_then(Result::err);
+        if progress.is_none() && !partial && !more && error.is_none() {
+            return None;
+        }
+        let action = progress.as_ref().is_some_and(|(_, action)| *action);
+        let status = div()
+            .flex_1()
+            .min_w_0()
+            .when_some(error, |v, reason| {
+                v.child(
+                    note(platform_win::locale::tr_error(reason))
+                        .text_color(gpui::rgb(general::colors().danger)),
+                )
+            })
+            .when_some(progress, |v, (label, _)| v.child(note(label)))
+            .when(partial, |v| {
+                v.child(note(
+                    platform_win::locale::pick(
+                        "部分文字索引读取失败，结果可能不全。请刷新重试。",
+                        "Some text indexes could not be read. Refresh to retry.",
+                        "部分文字索引讀取失敗，結果可能不全。請重新整理再試。",
+                    )
+                    .to_owned(),
+                ))
+            });
+        Some(
+            div()
+                .flex_none()
+                .flex()
+                .items_center()
+                .gap_2()
+                .child(status)
+                .when(action, |v| {
+                    v.child(
+                        button("index-missing", "识别未索引项")
+                            .flex_none()
+                            .on_click(cx.listener(|this, _, _, cx| this.enqueue_ocr(None, cx))),
+                    )
+                })
+                .when(more, |v| {
+                    v.child(
+                        button("more-shots", "加载更多")
+                            .flex_none()
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.position = None;
+                                this.changed_from = this.loaded;
+                                this.changed.start(cx);
+                                this.loaded += PAGE;
+                                this.layout(true);
+                                cx.notify();
+                            })),
+                    )
+                }),
+        )
+    }
+}
+
 impl Render for Gallery {
     fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         if self.inspecting_text() {
@@ -655,8 +731,20 @@ impl Render for Gallery {
             .iter()
             .map(Item::document_bytes)
             .fold(0u64, u64::saturating_add);
-        let loading = self.rows.is_empty() && (self.loading || self.index.searching);
-        let waiting = self.waiting.visible(loading, cx);
+        let known = self.counts_known();
+        let loading = self.rows.is_empty() && ((!known && self.loading) || self.index.searching);
+        let waiting = self.waiting.visible(self.loading || self.index.searching, cx);
+        let summary = if known {
+            platform_win::tr_format!(
+                "可用 {} 张    占用 {:.1} MiB",
+                "{} captures    {:.1} MiB used",
+                "可用 {} 張    占用 {:.1} MiB",
+                self.items.len(),
+                bytes as f64 / 1048576.
+            )
+        } else {
+            "—".into()
+        };
         let hit = self.target.as_ref();
         let can_clear = !self.busy && !self.loading && !self.items.is_empty();
         let stats = div()
@@ -669,14 +757,14 @@ impl Render for Gallery {
                 div()
                     .flex_1()
                     .min_w_0()
-                    .child(note("搜索、筛选和批量管理截图。"))
-                    .child(note(platform_win::tr_format!(
-                        "可用 {} 张    占用 {:.1} MiB",
-                        "{} captures    {:.1} MiB used",
-                        "可用 {} 張    占用 {:.1} MiB",
-                        self.items.len(),
-                        bytes as f64 / 1048576.
-                    ))),
+                    .child(note(if known && self.loading && waiting {
+                        "正在读取截图历史…"
+                    } else if !self.rows.is_empty() && self.index.searching && waiting {
+                        "正在搜索图中文字…"
+                    } else {
+                        "搜索、筛选和批量管理截图。"
+                    }).text_ellipsis())
+                    .child(note(summary).text_ellipsis()),
             )
             .child(
                 search::mark(hit, &["空间管理"], button("gallery-capacity", "空间管理")).on_click(cx.listener(|this,_,_,cx| {
@@ -712,6 +800,7 @@ impl Render for Gallery {
             .flex_wrap()
             .child(
                 div()
+                    .debug_selector(|| "gallery-query-slot".into())
                     .min_w(px(128.))
                     .flex_1()
                     .border_1()
@@ -770,11 +859,8 @@ impl Render for Gallery {
                 },
                 cx,
             ))
-            .child(note(format!(
-                "{} / {}",
-                self.shown().len(),
-                self.rows.len()
-            )));
+            .child(note(self.result_count())
+                .flex_none().w(px(88.)).text_right().text_ellipsis());
         let batch = search::mark(hit, &["批量导出和删除截图", "导出 PDF", "识别图中文字", "双图对比"], div())
             .when(hit.is_some_and(|h| h.matches(&["双图对比"])) && self.selected.len() != 2, |d| {
                 d.child(note("选中两张截图后可以对比指定版本。"))
@@ -867,37 +953,10 @@ impl Render for Gallery {
             .child(stats)
             .children(self.capacity_options(bytes, cx))
             .child(filters)
-            .when_some(self.index.progress(&self.items), |v, (label, action)| {
-                v.child(
-                    div()
-                        .flex_none()
-                        .flex()
-                        .items_center()
-                        .gap_2()
-                        .px(px(14.))
-                        .py(px(8.))
-                        .rounded(general::radius())
-                        .bg(rgb(0xffffff))
-                        .child(div().flex_1().child(note(label)))
-                        .when(action, |bar| {
-                            bar.child(
-                                button("index-missing", "识别未索引项").on_click(
-                                    cx.listener(|this, _, _, cx| this.enqueue_ocr(None, cx)),
-                                ),
-                            )
-                        }),
-                )
-            })
             .child(batch)
-            .when(self.index.incomplete && !self.index.searching, |v| {
-                v.child(note(platform_win::locale::pick(
-                    "部分文字索引读取失败，结果可能不全。请刷新重试。",
-                    "Some text indexes could not be read. Refresh to retry.",
-                    "部分文字索引讀取失敗，結果可能不全。請重新整理再試。",
-                ).to_owned()))
-            })
             .child(
                 div()
+                    .debug_selector(|| "gallery-grid".into())
                     .flex_1()
                     .min_h_0()
                     .when(self.rows.is_empty(), |v| {
@@ -905,11 +964,11 @@ impl Render for Gallery {
                             .items_center()
                             .justify_center()
                             .when(loading && !waiting, |d| d.opacity(0.))
-                            .child(note(if self.loading {
+                            .child(note(if self.loading && !known {
                                 "正在读取截图历史…"
                             } else if self.index.searching {
                                 "正在搜索图中文字…"
-                            } else if self.index.incomplete {
+                            } else if self.index.incomplete || self.last_listing.is_some_and(|r| r.is_err()) {
                                 platform_win::locale::pick("请刷新重试", "Refresh to retry", "請重新整理再試")
                             } else if self.items.is_empty() {
                                 "暂无截图历史"
@@ -931,18 +990,7 @@ impl Render for Gallery {
                         )
                     }),
             )
-            .when(self.rows.len() > self.loaded, |v| {
-                v.child(
-                    button("more-shots", "加载更多").on_click(cx.listener(|this, _, _, cx| {
-                        this.position = None;
-                        this.changed_from = this.loaded;
-                        this.changed.start(cx);
-                        this.loaded += PAGE;
-                        this.layout(true);
-                        cx.notify();
-                    })),
-                )
-            })
+            .children(self.history_footer(cx))
             .children(self.trail.exit(self.preview.is_some(), 90., rgb(0xffffff)))
             .when_some(self.preview.as_ref(), |v, p| v.child(self.viewer(p, w, cx)))
     }

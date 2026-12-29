@@ -43,6 +43,7 @@ pub(super) fn page(
     let (frame, cx) = app.add_window_view(|w, cx| {
         let page = cx.new(|cx| {
             let query = input::field(cx, w, "搜索截图", "搜索截图", 2, String::new());
+            query.update(cx, |v, _| v.compact = true);
             let view = Gallery::empty(w, cx, None, query, 0);
             w.focus(&view.focus, cx);
             view
@@ -91,6 +92,101 @@ pub(super) fn escape(cx: &mut VisualTestContext) {
 const BASE: [u8; 4] = [0, 0, 200, 255];
 const LIGHT: [u8; 4] = [100, 100, 220, 255];
 const OTHER: [u8; 4] = [0, 200, 0, 255];
+
+#[test]
+fn history_entry_preserves_filter_and_grid_positions_through_indexing() {
+    use platform_win::locale::{Language, with_test_language};
+    for language in Language::ALL {
+        with_test_language(language, || {
+            for width in [544., 584., 648., 782., 980.] {
+                let mut app = TestAppContext::single();
+                let (view, cx) = page(&mut app, width, 352.);
+                let positions = |cx: &mut VisualTestContext| {
+                    (
+                        bounds(cx, "gallery-capacity"),
+                        bounds(cx, "refresh-gallery"),
+                        bounds(cx, "gallery-query-slot"),
+                        bounds(cx, "select-shown"),
+                        bounds(cx, "gallery-grid").origin,
+                    )
+                };
+                cx.update(|_, cx| {
+                    view.update(cx, |g, cx| {
+                        g.busy = true; // Suppress thumbnail workers throughout the fixture.
+                        g.loading = true;
+                        assert!(!g.counts_known());
+                        assert_eq!(g.result_count(), "—");
+                        cx.notify();
+                    })
+                });
+                let start = positions(cx);
+                cx.update(|_, cx| {
+                    view.update(cx, |g, cx| {
+                        g.loading = false;
+                        g.last_listing = Some(Err("无法读取截图历史目录"));
+                        assert!(!g.counts_known());
+                        assert_eq!(g.result_count(), "—");
+                        cx.notify();
+                    })
+                });
+                assert_eq!(start, positions(cx), "failed listing {language:?} {width}");
+                cx.update(|_, cx| {
+                    view.update(cx, |g, cx| {
+                        g.loading = false;
+                        g.last_listing = Some(Ok(()));
+                        g.items = vec![Item::synthetic("first", 320, 180)];
+                        g.rows = vec![0];
+                        assert_eq!(g.result_count(), "1 / 1");
+                        g.layout(false);
+                        cx.notify();
+                    })
+                });
+                assert_eq!(start, positions(cx), "initial listing {language:?} {width}");
+                bounds(cx, "index-missing");
+                cx.update(|_, cx| {
+                    view.update(cx, |g, cx| {
+                        g.items.push(Item::synthetic("second", 100, 100));
+                        g.rows.push(1);
+                        g.loaded = 1;
+                        g.last_listing = Some(Err("无法读取截图历史目录"));
+                        g.index.incomplete = true;
+                        assert_eq!(g.result_count(), "1 / 2");
+                        cx.notify();
+                    })
+                });
+                assert_eq!(start, positions(cx), "cached listing {language:?} {width}");
+                let index = bounds(cx, "index-missing");
+                let more = bounds(cx, "more-shots");
+                assert!(index.right() < more.left());
+                assert!(bounds(cx, "gallery-grid").bottom() < more.top());
+                click(cx, "more-shots");
+                assert_eq!(start, positions(cx), "load more {language:?} {width}");
+                assert!(cx.debug_bounds("more-shots").is_none());
+                for (searching, partial) in [(true, false), (false, true), (false, false)] {
+                    cx.update(|_, cx| {
+                        view.update(cx, |g, cx| {
+                            g.last_listing = Some(Ok(()));
+                            g.index.searching = searching;
+                            g.index.incomplete = partial;
+                            if !searching {
+                                g.items.clear();
+                            }
+                            g.rows.clear();
+                            assert_eq!(g.result_count(), if searching { "—" } else { "0 / 0" });
+                            g.layout(false);
+                            cx.notify();
+                        })
+                    });
+                    assert_eq!(
+                        start,
+                        positions(cx),
+                        "search {language:?} {width} {searching} {partial}"
+                    );
+                }
+            }
+        });
+    }
+}
 
 fn open_preview(app: &mut TestAppContext) -> (Entity<Gallery>, &mut VisualTestContext) {
     let (view, cx) = page(app, 680., 448.);

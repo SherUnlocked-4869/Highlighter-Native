@@ -97,6 +97,9 @@ pub(super) struct Gallery {
     tag: Option<(String, Field)>,
     thumbs: thumbnails::Thumbnails,
     loading: bool,
+    // A missing directory can be a successful empty listing. Neither an
+    // in-flight first read nor a failed one means there are zero captures.
+    last_listing: Option<Result<(), &'static str>>,
     refresh_pending: bool,
     force_refresh: bool,
     index: index::State,
@@ -302,6 +305,7 @@ impl Gallery {
             tag: None,
             thumbs: Default::default(),
             loading: false,
+            last_listing: None,
             refresh_pending: false,
             force_refresh: false,
             index: index::State::default(),
@@ -396,6 +400,7 @@ impl Gallery {
                 let removed = this.departing.take();
                 match result {
                     Ok(gallery::Listing { directory, items }) => {
+                        this.last_listing = Some(Ok(()));
                         this.restore_filters(directory);
                         this.index.disabled = disabled;
                         let previous: HashMap<_, _> = this.items.iter()
@@ -423,11 +428,11 @@ impl Gallery {
                         }
                     }
                     Err(e) => {
+                        this.last_listing = Some(Err(e));
                         this.index.disabled = disabled;
                         if let Some((token, _)) = removed {
                             this.forget_removed(&HashSet::from([token]), cx);
                         }
-                        this.message = e.into();
                     }
                 }
                 cx.notify();
