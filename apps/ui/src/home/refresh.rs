@@ -252,6 +252,7 @@ impl Home {
                     cx.notify();
                 }
                 if reconnected {
+                    home.capture_form.ocr.refresh_runtime(owner, cx);
                     if home.page == 11
                         && let Some(video) = &home.video_page
                     {

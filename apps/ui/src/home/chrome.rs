@@ -267,11 +267,11 @@ impl Home {
         } else {
             match &self.capture_form.ocr.engine {
                 ocr::Engine::Unknown | ocr::Engine::Paddle(_)
-                    if self.capture_form.ocr.runtime == OCR_FALLBACK =>
+                    if self.capture_form.ocr.runtime == Some(OCR_FALLBACK) =>
                 {
                     ("Windows OCR", WARN)
                 }
-                ocr::Engine::Unknown if self.capture_form.ocr.runtime == OCR_WARM => ("PaddleOCR v4", OK),
+                ocr::Engine::Unknown if self.capture_form.ocr.runtime == Some(OCR_WARM) => ("PaddleOCR v4", OK),
                 ocr::Engine::Unknown => ("本机识字", MUTED),
                 ocr::Engine::Paddle(_) => ("PaddleOCR v4", OK),
                 ocr::Engine::Windows(Some(names)) if !names.is_empty() => ("Windows OCR", OK),

@@ -59,6 +59,62 @@ fn type_value(field: &Entity<input::TextInput>, cx: &mut VisualTestContext, valu
 }
 
 #[test]
+fn runtime_hints_coalesce_without_publishing_stale_status_or_touching_input() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    static READS: AtomicUsize = AtomicUsize::new(0);
+    fn read() -> usize {
+        match READS.fetch_add(1, Ordering::SeqCst) {
+            0 => OCR_FALLBACK,
+            _ => OCR_WARM,
+        }
+    }
+
+    let mut app = TestAppContext::single();
+    let (home, cx) = window(&mut app);
+    respond(&home, cx, None, 0.3);
+    let field = cx.read(|cx| home.read(cx).capture_form.ocr.confidence.clone());
+    type_value(&field, cx, "0.");
+    SAVED.take();
+    READS.store(0, Ordering::SeqCst);
+    let seen = std::rc::Rc::new(RefCell::new(Vec::new()));
+    let _observer = cx.update(|_, cx| {
+        let seen = seen.clone();
+        cx.observe(&home, move |h, cx| {
+            seen.borrow_mut().push(h.read(cx).capture_form.ocr.runtime);
+        })
+    });
+    cx.update(|_, cx| {
+        home.update(cx, |h, cx| {
+            let ocr = &mut h.capture_form.ocr;
+            for _ in 0..64 {
+                ocr.read_runtime(read, cx);
+            }
+            assert_eq!(READS.load(Ordering::SeqCst), 0);
+            assert_eq!(ocr.runtime, None);
+            assert!(ocr.runtime_read == RuntimeRead::Superseded);
+        });
+    });
+    cx.run_until_parked();
+    assert_eq!(READS.load(Ordering::SeqCst), 2);
+    assert_eq!(seen.borrow().as_slice(), &[Some(OCR_WARM)]);
+    cx.update(|_, cx| home.update(cx, |h, cx| h.capture_form.ocr.read_runtime(read, cx)));
+    cx.run_until_parked();
+    assert_eq!(READS.load(Ordering::SeqCst), 3);
+    assert_eq!(seen.borrow().as_slice(), &[Some(OCR_WARM)]);
+    cx.update(|w, cx| {
+        let ocr = &home.read(cx).capture_form.ocr;
+        assert!(ocr.runtime_read == RuntimeRead::Idle);
+        assert_eq!(ocr.runtime, Some(OCR_WARM));
+        assert_eq!(field.read(cx).query(), "0.");
+        assert!(field.focus_handle(cx).is_focused(w));
+    });
+    cx.update(|_, cx| home.update(cx, |h, cx| h.capture_form.ocr.read_runtime(|| 0, cx)));
+    cx.run_until_parked();
+    assert_eq!(seen.borrow().as_slice(), &[Some(OCR_WARM), Some(0)]);
+    assert!(SAVED.take().is_empty());
+}
+
+#[test]
 fn failed_or_invalid_confidence_edits_survive_rechecks_and_escape_restores_saved_value() {
     let mut app = TestAppContext::single();
     let (home, cx) = window(&mut app);
@@ -126,13 +182,19 @@ fn after_action_stays_put_while_checking_and_changing_ocr_backends() {
                 cx.simulate_resize(size(px(width), px(450.)));
                 let mut rects = Vec::new();
                 for (engine, runtime) in [
-                    (Engine::Unknown, 0),
-                    (Engine::Windows(None), 0),
-                    (Engine::Windows(Some(vec![])), 0),
-                    (Engine::Windows(Some(vec!["Test language ".repeat(20)])), 0),
-                    (Engine::Paddle(Options::default()), OCR_LOADING),
-                    (Engine::Paddle(Options::default()), OCR_WARM),
-                    (Engine::Paddle(Options::default()), OCR_FALLBACK),
+                    (Engine::Unknown, None),
+                    (Engine::Windows(None), None),
+                    (Engine::Windows(Some(vec![])), None),
+                    (
+                        Engine::Windows(Some(vec!["Test language ".repeat(20)])),
+                        None,
+                    ),
+                    (Engine::Paddle(Options::default()), None),
+                    (Engine::Paddle(Options::default()), Some(0)),
+                    (Engine::Paddle(Options::default()), Some(OCR_IDLE)),
+                    (Engine::Paddle(Options::default()), Some(OCR_LOADING)),
+                    (Engine::Paddle(Options::default()), Some(OCR_WARM)),
+                    (Engine::Paddle(Options::default()), Some(OCR_FALLBACK)),
                 ] {
                     cx.update(|_, cx| {
                         home.update(cx, |home, cx| {

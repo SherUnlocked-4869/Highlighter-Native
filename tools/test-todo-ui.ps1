@@ -80,6 +80,7 @@ try {
     if ($Suite -eq 'Transitions') {
         $filters += 'home::fixture::transitions::'
         $filters += 'home::local_search::fixture::missing_names_and_long_rules'
+        $filters += 'home::ocr::fixture::runtime_hints_coalesce'
     }
     if ($Suite -eq 'Motion') {
         $filters += 'home::controls::fixture::nested_page_transitions'

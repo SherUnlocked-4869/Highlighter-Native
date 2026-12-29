@@ -31,12 +31,22 @@ fn confidence(text: &str, step: i32) -> Option<f32> {
 pub(super) struct Settings {
     pub(super) engine: Engine,
     pub(super) checking: bool,
-    pub(super) runtime: usize,
+    // No reply yet is distinct from a failed request (zero) and OCR_IDLE.
+    pub(super) runtime: Option<usize>,
+    runtime_read: RuntimeRead,
     pub(super) pending_hit: Option<&'static str>,
     pub(super) confidence: Entity<input::TextInput>,
     confidence_error: Option<&'static str>,
     store: fn(Options) -> bool,
     after: AfterOcr,
+}
+
+#[derive(Default, PartialEq, Eq)]
+enum RuntimeRead {
+    #[default]
+    Idle,
+    Reading,
+    Superseded,
 }
 
 impl Settings {
@@ -45,7 +55,8 @@ impl Settings {
         Self {
             engine: Engine::Windows(Some(vec!["Test".into()])),
             checking: false,
-            runtime: 0,
+            runtime: None,
+            runtime_read: RuntimeRead::Idle,
             pending_hit: None,
             confidence: Self::editor(w, cx),
             confidence_error: None,
@@ -76,27 +87,63 @@ impl Settings {
     }
 
     pub(super) fn new(w: &mut Window, cx: &mut Context<Home>) -> Self {
-        // Keep the status row current without polling or disturbing a
-        // partially typed confidence value when the worker starts or expires.
-        if let Some(window) = handle(w) {
-            let owner = window as usize;
-            updates::listen(w, OCR_STATE_CHANGED, cx, move |home, cx| {
-                home.capture_form.ocr.runtime = Home::request_from(owner as HWND, OCR_STATUS);
-                if matches!(home.page, 0 | 3 | 4) {
-                    cx.notify();
-                }
-            });
-        }
-        Self {
+        let mut settings = Self {
             engine: Engine::Unknown,
             checking: false,
-            runtime: Home::request(w, OCR_STATUS),
+            runtime: None,
+            runtime_read: RuntimeRead::Idle,
             pending_hit: None,
             confidence: Self::editor(w, cx),
             confidence_error: None,
             store: Options::save,
             after: AfterOcr::load(),
+        };
+        // Keep the status row current without polling or disturbing a
+        // partially typed confidence value when the worker starts or expires.
+        if let Some(window) = handle(w) {
+            let owner = window as usize;
+            updates::listen(w, OCR_STATE_CHANGED, cx, move |home, cx| {
+                home.capture_form.ocr.refresh_runtime(owner, cx);
+            });
+            settings.refresh_runtime(owner, cx);
         }
+        settings
+    }
+
+    pub(super) fn refresh_runtime(&mut self, owner: usize, cx: &mut Context<Home>) {
+        self.read_runtime(move || Home::request_from(owner as HWND, OCR_STATUS), cx);
+    }
+
+    fn read_runtime(
+        &mut self,
+        read: impl Fn() -> usize + Copy + Send + 'static,
+        cx: &mut Context<Home>,
+    ) {
+        // A slow host must not block the initial scene or keyboard input.
+        // Coalesce hints while one read is outstanding. Never publish a
+        // superseded answer, even for one frame.
+        if self.runtime_read != RuntimeRead::Idle {
+            self.runtime_read = RuntimeRead::Superseded;
+            return;
+        }
+        self.runtime_read = RuntimeRead::Reading;
+        cx.spawn(async move |home, cx| {
+            let runtime = cx.background_spawn(async move { read() }).await;
+            let _ = home.update(cx, |home, cx| {
+                let settings = &mut home.capture_form.ocr;
+                if std::mem::take(&mut settings.runtime_read) == RuntimeRead::Superseded {
+                    settings.read_runtime(read, cx);
+                    return;
+                }
+                if settings.runtime != Some(runtime) {
+                    settings.runtime = Some(runtime);
+                    if matches!(home.page, 0 | 3 | 4) {
+                        cx.notify();
+                    }
+                }
+            });
+        })
+        .detach();
     }
 
     fn show_confidence(&self, value: f32, w: &mut Window, cx: &mut Context<Home>) {
@@ -193,7 +240,9 @@ impl Home {
             let _ = home.update_in(cx, |home, w, cx| {
                 let settings = &mut home.capture_form.ocr;
                 settings.finish_check(previous, engine, w, cx);
-                settings.runtime = Home::request(w, OCR_STATUS);
+                if let Some(owner) = handle(w) {
+                    settings.refresh_runtime(owner as usize, cx);
+                }
                 if let Some(name) = settings.pending_hit.take()
                     && home.page == 3
                     && home.tab == 1
@@ -353,14 +402,24 @@ impl Home {
         const MODEL: &str = "PaddleOCR v4 中英移动版";
         let tones = general::colors();
         let (state, detail, color) = match self.capture_form.ocr.runtime {
-            OCR_LOADING => ("加载中", "正在加载截图识别模型", tones.secondary),
-            OCR_WARM => ("准备就绪", "截图识别模型已加载", tones.success),
-            OCR_FALLBACK => (
+            None => ("检查中", "正在检查本地组件", tones.secondary),
+            Some(OCR_IDLE) => ("可用", "本地模型资源已就绪", tones.success),
+            Some(OCR_LOADING) => ("加载中", "正在加载截图识别模型", tones.secondary),
+            Some(OCR_WARM) => ("准备就绪", "截图识别模型已加载", tones.success),
+            Some(OCR_FALLBACK) => (
                 "已回退",
                 "上次加载或识别失败，截图暂用 Windows OCR。稍后识别时自动重试。",
                 tones.warning,
             ),
-            _ => ("可用", "本地模型资源已就绪", tones.success),
+            _ => (
+                "暂不可用",
+                platform_win::locale::pick(
+                    "未收到识别状态，重新打开此页可重试",
+                    "No OCR status received. Reopen this page to retry.",
+                    "未收到辨識狀態，重新開啟此頁可重試",
+                ),
+                tones.warning,
+            ),
         };
         let model = self.picker.setting(
             "ocr-model",
