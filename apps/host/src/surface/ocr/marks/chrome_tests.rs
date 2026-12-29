@@ -68,6 +68,7 @@ fn toolbar_follows_the_theme_but_neither_quickbar_nor_selection_is_exported() {
         for (key, t) in [
             ("light", Tones::resolve(false, 0x2266bb)),
             ("dark", Tones::resolve(true, 0x2266bb)),
+            #[cfg(feature = "ui-test-fixtures")]
             ("contrast", Tones::sample_contrast(true)),
         ] {
             let view = sample(a, ToolbarTheme::new(t, 12, false));
