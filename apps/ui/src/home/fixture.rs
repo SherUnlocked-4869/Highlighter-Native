@@ -66,7 +66,7 @@ pub(super) fn compact_field(
     field
 }
 
-fn sample(w: &mut Window, cx: &mut Context<Home>) -> Home {
+pub(super) fn sample(w: &mut Window, cx: &mut Context<Home>) -> Home {
     let search = input::field(cx, w, "搜索功能或设置", "搜索功能或设置", 1, String::new());
     search.update(cx, |field, _| field.compact = true);
     let initial = Initial {
@@ -106,8 +106,11 @@ fn sample(w: &mut Window, cx: &mut Context<Home>) -> Home {
     let owner = cx.weak_entity();
     home.about =
         Some(cx.new(|cx| about::Page::from_source(w, cx, owner.clone(), Ok(String::new()))));
-    home.local_search =
-        Some(cx.new(|cx| local_search::Page::from_settings(w, cx, owner, default_settings())));
+    home.local_search = Some(cx.new(|cx| {
+        local_search::Page::from_settings(w, cx, owner, default_settings(), |_, _| {
+            panic!("unexpected save")
+        })
+    }));
     home.models = Some(cx.new(|cx| models::Models::from_settings(w, cx, Ok(Default::default()))));
     home.video_page =
         Some(cx.new(|cx| {
@@ -135,6 +138,7 @@ fn search_window(app: &mut TestAppContext) -> (Entity<Home>, &mut VisualTestCont
         cx.set_reduce_motion(true);
     });
     let (home, cx) = app.add_window_view(sample);
+    cx.update(|w, _| w.activate_window());
     cx.simulate_resize(size(px(680.), px(450.)));
     cx.run_until_parked();
     cx.update(|w, cx| w.focus(&home.read(cx).quick_focus[0].clone(), cx));
