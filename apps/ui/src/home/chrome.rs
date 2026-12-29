@@ -94,11 +94,14 @@ fn cell(label: &'static str, value: impl Into<SharedString>, tone: u32, gap: f32
         .child(div().flex_none().child(tr(label)))
         .child(
             div()
+                .id(label)
+                .debug_selector(|| format!("home-status-{label}"))
                 .min_w_0()
                 .text_ellipsis()
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(rgb(INK))
-                .child(value),
+                .child(value.clone())
+                .tooltip(move |_, cx| cx.new(|_| crate::panel_chrome::Tooltip(value.clone())).into()),
         )
 }
 
@@ -141,7 +144,7 @@ impl Home {
         let start = div()
             .flex_1().min_w_0().h_full().flex().items_center().pl(px(12.)).gap(px(6.))
             .when(compact, |d| d.child(
-                div().id("open-nav").role(Role::Button).tab_index(0)
+                div().id("open-nav").debug_selector(|| "open-nav".into()).role(Role::Button).tab_index(0)
                     .aria_label(tr("菜单"))
                     .cursor_pointer().rounded(general::edge(6.)).p(px(6.)).child(icon("\u{e700}"))
                     .border_1().border_color(gpui::transparent_black())
@@ -172,7 +175,7 @@ impl Home {
             .flex_none().flex().h(px(52.)).items_center()
             .child(start)
             .child(
-                div().flex_none().flex().items_center().gap(px(8.))
+                div().debug_selector(|| "home-search-box".into()).flex_none().flex().items_center().gap(px(8.))
                     .w(px(if compact { 272. } else { 384. }))
                     .min_h(px(34.)).px(px(10.)).rounded(general::edge(8.))
                     .bg(rgb(0xffffff).alpha(if focused || crate::tones::high_contrast() { 1. } else { 0.70 }))
@@ -471,6 +474,8 @@ impl Home {
             } else {
                 launch = launch.cursor_default().text_color(rgb(MUTED));
             }
+            #[cfg(all(test, todo_view_tests))]
+            let launch = fixture::track(launch, format!("quick-{cmd}"));
             // The key is a label. A secondary click only navigates, including
             // for disabled commands. Recording is exclusive to Shortcut settings.
             let row = row.on_mouse_down(MouseButton::Right, cx.listener(move |this, _, w, cx| {

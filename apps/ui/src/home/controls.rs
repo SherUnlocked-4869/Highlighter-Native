@@ -144,8 +144,10 @@ pub(super) fn icon_action(
     glyph: &'static str,
     enabled: bool,
 ) -> Stateful<Div> {
+    let label = label.into();
     action_button(id, "".into(), false, enabled)
-        .aria_label(label)
+        .aria_label(label.clone())
+        .tooltip(move |_, cx| cx.new(|_| crate::panel_chrome::Tooltip(label.clone())).into())
         .size(px(if general::compact() { 26. } else { 28. }))
         .flex_none()
         .px_0()

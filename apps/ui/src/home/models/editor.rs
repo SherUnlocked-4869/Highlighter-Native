@@ -737,7 +737,6 @@ impl Editor {
                 );
             row = row.child(
                 icon_action("remove", tr("删除模型"), "\u{e74d}", true)
-                    .tooltip(|_, cx| cx.new(|_| crate::panel_chrome::Hint("删除模型")).into())
                     .size(px(32.))
                     .text_color(gpui::rgb(general::colors().danger))
                     .on_click(cx.listener(move |this, _, w, cx| this.remove_model(i, j, w, cx))),

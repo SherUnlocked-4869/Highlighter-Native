@@ -28,6 +28,7 @@ fn tooltip(text: SharedString) -> Div {
     let t = home::general::colors();
     div()
         .max_w(px(360.))
+        .font_family("Segoe UI Variable Text")
         .px(px(10.))
         .py(px(6.))
         .rounded(home::general::edge(6.))
@@ -80,7 +81,9 @@ pub(super) fn title(p: Palette, title: &'static str, badge: impl Into<SharedStri
 }
 
 pub(super) fn status(p: Palette, id: &'static str, color: Rgba, status: String) -> Div {
+    let status: SharedString = status.into();
     div()
+        .flex_none()
         .h(px(30.))
         .border_t_1()
         .border_color(p.line)
@@ -100,7 +103,8 @@ pub(super) fn status(p: Palette, id: &'static str, color: Rgba, status: String) 
                 .text_ellipsis()
                 .text_size(px(12.))
                 .text_color(p.muted)
-                .child(status),
+                .child(status.clone())
+                .tooltip(move |_, cx| cx.new(|_| Tooltip(status.clone())).into()),
         )
 }
 

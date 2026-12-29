@@ -231,6 +231,42 @@ fn every_page_fits_between_caption_navigation_and_status() {
     );
 }
 
+#[test]
+fn a_long_model_name_never_hides_the_ocr_or_shortcut_status() {
+    for language in Language::ALL {
+        with_test_language(language, || {
+            let mut app = TestAppContext::single();
+            app.update(|cx| {
+                input::bind(cx);
+                cx.set_reduce_motion(true);
+            });
+            let (_, cx) = app.add_window_view(|w, cx| {
+                let mut h = sample(w, cx);
+                // A completed synthetic read bypasses the lazy host lookup.
+                h.rail_model = chrome::RailModel::Read(Some("test-model-".repeat(24)));
+                h.models = None;
+                h
+            });
+            for width in [680., 799., 800., 959., 960., 1024., 1440.] {
+                cx.simulate_resize(size(px(width), px(450.)));
+                cx.run_until_parked();
+                let bar = bounds(cx, "home-status-rail");
+                let ocr = bounds(cx, "home-status-文字识别");
+                let model = bounds(cx, "home-status-模型");
+                let keys = bounds(cx, "home-status-快捷键");
+                assert!(
+                    ocr.left() >= bar.left()
+                        && ocr.right() <= model.left()
+                        && model.right() <= keys.left()
+                        && keys.right() <= bar.right()
+                        && model.size.width >= px(30.),
+                    "{language:?} {width} bar={bar:?} ocr={ocr:?} model={model:?} keys={keys:?}"
+                );
+            }
+        });
+    }
+}
+
 fn check_pages(language: Language, issues: &mut std::collections::BTreeSet<String>) {
     #[derive(Clone, Copy)]
     enum State {
@@ -344,6 +380,27 @@ fn check_pages(language: Language, issues: &mut std::collections::BTreeSet<Strin
                 let title = bounds(cx, "home-titlebar");
                 let pane = bounds(cx, "home-pane");
                 let body = bounds(cx, "home-page");
+                let search = bounds(cx, "home-search-box");
+                let minimize = bounds(cx, "minimize");
+                let close = bounds(cx, "close-home");
+                if search.right() > minimize.left()
+                    || minimize.right() > close.left()
+                    || close.right() > title.right()
+                {
+                    issues.insert(format!(
+                        "{language:?} {label} {width} title {search:?} {minimize:?} {close:?}"
+                    ));
+                }
+                if let Some(back) = cx.debug_bounds("home-back")
+                    && (back.right() > search.left()
+                        || cx
+                            .debug_bounds("open-nav")
+                            .is_some_and(|nav| nav.right() > back.left()))
+                {
+                    issues.insert(format!(
+                        "{language:?} {label} {width} back {back:?} search {search:?}"
+                    ));
+                }
                 for (i, (name, rect)) in controls.iter().enumerate() {
                     if rect.top() < body.top() {
                         continue;

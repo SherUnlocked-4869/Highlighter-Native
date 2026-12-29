@@ -247,8 +247,9 @@ impl Home {
                 "系統匣圖示無法使用。關閉主視窗後可再次啟動 Highlighter 找回主視窗。",
             )
         };
+        let t = colors();
         div().mx(px(16.)).px(px(12.)).py(px(6.)).rounded(edge(6.))
-            .flex().items_center().gap_3().bg(rgb(0xfff1d2)).text_color(rgb(0x77430b))
+            .flex().items_center().gap_3().bg(gpui::rgb(t.raised)).text_color(gpui::rgb(t.warning))
             .child(div().id("tray-warning").role(Role::Status).flex_1().min_w_0().child(message))
             .when(!pending, |v| v.child(
                 action_button("tray-retry", pick("重试", "Retry", "重試").into(), false, true)
