@@ -37,6 +37,7 @@ enum Page {
     More,
     Options(Choices),
     Pins(usize),
+    PinOutput,
     Document,
     Layers,
     Help,
@@ -269,12 +270,13 @@ impl Panel {
         let page = match trigger {
             Action::More if shortcuts => Page::Help,
             Action::More => Page::More,
+            Action::Pin => Page::PinOutput,
             Action::Options(which) => Page::Options(which),
             Action::ConvertMenu => Page::Document,
             Action::Arrange => Page::Layers,
             _ => return None,
         };
-        if !source.fits() {
+        if !source.fits(page) {
             return None;
         }
         let mut panel = Self {

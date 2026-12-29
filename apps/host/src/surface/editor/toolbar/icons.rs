@@ -467,7 +467,7 @@ impl Drawing {
                 self.page();
                 self.plus(8, 10, 3);
             }
-            Action::Pin | Action::PinCopy => {
+            Action::Pin => {
                 self.path(&[
                     (10, 1),
                     (16, 7),
@@ -481,6 +481,14 @@ impl Drawing {
                 ]);
                 self.path(&[(1, 16), (6, 11)]);
                 self.path(&[(10, 3), (14, 7)]);
+            }
+            Action::PinCopy => {
+                // Leave the bottom-right quadrant for the overlapping sheets.
+                self.path(&[(8, 1), (12, 5), (10, 5), (7, 8), (7, 11),
+                            (2, 6), (5, 6), (8, 3), (8, 1)]);
+                self.path(&[(1, 12), (4, 9)]);
+                self.frame(11, 8, 16, 13);
+                self.path(&[(9, 11), (9, 16), (14, 16)]);
             }
             Action::LivePin => {
                 self.frame(1, 3, 16, 14);

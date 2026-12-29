@@ -852,15 +852,18 @@ pub(in crate::surface) fn menu(hwnd: HWND, action: Action) {
     }
 }
 
+const PIN_OUTPUT: Group = &[
+    (Action::Pin, "贴图"),
+    (Action::PinCopy, "贴图并复制"),
+    (Action::Split, "拆图…"),
+];
+
 pub(in crate::surface) fn pin_menu(hwnd: HWND) {
-    popup(
-        hwnd,
-        &[
-            (Action::Pin, "贴图"),
-            (Action::PinCopy, "贴图并复制"),
-            (Action::Split, "拆图…"),
-        ],
-    );
+    // Only the secondary click / hold path comes here. A primary click
+    // still dispatches Pin immediately without opening a menu.
+    if !chooser::open(hwnd, Action::Pin, false) {
+        popup(hwnd, PIN_OUTPUT);
+    }
 }
 
 impl Canvas {

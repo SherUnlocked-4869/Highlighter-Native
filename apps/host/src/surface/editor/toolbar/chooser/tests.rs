@@ -352,6 +352,43 @@ fn pages_stay_on_screen_clear_their_trigger_and_reach_all_commands() {
 }
 
 #[test]
+fn pin_options_ignore_the_opening_release_and_require_a_new_click() {
+    let mut c = canvas(1920, 1080, 96);
+    for simple in [true, false] {
+        c.editor.simple_toolbar = simple;
+        for dpi in [96, 120, 144, 168, 192, 240] {
+            c.editor.strip_dpi = dpi;
+            let mut panel = Panel::new(&c, Action::Pin, false).unwrap();
+            verify(&panel);
+            assert!(panel.page == Page::PinOutput);
+            assert!(panel.cell(Key::Search).is_none());
+            assert!(panel.cell(Key::Slot(0)).is_none());
+            // Holding Pin fires a timer, so the release may land anywhere.
+            let at = point(panel.cell(Key::Run(Action::PinCopy)).unwrap());
+            for msg in [WM_LBUTTONUP, WM_RBUTTONUP, WM_LBUTTONDBLCLK] {
+                assert!(matches!(panel.pointer(msg, 0, at, true), Effect::Stay));
+            }
+            let mut bottom = panel.area.y;
+            for &(action, _) in PIN_OUTPUT {
+                let rect = panel.cell(Key::Run(action)).unwrap();
+                assert!(rect.y >= bottom);
+                bottom = rect.y + rect.h;
+                let at = point(rect);
+                panel.pointer(WM_LBUTTONDOWN, 0, at, false);
+                assert!(matches!(
+                    panel.pointer(WM_LBUTTONUP, 0, at, true),
+                    Effect::Execute(a) if a == action
+                ));
+            }
+            assert!(matches!(
+                panel.key(VK_ESCAPE, false, true),
+                Effect::Close(true)
+            ));
+        }
+    }
+}
+
+#[test]
 fn full_capture_more_uses_the_strip_commands_without_direct_mode_controls() {
     let mut c = canvas(1280, 800, 96);
     c.editor.simple_toolbar = false;
@@ -568,6 +605,7 @@ fn translated_menus_preserve_transfer_labels_and_system_contrast() {
 fn native_capture_bar_and_flyout_do_not_change_exported_pixels() {
     for (name, w, h, dpi, tool, menu, dark) in [
         ("direct", 900, 510, 96, Tool::Select, None, false),
+        ("pin-options", 900, 510, 96, Tool::Select, Some(Action::Pin), false),
         ("direct-arrow", 1000, 638, 120, Tool::Arrow, None, false),
         (
             "full-more",
@@ -701,6 +739,8 @@ fn native_capture_bar_and_flyout_do_not_change_exported_pixels() {
                 p.key(VK_DOWN, false, true);
             } else if compact || name == "full-more" {
                 p.hover = Some(Key::Run(Action::Recognize));
+            } else if name == "pin-options" {
+                p.hover = Some(Key::Run(Action::PinCopy));
             }
             c.editor.chooser = Some(Box::new(p));
         }

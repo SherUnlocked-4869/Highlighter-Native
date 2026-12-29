@@ -28,9 +28,9 @@ impl Source {
     }
 
     // Keep the Win32 menu as a fallback on unusually small work areas.
-    pub(super) fn fits(self) -> bool {
+    pub(super) fn fits(self, page: Page) -> bool {
         self.screen.w >= self.scale(250)
-            && self.room(self.anchor) >= self.fixed(self.simple) + self.row()
+            && self.room(self.anchor) >= self.fixed(self.simple && page == Page::More) + self.row()
     }
 
     fn anchor_for(self, height: i32) -> Area {
@@ -128,6 +128,7 @@ impl Panel {
                     lanes[1] = lanes[0].split_off(n);
                 }
             }
+            Page::PinOutput => add(PIN_OUTPUT),
             Page::Document => add(document_actions(self.source.simple)),
             Page::Layers => add(LAYERS),
             Page::Options(kind) => add(&direct::options(kind, self.source.tool)),
@@ -166,7 +167,7 @@ impl Panel {
             3 * column + 2 * margin
         } else {
             p(match self.page {
-                Page::Options(_) | Page::Layers => pick(198, 236, 198),
+                Page::Options(_) | Page::Layers | Page::PinOutput => pick(198, 236, 198),
                 Page::Document => pick(270, 326, 270),
                 Page::Help => pick(328, 386, 328),
                 _ => 342,
@@ -271,6 +272,7 @@ impl Panel {
             let title_text = match self.page {
                 Page::Pins(0) => pick("固定工具 1", "Pin tool 1", "固定工具 1"),
                 Page::Pins(_) => pick("固定工具 2", "Pin tool 2", "固定工具 2"),
+                Page::PinOutput => pick("贴图选项", "Pin options", "貼圖選項"),
                 Page::Document => pick("文档", "Document", "文件"),
                 Page::Layers => tr("层级"),
                 Page::Help => pick("截图快捷键", "Capture shortcuts", "截圖快速鍵"),
