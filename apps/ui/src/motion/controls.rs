@@ -6,28 +6,32 @@ use gpui::{PathBuilder, point};
 struct Travel {
     from: f32,
     to: f32,
-    at: Instant,
+    timing: Option<(Instant, f32)>,
 }
 
 impl Travel {
     fn at(value: f32) -> Self {
-        Self { from: value, to: value, at: Instant::now() }
+        Self { from: value, to: value, timing: None }
     }
 
-    fn position(&self, ms: f32) -> f32 {
-        let t = (self.at.elapsed().as_secs_f32() * 1000. / ms).min(1.);
+    fn position(&self, now: Instant) -> f32 {
+        let Some((at, ms)) = self.timing else { return self.to };
+        let t = (now.duration_since(at).as_secs_f32() * 1000. / ms).min(1.);
         self.to + (self.from - self.to) * (1. - t).powi(3)
     }
 
     fn follow(&mut self, target: f32, ms: f32, w: &Window, cx: &App) -> f32 {
-        // Resolve reversals at the current time even between two paint calls.
-        if target != self.to {
-            *self = Self { from: self.position(ms), ..Self::at(target) };
-        }
-        let value = self.position(ms);
+        if self.timing.is_none() && self.to == target { return target; }
+        // A reversal starts on the old curve. Expanding and collapsing can
+        // have different durations, even at the exact same point in time.
+        let now = cx.background_executor().now();
+        let value = self.position(now);
         if (value - target).abs() < 0.001 || cx.reduce_motion() || !frame(w) {
-            self.from = target;
+            *self = Self::at(target);
             return target;
+        }
+        if target != self.to {
+            *self = Self { from: value, to: target, timing: Some((now, ms)) };
         }
         value
     }
@@ -125,12 +129,14 @@ impl RenderOnce for FoldBody {
     fn render(self, w: &mut Window, cx: &mut App) -> impl IntoElement {
         let open = self.content.is_some();
         let size = self.state.height;
-        let mut travel = self.state.travel.get().unwrap_or_else(|| Travel::at(0.));
-        let prior = travel.to;
         let height = if open { size.get().max(1.) } else { 0. };
-        if self.jump || (open && prior > 1. && travel.from == prior) {
-            // Editing, reflow on resize, and new data do not trigger another unfold.
+        // A previously open section may mount without a measurement. Paint
+        // it at natural height, then adopt the measurement without a tween.
+        let mut travel = self.state.travel.get().unwrap_or_else(|| Travel::at(height));
+        if self.jump {
             travel = Travel::at(height);
+        } else if travel.to > 0. && travel.timing.is_none() {
+            travel = Travel::at(size.get().max(1.));
         }
         let h = travel.follow(height, if open { 220. } else { 155. }, w, cx);
         self.state.travel.set(Some(travel));

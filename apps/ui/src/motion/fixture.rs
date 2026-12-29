@@ -22,6 +22,70 @@ fn advance(cx: &mut VisualTestContext, ms: u64) {
     cx.run_until_parked();
 }
 
+#[derive(Default)]
+struct Section {
+    mounted: bool,
+    open: bool,
+    fold: Fold,
+}
+
+impl Render for Section {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .when(self.mounted, |d| {
+                d.child(self.fold.panel(self.open.then(|| div().h(px(160.))), false))
+            })
+            .child(div().debug_selector(|| "after-fold".into()).h(px(20.)))
+    }
+}
+
+#[test]
+fn an_open_section_mounts_at_full_height_and_reverses_without_a_jump() {
+    let mut app = TestAppContext::single();
+    app.update(|cx| cx.set_reduce_motion(false));
+    let (section, cx) = app.add_window_view(|w, _| {
+        w.activate_window();
+        Section::default()
+    });
+    cx.simulate_resize(gpui::size(px(640.), px(420.)));
+    cx.run_until_parked();
+    let change = |cx: &mut VisualTestContext, open| {
+        cx.update(|_, cx| {
+            section.update(cx, |v, cx| {
+                v.mounted = true;
+                v.open = open;
+                cx.notify();
+            })
+        });
+        cx.run_until_parked();
+        cx.debug_bounds("after-fold").unwrap().top()
+    };
+    let tick = |cx: &mut VisualTestContext, ms| {
+        advance(cx, ms);
+        cx.update(|w, cx| w.simulate_next_frame(cx));
+        cx.run_until_parked();
+        cx.debug_bounds("after-fold").unwrap().top()
+    };
+    assert_eq!(change(cx, true), px(160.));
+    assert_eq!(change(cx, true), px(160.));
+    assert_eq!(batch(cx), None);
+    assert_eq!(change(cx, false), px(160.));
+    let closing = tick(cx, 60);
+    assert!(closing > px(10.) && closing < px(100.));
+    assert_eq!(change(cx, true), closing);
+    let opening = tick(cx, 80);
+    assert!(opening > closing && opening < px(160.));
+    assert_eq!(change(cx, false), opening);
+    assert_eq!(tick(cx, 160), px(0.));
+    assert_eq!(batch(cx), None);
+    change(cx, true);
+    assert_eq!(tick(cx, 225), px(160.));
+    assert_eq!(batch(cx), None);
+}
+
 #[test]
 fn waiting_wakes_once_and_a_quick_change_cannot_reuse_an_old_timer() {
     let mut app = TestAppContext::single();
