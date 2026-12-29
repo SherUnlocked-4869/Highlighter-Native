@@ -146,7 +146,11 @@ impl Models {
         });
     }
 
-    pub(super) fn open_features(&mut self, cx: &App) -> Result<(), String> {
+    pub(super) fn open_features(
+        &mut self,
+        mut labels: Vec<(String, Caption)>,
+        cx: &App,
+    ) -> Result<(), String> {
         let providers = self.providers(cx)?;
         let mut previous = self
             .assignments
@@ -156,7 +160,6 @@ impl Models {
         self.follow_renames(&providers, &mut previous);
         // Keep image routing out of the provider setup wizard: its checked
         // suggestions should never change a screenshot destination.
-        let mut labels = labels()?;
         labels.insert(
             3,
             (

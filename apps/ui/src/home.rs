@@ -1028,13 +1028,17 @@ impl Home {
         }
         if page == 4 && self.models.is_none() {
             let models = cx.new(|cx| models::Models::new(w, cx));
-            cx.observe(&models, |_, _, cx| cx.notify()).detach();
+            cx.observe(&models, |home, _, cx| {
+                if matches!(home.page, 0 | 4) || (home.page == 3 && home.tab != 2) {
+                    cx.notify();
+                }
+            }).detach();
             self.models = Some(models);
         }
         if page == 4
             && let Some(models) = &self.models
         {
-            models.update(cx, |models, cx| models.show(tab, cx));
+            models.update(cx, |models, cx| models.show(tab, w, cx));
         }
         if page == 9 {
             if self.usage.is_none() {

@@ -76,6 +76,7 @@ try {
     if ($Suite -in 'Shortcuts', 'All') { $filters += 'home::recorder::diagnostics::fixture::' }
     if ($Suite -in 'Motion', 'Transitions', 'Controls', 'All') {
         $filters += 'home::battery::fixture::'
+        $filters += 'home::models::loading::fixture::'
         $filters += 'motion::fixture::'
     }
     if ($Suite -eq 'Transitions') {

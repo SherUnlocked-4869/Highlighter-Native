@@ -9,6 +9,7 @@ mod dialog;
 mod editor;
 mod features;
 mod guide;
+mod loading;
 mod plans;
 mod presets;
 mod routing;
@@ -36,6 +37,7 @@ pub(super) struct Models {
     trail: motion::Trail,
     notice: String,
     load_error: Option<String>,
+    loading: Option<loading::Read>,
 }
 
 struct Card {
@@ -137,6 +139,9 @@ impl Models {
     }
 
     pub(super) fn rail_model(&self) -> Option<String> {
+        if self.loading.as_ref().is_some_and(loading::Read::providers) {
+            return Some("读取中…".to_owned());
+        }
         self.load_error
             .is_none()
             .then(|| super::chrome::assigned_model(&self.saved))
@@ -164,6 +169,9 @@ impl Models {
     pub(super) fn clear_hit(&mut self) {
         self.hit = None;
         self.hit_provider = None;
+        if let Some(read) = &mut self.loading {
+            read.hit = None;
+        }
     }
 
     pub(super) fn locate(
@@ -174,6 +182,10 @@ impl Models {
         cx: &mut Context<Self>,
     ) -> Option<&'static str> {
         self.clear_hit();
+        if let Some(read) = &mut self.loading {
+            read.hit = Some((name, scroll.clone()));
+            return None;
+        }
         let mut hint = None;
         let mut target = name;
         if self.load_error.is_some() {
@@ -218,44 +230,18 @@ impl Models {
         hint
     }
 
-    pub(super) fn show(&mut self, tab: usize, cx: &mut Context<Self>) {
-        self.picker.close();
-        self.clear_hit();
-        self.receipt.clear();
-        if self.load_error.is_some() {
-            return;
-        }
-        if tab == 1 && !self.cards.is_empty() {
-            self.notice = self.open_features(cx).err().unwrap_or_default();
-        } else {
-            self.features = None;
-            self.notice.clear();
-        }
-        cx.notify();
-    }
-    pub(super) fn new(w: &mut Window, cx: &mut Context<Self>) -> Self {
-        Self::from_settings(w, cx, ai::models())
-    }
-
-    pub(super) fn from_settings(w: &mut Window, cx: &mut Context<Self>, loaded: Result<ModelSettings, String>) -> Self {
+    fn empty(w: &mut Window, cx: &mut Context<Self>) -> Self {
         let picker = filter_popup::Picker::new(w, cx);
-        let (saved, load_error) = match loaded {
-            Ok(settings) => (settings, None),
-            Err(error) => (ModelSettings::default(), Some(error)),
-        };
-        let mut cards: Vec<_> = saved.providers.iter().cloned().map(Card::new).collect();
-        if let Some(c) = cards.first_mut() {
-            c.open(w, cx);
-        }
         Self {
             filter: field("搜索供应商或模型", "搜索供应商或模型", "", w, cx),
             hit: None,
             picker,
             receipt: Default::default(),
             hit_provider: None,
-            cards,
-            saved,
-            load_error,
+            cards: Vec::new(),
+            saved: ModelSettings { providers: Vec::new(), assignments: Vec::new() },
+            load_error: None,
+            loading: None,
             features: None,
             assignments: None,
             image_draft: None,
@@ -263,6 +249,13 @@ impl Models {
             trail: Default::default(),
             notice: String::new(),
         }
+    }
+
+    #[cfg(all(test, todo_view_tests))]
+    pub(super) fn from_settings(w: &mut Window, cx: &mut Context<Self>, loaded: Result<ModelSettings, String>) -> Self {
+        let mut page = Self::empty(w, cx);
+        page.accept(loaded, w, cx);
+        page
     }
 
     fn providers(&self, cx: &App) -> Result<Vec<Provider>, String> {
@@ -678,16 +671,15 @@ impl Render for Models {
                         control("reload-models", "重新加载", false),
                     )
                     .on_click(cx.listener(|this, _, w, cx| {
-                        *this = Self::new(w, cx);
-                        cx.notify();
+                        this.reload(w, cx);
                     })),
                 );
         }
-        let features = self.features.is_some();
+        let features = self.loading.as_ref().map_or(self.features.is_some(), loading::Read::features);
         let choices = segments()
             .child(
                 segment("models-providers", tr("供应商"), !features)
-                    .on_click(cx.listener(|this, _, _, cx| this.show(0, cx))),
+                    .on_click(cx.listener(|this, _, w, cx| this.show(0, w, cx))),
             )
             .child(
                 search::mark(
@@ -695,9 +687,11 @@ impl Render for Models {
                     &["功能模型"],
                     segment("models-features", tr("功能模型"), features),
                 )
-                .on_click(cx.listener(|this, _, _, cx| this.show(1, cx))),
+                .on_click(cx.listener(|this, _, w, cx| this.show(1, w, cx))),
             );
-        let content = if self.cards.is_empty() {
+        let content = if let Some(read) = &mut self.loading {
+            read.placeholder(cx)
+        } else if self.cards.is_empty() {
             panel()
                 .p_4()
                 .items_center()
@@ -719,7 +713,9 @@ impl Render for Models {
         } else {
             self.provider_tab(w, cx)
         };
-        let tabs = line().flex_wrap().child(choices).when(!features, |v| {
+        // Keep the segments centered at the same height as the compact
+        // search field, including on the tab without a filter.
+        let tabs = line().min_h(px(36.)).flex_wrap().child(choices).when(!features, |v| {
             v.child(div().flex_1())
                 .child(div().w(px(188.)).child(textbox(&self.filter)))
         });
