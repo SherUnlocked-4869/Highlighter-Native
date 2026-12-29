@@ -87,7 +87,7 @@ mod delay;
 mod chrome;
 mod controls;
 use controls::{add_button, disclosure, icon_action};
-pub(crate) use controls::{check_control, check_mark, page_heading, segment, segments, tab_navigation};
+pub(crate) use controls::{TabTarget, check_control, check_mark, page_heading, segment, segments, tab_navigation};
 mod shots;
 use highlighter_host::gallery;
 mod custom;
@@ -398,6 +398,8 @@ pub(crate) fn action_button(
     let button = div();
     #[cfg(all(test, todo_view_tests))]
     let button = fixture::measure_label(button, selector.clone());
+    #[cfg(not(all(test, todo_view_tests)))]
+    let button = button.when(enabled, controls::tab_row);
     let button = button
         .id(id)
         .role(Role::Button)
@@ -481,7 +483,7 @@ impl gpui::RenderOnce for SwitchTrack {
 }
 
 fn switch(id: impl Into<gpui::ElementId>, name: &'static str, on: bool) -> Stateful<Div> {
-    let switch = div()
+    let switch = controls::tab_row(div())
         .id(id)
         .role(Role::Button)
         .aria_label(tr(name))
@@ -708,7 +710,7 @@ impl Home {
             extra_scroll: Default::default(),
             nav_scroll: Default::default(),
             nav_focus: navigation::focus_handles(cx),
-            quick_focus: std::array::from_fn(|_| cx.focus_handle()),
+            quick_focus: std::array::from_fn(|_| cx.focus_handle().tab_index(0).tab_stop(true)),
             key_focus: std::array::from_fn(|_| cx.focus_handle()),
             quick_scroll: Default::default(),
             clipboard_scroll: gpui::ScrollHandle::new(),
@@ -1167,9 +1169,7 @@ impl Render for Home {
             .mx_auto()
             .when(!matches!(self.page, 6 | TODO_PAGE), |v| v.overflow_y_scroll())
             .when(matches!(self.page, 6 | TODO_PAGE), |v| v.flex().flex_col().overflow_hidden())
-            .when_some(self.settings_scroll(), |page, scroll| {
-                page.track_scroll(scroll)
-            })
+            .when_some(self.settings_scroll(), controls::tab_scroll)
             .py(px(if self.page == TODO_PAGE { 0. } else if editing { 14. } else { 18. }))
             .px(px(if editing || self.page == 9 { 14. } else if width < 800. { 16. } else { 20. }));
         if !matches!(self.page, 11 | BATTERY_PAGE | TODO_PAGE) {

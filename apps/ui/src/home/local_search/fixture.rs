@@ -86,6 +86,40 @@ fn replace(editor: &Entity<input::TextInput>, text: &str, cx: &mut VisualTestCon
 }
 
 #[test]
+fn tabbing_at_the_last_category_reveals_actions_and_does_not_write() {
+    let mut app = TestAppContext::single();
+    let (page, cx) = window(&mut app);
+    CATEGORIES.take();
+    cx.simulate_resize(size(px(680.), px(450.)));
+    cx.run_until_parked();
+    let (scroll, last) = cx.read(|cx| {
+        let p = page.read(cx);
+        (
+            p.scroll_handle(),
+            p.categories.last().unwrap().label.clone(),
+        )
+    });
+    cx.update(|w, cx| w.focus(&last.focus_handle(cx), cx));
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("local-search-save").unwrap().top() > scroll.bounds().bottom());
+    // Name, rule, up, delete, add, reset, save. The last row cannot move down.
+    for _ in 0..6 {
+        cx.simulate_keystrokes("tab");
+        cx.run_until_parked();
+    }
+    let save = cx.debug_bounds("local-search-save").unwrap();
+    assert!(save.bottom() <= scroll.bounds().bottom(), "{save:?}");
+    let at_bottom = scroll.offset();
+    cx.simulate_keystrokes("ctrl-k");
+    cx.run_until_parked();
+    assert_eq!(scroll.offset(), at_bottom);
+    cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
+    assert_eq!(scroll.offset(), at_bottom);
+    assert!(CATEGORIES.take().is_empty());
+}
+
+#[test]
 fn missing_names_and_long_rules_are_located_in_place_without_losing_other_rows() {
     for language in Language::ALL {
         with_test_language(language, || {

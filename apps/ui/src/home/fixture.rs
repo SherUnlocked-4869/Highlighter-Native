@@ -15,11 +15,11 @@ thread_local! {
 
 pub(super) fn measure_label(button: Div, name: String) -> Div {
     if !CONTROLS.with_borrow(Option::is_some) {
-        return button;
+        return controls::tab_row(button);
     }
-    button.on_children_prepainted(move |children, _, _| {
+    controls::measured_tab_row(button, move |children| {
         // track() places the measuring canvas directly after the label.
-        if let [text, area, ..] = children.as_slice()
+        if let [text, area, ..] = children
             && text.size.width > px(0.)
             && (text.size.height > area.size.height + px(1.)
                 || text.left() + px(1.) < area.left()
@@ -149,6 +149,64 @@ fn search_window(app: &mut TestAppContext) -> (Entity<Home>, &mut VisualTestCont
     cx.simulate_input("设置");
     cx.run_until_parked();
     (home, cx)
+}
+
+#[test]
+fn tabbing_through_quick_actions_reveals_the_ends_and_leaves_modal_scroll_alone() {
+    let mut app = TestAppContext::single();
+    app.update(|cx| {
+        input::bind(cx);
+        cx.set_reduce_motion(true);
+    });
+    let (home, cx) = app.add_window_view(sample);
+    cx.simulate_resize(size(px(680.), px(450.)));
+    cx.update(|w, cx| {
+        w.activate_window();
+        w.focus(&home.read(cx).quick_focus[0].clone(), cx);
+    });
+    cx.run_until_parked();
+    let scroll = cx.read(|cx| home.read(cx).settings_scroll().unwrap().clone());
+    let max = scroll.max_offset().y;
+    assert!(max > px(0.));
+    let mut traveled = 0;
+    for _ in 0..100 {
+        cx.simulate_keystrokes("tab");
+        cx.run_until_parked();
+        traveled += 1;
+        if traveled <= 2 {
+            let i = if traveled == 1 { 1 } else { FAVORITES_TAB };
+            cx.update(|w, cx| assert!(home.read(cx).quick_focus[i].is_focused(w)));
+        }
+        if max + scroll.offset().y < px(28.) {
+            break;
+        }
+    }
+    assert!(
+        max + scroll.offset().y < px(28.),
+        "{:?} max={max:?}",
+        scroll.offset()
+    );
+    let before = scroll.offset();
+    let invoker = cx.update(|w, cx| w.focused(cx).unwrap());
+    cx.update(|w, cx| home.update(cx, |h, cx| h.ask_delay(w, cx)));
+    cx.run_until_parked();
+    cx.simulate_keystrokes("tab tab shift-tab escape");
+    cx.run_until_parked();
+    assert_eq!(scroll.offset(), before);
+    cx.update(|w, _| assert!(invoker.is_focused(w)));
+    cx.read(|cx| assert!(home.read(cx).delay.is_none()));
+    for _ in 0..traveled {
+        cx.simulate_keystrokes("shift-tab");
+        cx.run_until_parked();
+    }
+    cx.update(|w, cx| assert!(home.read(cx).quick_focus[0].is_focused(w)));
+    // The heading above the tabs need not be scrolled into view.
+    let tab = bounds(cx, "quick-tab-0");
+    let visible = scroll.bounds();
+    assert!(
+        tab.top() >= visible.top() && tab.bottom() <= visible.bottom(),
+        "tab={tab:?} visible={visible:?}"
+    );
 }
 
 #[test]
@@ -370,7 +428,10 @@ fn check_pages(language: Language, theme: u32, issues: &mut std::collections::BT
                 assert_eq!(general::is_dark(), theme == 2);
                 assert_eq!(general::compact(), compact);
                 let tones = general::colors();
-                assert_eq!(tones.dark_caption().is_none(), crate::tones::high_contrast());
+                assert_eq!(
+                    tones.dark_caption().is_none(),
+                    crate::tones::high_contrast()
+                );
                 assert_eq!(rgb(0xffffff), gpui::rgb(tones.surface));
                 assert_eq!(rgb(0x637486), gpui::rgb(tones.secondary));
                 assert_eq!(rgb(0xb42318), gpui::rgb(tones.danger));

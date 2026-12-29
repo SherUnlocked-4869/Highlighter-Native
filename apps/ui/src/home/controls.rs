@@ -23,9 +23,73 @@ pub(crate) fn tab_navigation(event: &gpui::KeyDownEvent, w: &mut Window, cx: &mu
         } else {
             w.focus_next(cx);
         }
+        if w.root::<Home>().flatten().is_some() && let Some(target) = w.focused(cx) {
+            target.dispatch_action(&TabTarget::default(), w, cx);
+        }
         w.prevent_default();
         cx.stop_propagation();
     }
+}
+
+// Only Tab navigation asks the newly focused control for its current bounds.
+// The action bubbles up the actual focus path. A title bar, drawer or separate
+// dialog cannot accidentally scroll the page behind it.
+#[derive(Clone, Default, PartialEq, gpui::Action)]
+#[action(no_json, no_register)]
+pub(crate) struct TabTarget {
+    control: std::cell::Cell<Option<Bounds<gpui::Pixels>>>,
+    row: std::cell::Cell<Option<Bounds<gpui::Pixels>>>,
+}
+
+impl TabTarget {
+    pub(crate) fn report(&self, bounds: Bounds<gpui::Pixels>) {
+        if self.control.get().is_none() { self.control.set(Some(bounds)); }
+        self.row.set(Some(bounds));
+    }
+}
+
+pub(super) fn tab_row(row: Div) -> Div {
+    measured_tab_row(row, |_| {})
+}
+
+pub(super) fn measured_tab_row(row: Div, measure: impl Fn(&[Bounds<gpui::Pixels>]) + 'static) -> Div {
+    let rect = std::rc::Rc::new(std::cell::Cell::new(None));
+    let measured = rect.clone();
+    row.on_children_prepainted(move |children, _, _| {
+        measure(&children);
+        measured.set(children.into_iter().filter(|b| b.size.height > px(0.))
+            .reduce(|a, b| a.union(&b)));
+    }).on_action(move |target: &TabTarget, _, cx| {
+        if let Some(bounds) = rect.get() {
+            target.report(bounds);
+        }
+        cx.propagate();
+    })
+}
+
+pub(super) fn tab_scroll(page: Stateful<Div>, scroll: &gpui::ScrollHandle) -> Stateful<Div> {
+    let scroll = scroll.clone();
+    page.track_scroll(&scroll).on_action(move |target: &TabTarget, w, _| {
+        let area = scroll.bounds();
+        // Prefer the label and control together. Fall back to the control if
+        // a long description makes the complete row taller than the viewport.
+        let Some(row) = target.row.get()
+            .filter(|b| b.size.height + px(24.) <= area.size.height)
+            .or_else(|| target.control.get()) else { return };
+        let mut offset = scroll.offset();
+        let delta = if row.top() < area.top() + px(4.) {
+            area.top() + px(12.) - row.top()
+        } else if row.bottom() > area.bottom() - px(4.) {
+            area.bottom() - px(12.) - row.bottom()
+        } else {
+            return;
+        };
+        offset.y = (offset.y + delta).clamp(-scroll.max_offset().y, px(0.));
+        if offset != scroll.offset() {
+            scroll.set_offset(offset);
+            w.refresh();
+        }
+    })
 }
 
 pub(crate) fn segments() -> Div {
@@ -51,7 +115,7 @@ pub(crate) fn segment(
     let id = id.into();
     #[cfg(all(test, todo_view_tests))]
     let selector = id.to_string();
-    let button = div()
+    let button = tab_row(div())
         .id(id)
         .role(Role::Button)
         .aria_label(label.clone())

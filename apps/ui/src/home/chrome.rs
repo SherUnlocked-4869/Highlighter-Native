@@ -303,8 +303,9 @@ impl Home {
             let name = TABS[i];
             let active = self.tab == i;
             tabs = tabs.child(
-                div().id(("quick-tab", i)).track_focus(&self.quick_focus[i])
-                    .role(Role::Button).aria_label(tr(name)).tab_index(0)
+                controls::tab_row(div()).id(("quick-tab", i)).track_focus(&self.quick_focus[i])
+                    .debug_selector(move || format!("quick-tab-{i}"))
+                    .role(Role::Button).aria_label(tr(name))
                     .aria_toggled(if active { Toggled::True } else { Toggled::False })
                     .flex().flex_col().items_center().justify_center().flex_none()
                     .gap(px(5.)).px(px(11.)).pt(px(5.)).rounded(general::edge(6.))
@@ -427,7 +428,7 @@ impl Home {
         if !crate::tones::high_contrast() {
             symbol = symbol.bg(color.alpha(if general::is_dark() { 0.16 } else { 0.095 }));
         }
-        let mut row = div().flex().items_center().gap(px(5.)).min_w_0().rounded(general::edge(8.))
+        let mut row = controls::tab_row(div()).flex().items_center().gap(px(5.)).min_w_0().rounded(general::edge(8.))
             .text_size(px(14.)).when(tile, |d| d.flex_1().flex_col().pb(px(9.)))
             .when(!tile, |d| d.w_full().flex_none().px(px(5.)).py(px(3.))
                 .min_h(px(if shortcuts || compact { 46. } else { 64. })));

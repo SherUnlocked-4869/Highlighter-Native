@@ -334,13 +334,20 @@ impl Picker {
         let icon_only = matches!(indicator, Indicator::Icon(..));
         let t = super::general::colors();
         let owner = cx.entity_id();
-        let geometry = Rc::new(Cell::new(None));
+        let geometry = Rc::new(Cell::new(None::<Placement>));
         let measured = geometry.clone();
         let session = self.menu.clone();
         let button_focus = trigger.clone();
         let panel_focus = self.focus.clone();
         let prepaint_id = id.clone();
+        let tab_anchor = geometry.clone();
         let base = div()
+            .on_action(move |target: &super::TabTarget, _, cx| {
+                if let Some(placement) = tab_anchor.get() {
+                    target.report(placement.trigger);
+                }
+                cx.propagate();
+            })
             .on_children_prepainted(move |children, w, cx| {
                 let Some(bounds) = children.first() else { return };
                 let placement = Placement {

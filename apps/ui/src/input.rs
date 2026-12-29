@@ -807,6 +807,12 @@ impl Render for TextInput {
             .key_context("TextInput")
             .track_focus(&self.focus_handle(cx))
             .cursor(CursorStyle::IBeam)
+            .on_action(cx.listener(|this, target: &crate::home::TabTarget, _, cx| {
+                if let Some(frame) = &this.frame {
+                    target.report(frame.bounds);
+                }
+                cx.propagate();
+            }))
             .on_action(cx.listener(Self::backspace))
             .on_action(cx.listener(Self::delete))
             .on_action(cx.listener(Self::left))

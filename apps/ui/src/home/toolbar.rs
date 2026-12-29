@@ -19,7 +19,7 @@ pub(super) fn group() -> Div {
 }
 
 pub(super) fn entry(last: bool) -> Div {
-    div()
+    super::controls::tab_row(div())
         .w_full()
         .flex_none()
         .flex()

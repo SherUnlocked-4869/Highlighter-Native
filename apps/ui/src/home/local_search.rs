@@ -598,7 +598,7 @@ impl Page {
             let moves = toolbar::order_arrows(index, count, cx, move |this, to, _, cx| {
                 this.move_category(key, to, cx)
             });
-            let row = div()
+            let row = controls::tab_row(div())
                 .id(("local-search-category", key))
                 .flex()
                 .items_center()

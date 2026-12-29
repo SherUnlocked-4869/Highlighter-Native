@@ -64,6 +64,46 @@ fn submit(
 }
 
 #[test]
+fn tab_in_a_long_page_reveals_the_next_editor_and_reverse_tab_brings_it_back() {
+    let mut app = TestAppContext::single();
+    let (home, cx) = window(&mut app);
+    let [name, opacity] = cx.read(|cx| {
+        [Key::Watermark, Key::Opacity].map(|key| {
+            home.read(cx)
+                .capture_form
+                .input_for(key.labels().0)
+                .unwrap()
+                .clone()
+        })
+    });
+    let scroll = cx.read(|cx| home.read(cx).settings_scroll().unwrap().clone());
+    cx.update(|w, cx| w.focus(&name.focus_handle(cx), cx));
+    cx.run_until_parked();
+    for (key, selector, target) in [
+        ("tab", "capture-input-水印不透明度", opacity),
+        ("shift-tab", "capture-input-水印文字", name),
+    ] {
+        cx.simulate_keystrokes(key);
+        cx.run_until_parked();
+        cx.update(|w, cx| w.simulate_next_frame(cx));
+        cx.run_until_parked();
+        cx.update(|w, cx| assert!(target.focus_handle(cx).is_focused(w)));
+        let rect = cx.debug_bounds(selector).unwrap();
+        let visible = scroll.bounds();
+        assert!(
+            rect.top() >= visible.top() && rect.bottom() <= visible.bottom(),
+            "{key}: {rect:?} outside {visible:?}"
+        );
+        cx.update(|w, _| {
+            scroll.set_offset(gpui::point(px(0.), -scroll.max_offset().y));
+            w.refresh();
+        });
+        cx.run_until_parked();
+    }
+    assert!(WRITES.take().is_empty());
+}
+
+#[test]
 fn invalid_watermark_and_history_numbers_never_write_on_enter_or_tab() {
     let mut app = TestAppContext::single();
     let (home, cx) = window(&mut app);

@@ -205,6 +205,7 @@ impl Home {
         let narrow = matches!(key, Key::Opacity | Key::HistoryLimit);
         let t = general::colors();
         let editor = div()
+            .debug_selector(move || format!("capture-input-{name}"))
             .min_w_0()
             .px_2()
             .rounded(general::edge(6.))
