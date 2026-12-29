@@ -328,6 +328,9 @@ impl Usage {
         self.last_scan_at = page.last_scan_at;
         self.db_size_bytes = page.db_size_bytes;
         self.prices = page.prices;
+        if self.price_removal.as_ref().is_some_and(|row| !self.prices.contains(row)) {
+            self.price_removal = None;
+        }
         if let Some(origin) = &self.price_origin {
             self.price_editing = Some(
                 self.prices

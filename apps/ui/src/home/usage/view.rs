@@ -20,6 +20,8 @@ mod heatmap;
 mod transfers;
 #[path = "trend.rs"]
 mod trend;
+#[path = "prices.rs"]
+mod prices;
 
 const PERIOD_TABS: [(Period, &str); 6] = [
     (Period::Today, "config.usage.tab.day"),
@@ -996,41 +998,8 @@ impl Usage {
         }
     }
 
-    fn price_input_cell(field: Entity<input::TextInput>, width: f32, invalid: bool) -> Div {
-        div().w(px(width)).h(px(28.)).rounded(general::edge(6.)).border_1()
-            .border_color(if invalid { rgb(0xb42318) } else { line() })
-            .bg(rgb(0xffffff)).child(field)
-    }
-
-    fn price_cell(content: Div, width: f32, right: bool, index: usize, column: usize, cx: &mut Context<Self>) -> gpui::Stateful<Div> {
-        let cell = div().id(("usage-price-cell", index * 8 + column)).w(px(width)).cursor_pointer()
-            .on_click(cx.listener(move |this, _, w, cx| this.open_price_form(Some(index), None, w, cx)));
-        let cell = if right { cell.text_right() } else { cell };
-        cell.child(content)
-    }
-
-    fn price_edit_row(&self, cx: &mut Context<Self>) -> Div {
-        if self.jobs.active() == Some(Operation::Prices) {
-            return div().min_h(px(36.)).child(u("config.usage.dashboard.price-saving"));
-        }
-        let errors = self.price_errors;
-        let available = !self.jobs.busy();
-        div().flex().items_center().gap(px(6.)).pt(px(4.)).min_h(px(36.)).min_w(px(872.)).w_full()
-            .child(Self::price_input_cell(self.price_model.clone(), 174., errors.model || errors.duplicate))
-            .child(Self::price_input_cell(self.price_effective.clone(), 92., errors.effective || errors.duplicate))
-            .child(Self::price_input_cell(self.price_input.clone(), 76., errors.input))
-            .child(Self::price_input_cell(self.price_cached.clone(), 76., errors.cached))
-            .child(Self::price_input_cell(self.price_write.clone(), 76., errors.write))
-            .child(Self::price_input_cell(self.price_output.clone(), 70., errors.output))
-            .child(div().w(px(272.)).flex().gap(px(4.)).items_center()
-                .child(button("usage-price-save", u("config.usage.dashboard.price-save"), true, available)
-                    .when(available, |d| d.on_click(cx.listener(|this, _, w, cx| this.save_price_form(w, cx)))))
-                .child(button("usage-price-cancel", tr("取消").to_owned(), false, available)
-                    .when(available, |d| d.on_click(cx.listener(|this, _, _, cx| this.cancel_price_form(cx))))))
-    }
-
     fn open_price_form(&mut self, index: Option<usize>, model: Option<String>, w: &mut Window, cx: &mut Context<Self>) {
-        if self.jobs.busy() { return; }
+        if self.jobs.busy() || self.price_editing.is_some() || self.price_removal.is_some() { return; }
         self.pricing_open = true;
         self.price_receipt.clear();
         self.price_save_error = None;
@@ -1079,14 +1048,9 @@ impl Usage {
         let model = self.price_model.read(cx).query().trim().to_owned();
         let effective = self.price_effective.read(cx).query().trim().to_owned();
         let blank = [&self.price_input, &self.price_cached, &self.price_output].iter().all(|f| f.read(cx).query().trim().is_empty());
-        if blank {
-            if editing != usize::MAX {
-                let mut next = self.prices.clone();
-                if editing < next.len() { next.remove(editing); }
-                self.commit_prices(next, cx);
-            } else {
-                self.cancel_price_form(cx);
-            }
+        if blank && let Some(original) = &self.price_origin {
+            self.price_removal = Some(original.clone());
+            cx.notify();
             return;
         }
         let mut errors = PriceErrors::default();
@@ -1205,12 +1169,6 @@ impl Usage {
         cx.notify();
     }
 
-    fn delete_price(&mut self, index: usize, cx: &mut Context<Self>) {
-        if self.jobs.busy() { return; }
-        let mut next = self.prices.clone();
-        if index < next.len() { next.remove(index); self.commit_prices(next, cx); }
-    }
-
     fn pricing_card(&mut self, w: &Window, cx: &mut Context<Self>) -> Div {
         let available = !self.jobs.busy();
         let mut wrapper = card();
@@ -1218,68 +1176,29 @@ impl Usage {
             .flex().flex_wrap().min_h(px(32.)).items_center().justify_between().gap(px(8.))
             .child(div().text_size(px(14.)).font_weight(gpui::FontWeight::SEMIBOLD).child(u("config.usage.dashboard.pricing")))
             .child(div().text_size(px(11.)).text_color(muted()).child(u("config.usage.dashboard.price-unit")))
-            .on_click(cx.listener(|this, _, _, cx| { this.pricing_open = !this.pricing_open; cx.notify(); }));
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.pricing_open = !this.pricing_open;
+                this.price_removal = None;
+                cx.notify();
+            }));
         let header = header.aria_expanded(self.pricing_open).border_1().border_color(gpui::transparent_black())
             .rounded(general::edge(6.)).hover(|d| d.bg(rgb(0xe3edf7))).focus_visible(|d| d.border_color(ink()))
             .child(motion::chevron(self.pricing_open, muted()));
         if !self.pricing_open { return wrapper.child(header).child(self.folded_prices.panel(None, false)); }
         wrapper = wrapper.child(header.children(self.price_receipt.view(w, cx)));
         let mut inner = div().flex().flex_col().gap(px(6.)).mt(px(8.)).w_full();
-        let help_key = if self.models.is_empty() && self.prices.is_empty() { "config.usage.dashboard.price-no-models" } else { "config.usage.dashboard.price-help" };
-        inner = inner.child(div().text_size(px(11.5)).text_color(muted()).child(u(help_key)));
+        inner = inner.child(div().text_size(px(12.)).text_color(muted()).child(u("config.usage.dashboard.price-help")));
         if !self.prices.is_empty() || self.price_editing.is_some() {
-            let mut table = div().id("usage-price-table").flex().flex_col().gap(px(2.)).w_full().overflow_x_scroll();
-            let hdr = div().min_w(px(872.)).flex().items_center().gap(px(6.)).min_h(px(32.)).text_size(px(12.)).text_color(muted())
-                .child(div().w(px(174.)).child(u("config.usage.dashboard.model")))
-                .child(div().w(px(92.)).child(u("config.usage.dashboard.price-effective")))
-                .child(div().w(px(76.)).text_right().child(u("config.usage.dashboard.input-no-cache")))
-                .child(div().w(px(76.)).text_right().child(u("config.usage.dashboard.cache-read")))
-                .child(div().w(px(76.)).text_right().child(u("config.usage.dashboard.price-cached-write")))
-                .child(div().w(px(70.)).text_right().child(u("config.usage.table.output")))
-                .child(div().w(px(272.)));
-            table = table.child(hdr);
-            for (i, row) in self.prices.iter().enumerate() {
-                if self.price_editing == Some(i) {
-                    table = table.child(self.price_edit_row(cx));
-                    continue;
-                }
-                let effective = if row.effective_from.is_empty() { u("config.usage.dashboard.price-always") } else { row.effective_from.clone() };
-                let write = row.cached_write.map(|v| v.to_string()).unwrap_or_else(|| "—".into());
-                let line = div().flex().items_center().gap(px(6.)).min_h(px(if general::compact() { 32. } else { 36. }))
-                    .min_w(px(872.)).border_t_1().border_color(line()).text_size(px(12.)).w_full()
-                    .hover(|d| d.bg(rgb(0xe3edf7)))
-                    .child(Self::price_cell(div().text_ellipsis().font_weight(gpui::FontWeight::SEMIBOLD).child(row.model.clone()), 174., false, i, 0, cx))
-                    .child(Self::price_cell(div().text_size(px(12.)).text_color(muted()).child(effective), 92., false, i, 1, cx))
-                    .child(Self::price_cell(div().child(row.input.to_string()), 76., true, i, 2, cx))
-                    .child(Self::price_cell(div().child(row.cached.to_string()), 76., true, i, 3, cx))
-                    .child(Self::price_cell(div().child(write), 76., true, i, 4, cx))
-                    .child(Self::price_cell(div().child(row.output.to_string()), 70., true, i, 5, cx))
-                    .child(div().w(px(272.)).flex().gap(px(4.)).items_center()
-                        .child(button(("usage-price-edit", i), tr("编辑").to_owned(), false, available)
-                            .when(available, |d| d.on_click(cx.listener(move |this, _, w, cx| this.open_price_form(Some(i), None, w, cx)))))
-                        .child(button(("usage-price-delete", i), tr("删除").to_owned(), false, available)
-                            .when(available, |d| d.text_color(rgb(0xac4240)).on_click(cx.listener(move |this, _, _, cx| this.delete_price(i, cx)))))
-                        .child(button(("usage-price-add", i), u("config.usage.dashboard.price-add-version"), false, available)
-                            .when(available, |d| d.on_click(cx.listener(move |this, _, w, cx| {
-                                let model = this.prices.get(i).map(|r| r.model.clone());
-                                this.open_price_form(None, model, w, cx);
-                            })))));
-                table = table.child(line);
-            }
-            if self.price_editing == Some(usize::MAX) {
-                table = table.child(self.price_edit_row(cx));
-            }
-            inner = inner.child(table);
+            inner = inner.child(self.price_table(w, cx));
         }
-        if let Some(message) = self.price_save_error.clone().or_else(|| Self::price_error_message(self.price_errors)) {
-            inner = inner.child(div().id("price-error").role(Role::Alert)
-                .text_size(px(13.)).text_color(rgb(0xb42318)).child(platform_win::locale::tr_error(&message)));
+        if self.price_editing.is_none() {
+            inner = inner.children(self.price_notice());
         }
         inner = inner.child(div().text_size(px(11.)).text_color(muted()).child(u("config.usage.dashboard.price-inline-hint"))
             .child(" ").child(u("config.usage.dashboard.price-cached-write-help")).child(" ").child(u("config.usage.dashboard.price-version-help")));
         if self.jobs.active() == Some(Operation::Prices) && self.price_editing.is_none() {
             inner = inner.child(u("config.usage.dashboard.price-saving"));
-        } else if self.price_editing.is_none() {
+        } else if self.price_editing.is_none() && self.price_removal.is_none() {
             inner = inner.child(button("usage-price-new", u("config.usage.dashboard.price-add-version"), false, available)
                 .when(available, |d| d.on_click(cx.listener(|this, _, w, cx| this.open_price_form(None, None, w, cx)))));
         }

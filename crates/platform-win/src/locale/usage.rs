@@ -111,7 +111,7 @@ pub(super) fn lookup3(key: &str) -> Option<(&'static str, &'static str, &'static
         "config.usage.dashboard.price-cached-write-help" => ("留空时缓存写入按输入价计。", "When blank, cache writes are charged at the input rate.", "留空時快取寫入按輸入價計。"),
         "config.usage.dashboard.price-duplicate" => ("同一模型的生效日期不能重复。", "Two price versions of one model cannot share an effective date.", "同一模型的生效日期不能重複。"),
         "config.usage.dashboard.price-effective" => ("生效日期", "Effective from", "生效日期"),
-        "config.usage.dashboard.price-help" => ("三项全填才计价，免费项填 0，清空三项可移除单价。缓存写入按非缓存输入估算。", "Fill all three rates. Enter 0 for free usage or clear all three to remove a price. Cache writes use the uncached input rate.", "三項全填才計價，免費項填 0，清空三項可移除單價。快取寫入按非快取輸入估計。"),
+        "config.usage.dashboard.price-help" => ("填写输入、缓存读取和输出单价，免费项填 0。清空这三项并保存后，可确认删除该版本。", "Enter input, cache read and output rates. Use 0 for free usage. Clearing all three and saving asks you to confirm deletion.", "填寫輸入、快取讀取和輸出單價，免費項填 0。清空這三項並儲存後，可確認刪除該版本。"),
         "config.usage.dashboard.price-invalid" => ("请填写同一模型的三项单价（0 到 1000000），或全部留空。", "Enter all three rates (0 to 1,000,000), or leave all three blank.", "請填寫同一模型的三項單價（0 到 1000000），或全部留空。"),
         "config.usage.dashboard.price-model-invalid" => ("请填写模型名称（1 到 256 个字符）。", "Enter a model name (1 to 256 characters).", "請填寫模型名稱（1 到 256 個字元）。"),
         "config.usage.dashboard.price-effective-invalid" => ("生效日期格式应为 YYYY-MM-DD，留空表示一直生效。", "Use YYYY-MM-DD for the effective date, or leave it blank for always.", "生效日期格式應為 YYYY-MM-DD，留空表示一直生效。"),

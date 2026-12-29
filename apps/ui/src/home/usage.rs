@@ -174,6 +174,7 @@ pub(super) struct Usage {
     import_error: Option<String>,
     price_editing: Option<usize>,
     price_origin: Option<husage::PriceVersion>,
+    price_removal: Option<husage::PriceVersion>,
     price_errors: PriceErrors,
     price_model: Entity<input::TextInput>,
     price_effective: Entity<input::TextInput>,
@@ -245,7 +246,7 @@ impl Usage {
             models: Vec::new(), projects: Vec::new(), sources_open: false, pricing_open: false,
             scroll: gpui::ScrollHandle::new(), hit: None, prices: Vec::new(), snapshots: Vec::new(), import_text: None,
             import_preview: None, import_error: None, price_editing: None,
-            price_origin: None, price_errors: PriceErrors::default(),
+            price_origin: None, price_removal: None, price_errors: PriceErrors::default(),
             price_model, price_effective, price_input, price_cached, price_write, price_output,
         }
     }
@@ -380,6 +381,7 @@ impl Usage {
 
     pub(super) fn leave(&mut self, cx: &mut Context<Self>) {
         self.visible = false;
+        self.price_removal = None;
         self.jobs.leave();
         self.forget_page();
         self.heat_drag = None;

@@ -71,6 +71,7 @@ try {
     if ($Suite -in 'Controls', 'All') {
         $filters += 'home::controls::fixture::'
         $filters += 'home::delay::fixture::'
+        $filters += 'home::usage::view::prices::fixture::'
         $filters += 'document::fixture::'
         $filters += 'split::fixture::'
     }
