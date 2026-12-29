@@ -6,7 +6,7 @@ use text::Part;
 pub(super) struct Buttons {
     pin: FocusHandle,
     close: FocusHandle,
-    send: FocusHandle,
+    pub(super) send: FocusHandle,
     quote: FocusHandle,
     retry: FocusHandle,
     copy: FocusHandle,
@@ -149,6 +149,7 @@ impl Answer {
         let spacing = px(if p.compact { 8. } else { 12. });
         let mut content = div()
             .id("conversation")
+            .debug_selector(|| "answer-conversation".into())
             .flex_1()
             .min_h_0()
             .w_full()
@@ -338,11 +339,11 @@ impl Answer {
         if self.clipboard.is_some() {
             let (footer, _) = panel_chrome::footer(p, w);
             let confirm = self.action(
-                panel_chrome::button(p, "confirm-explanation", "确认发送", true),
+                panel_chrome::button(p, "confirm-explanation", "确认发送", true).min_w(px(80.)),
                 "确认发送", self.notice.is_none(), &self.buttons.send, cx, Self::confirm_clipboard,
             );
             let cancel = self.action(
-                panel_chrome::button(p, "cancel-explanation", "取消", false),
+                panel_chrome::button(p, "cancel-explanation", "取消", false).min_w(px(64.)),
                 "取消", true, &self.buttons.retry, cx, |_, w, _| w.remove_window(),
             );
             return div().flex_none().flex().flex_col()
@@ -353,12 +354,15 @@ impl Answer {
         let busy = self.busy();
         let reason = if busy { None } else { self.unavailable() };
         let can_type = !busy && reason.is_none();
+        let field = self.input.read(cx);
+        let can_send = can_type && !field.composing() && !field.query().trim().is_empty();
         let can_quote = can_type && self.selected_answer().is_some();
         let can_retry = !busy && self.turns.len() > 1 && self.route.disabled.is_none();
         let can_copy = self.turns.iter().any(|turn| !turn.raw.is_empty());
         let hint = self.notice.as_deref().or(reason.as_deref());
         let mut edit =
             panel_chrome::field(p, can_type && self.input.focus_handle(cx).is_focused(w))
+                .debug_selector(|| "answer-editor".into())
                 .flex_1()
                 .min_w_0()
                 .relative()
@@ -379,8 +383,8 @@ impl Answer {
         let send = self
             .action(
                 panel_chrome::button(p, "send", send_label, !busy),
-                send_label,
-                busy || can_type,
+                if can_type && !can_send { "输入追问后即可发送" } else { send_label },
+                busy || can_send,
                 &self.buttons.send,
                 cx,
                 |this, w, cx| {
@@ -392,6 +396,7 @@ impl Answer {
                 },
             )
             .h(panel_chrome::FIELD_HEIGHT)
+            .min_w(px(64.))
             .flex_none()
             .when(busy, |el| el.text_color(p.danger));
 

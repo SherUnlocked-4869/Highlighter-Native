@@ -165,6 +165,7 @@ pub(super) fn lookup(key: &str) -> Option<(&'static str, &'static str)> {
         "正在思考..." => ("Thinking…", "正在思考…"),
         "停止生成" => ("Stop generating", "停止產生"),
         "发送" => ("Send", "傳送"),
+        "输入追问后即可发送" => ("Enter a follow-up question to send", "輸入追問後即可傳送"),
         "引用回答里选中的片段" => ("Quote the selected part of the answer", "引用回答裡選取的片段"),
         "引用选中" => ("Quote selection", "引用選取"),
         "重新生成最近一轮追问" => ("Regenerate the last follow-up", "重新產生最近一輪追問"),

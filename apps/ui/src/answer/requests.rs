@@ -26,6 +26,15 @@ pub(super) struct Requests {
 }
 
 impl Requests {
+    #[cfg(all(test, todo_view_tests))]
+    pub(super) fn synthetic_busy(&mut self) {
+        let (stream, _) = async_channel::bounded(1);
+        self.current = Some(Current {
+            cancel: Arc::new(AtomicBool::new(false)),
+            stream: stream.downgrade(),
+        });
+    }
+
     pub(super) fn start(
         &mut self,
         run: impl FnOnce(&AtomicBool, async_channel::Sender<Update>) + Send + 'static,

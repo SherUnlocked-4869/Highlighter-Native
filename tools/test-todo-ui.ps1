@@ -69,6 +69,7 @@ try {
     if ($Suite -in 'Review', 'All') { $filters += 'review::fixture::' }
     if ($Suite -in 'Shortcuts', 'All') { $filters += 'home::recorder::diagnostics::fixture::' }
     if ($Suite -in 'Controls', 'All') {
+        $filters += 'answer::fixture::'
         $filters += 'home::controls::fixture::'
         $filters += 'home::fixture::'
         $filters += 'home::local_search::fixture::'

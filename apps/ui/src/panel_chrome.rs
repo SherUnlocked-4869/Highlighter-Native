@@ -60,6 +60,7 @@ pub(super) fn title(p: Palette, title: &'static str, badge: impl Into<SharedStri
                 .h_full()
                 .child(
                     div()
+                        .debug_selector(|| "panel-title".into())
                         .flex_none()
                         .font_weight(gpui::FontWeight::SEMIBOLD)
                         .text_size(px(16.))
@@ -67,6 +68,8 @@ pub(super) fn title(p: Palette, title: &'static str, badge: impl Into<SharedStri
                 )
                 .child(
                     div()
+                        .id("panel-badge")
+                        .debug_selector(|| "panel-badge".into())
                         .min_w_0()
                         .text_ellipsis()
                         .rounded_full()
@@ -75,7 +78,10 @@ pub(super) fn title(p: Palette, title: &'static str, badge: impl Into<SharedStri
                         .py(px(4.))
                         .bg(p.positive.alpha(0.14))
                         .text_color(p.positive)
-                        .child(badge),
+                        .child(badge.clone())
+                        .when(!badge.is_empty(), |d| {
+                            d.tooltip(move |_, cx| cx.new(|_| Tooltip(badge.clone())).into())
+                        }),
                 ),
         )
 }
@@ -97,6 +103,7 @@ pub(super) fn status(p: Palette, id: &'static str, color: Rgba, status: String) 
             div()
                 .id(id)
                 .role(Role::Status)
+                .debug_selector(|| id.to_owned())
                 .aria_label(status.clone())
                 .flex_1()
                 .min_w_0()
@@ -153,6 +160,9 @@ pub(super) fn button(
     primary: bool,
 ) -> Stateful<Div> {
     let label = tr(label);
+    let id = id.into();
+    #[cfg(all(test, todo_view_tests))]
+    let selector = id.to_string();
     let button = div()
         .id(id)
         .role(Role::Button)
@@ -176,6 +186,8 @@ pub(super) fn button(
         .active(move |v| v.bg(if primary { p.primary.blend(p.on_primary.alpha(0.15)) } else { p.pressed }))
         .focus_visible(move |v| v.border_color(if primary { p.on_primary } else { p.text }))
         .child(label);
+    #[cfg(all(test, todo_view_tests))]
+    let button = button.debug_selector(|| selector);
     crate::motion::interactive(button, if primary { p.on_primary } else { p.text }, p.radius.min(px(6.)))
 }
 

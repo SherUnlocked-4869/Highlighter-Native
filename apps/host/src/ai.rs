@@ -566,6 +566,22 @@ pub struct Conversation {
     protocol: String,
 }
 impl Conversation {
+    #[cfg(feature = "ui-test-fixtures")]
+    pub fn synthetic(label: String) -> Self {
+        Self {
+            tool: Tool::Custom0,
+            label,
+            feature: String::new(),
+            disabled: None,
+            limit: 4,
+            provider_id: String::new(),
+            address: String::new(),
+            request_path: String::new(),
+            model: String::new(),
+            protocol: String::new(),
+        }
+    }
+
     pub fn destination_label(&self) -> String {
         format!("{} · {}{}", self.model, self.address.trim_end_matches('/'), self.request_path)
     }

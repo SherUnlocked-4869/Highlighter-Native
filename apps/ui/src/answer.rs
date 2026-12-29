@@ -19,6 +19,8 @@ use platform_win::{locale::tr, tr_format};
 use text::{Document, Selection};
 
 mod draft;
+#[cfg(all(test, todo_view_tests))]
+mod fixture;
 mod native;
 mod requests;
 mod scroll;
@@ -244,7 +246,7 @@ fn clip(text: &str, units: usize) -> &str {
 }
 
 impl Answer {
-    fn new(start: Start, w: &mut Window, cx: &mut Context<Self>) -> Self {
+    fn new(mut start: Start, w: &mut Window, cx: &mut Context<Self>) -> Self {
         crate::window_frame::install(w, cx, None);
         let focus = cx.focus_handle();
         let buttons = surface::Buttons::new(cx);
@@ -264,20 +266,34 @@ impl Answer {
         .detach();
         Self::attach(w, cx);
         w.focus(&focus, cx);
+        let replay = !start.turns.is_empty();
+        // Acknowledge restore only once a real result window exists.
+        let recoverable = !replay || start.link.respond(Ack::Stored).is_ok();
+        let mut this = Self::assemble(start, recoverable, focus, buttons, input, w);
+        if replay {
+            this.mark(w, cx);
+            this.scroll.scroll_to_bottom();
+        } else if this.clipboard.is_none() {
+            this.request(None, false, w, cx);
+        }
+        this
+    }
+
+    fn assemble(
+        start: Start, recoverable: bool, focus: FocusHandle, buttons: surface::Buttons,
+        input: Entity<input::TextInput>, w: &Window,
+    ) -> Self {
         let Start {
             clipboard,
             id,
             source,
             route,
             turns,
-            mut link,
+            link,
             ..
         } = start;
         let tool = route.tool;
-        let replay = !turns.is_empty();
-        // Acknowledge restore only once a real result window exists.
-        let recoverable = !replay || link.respond(Ack::Stored).is_ok();
-        let mut this = Self {
+        Self {
             clipboard,
             id,
             link: Arc::new(Mutex::new(link)),
@@ -309,14 +325,7 @@ impl Answer {
             palette: Palette::load(w),
             flow: text::Viewport::default(),
             resized: false,
-        };
-        if replay {
-            this.mark(w, cx);
-            this.scroll.scroll_to_bottom();
-        } else if this.clipboard.is_none() {
-            this.request(None, false, w, cx);
         }
-        this
     }
 
     fn busy(&self) -> bool {
