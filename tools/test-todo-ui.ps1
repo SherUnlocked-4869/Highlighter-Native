@@ -6,7 +6,7 @@
 [CmdletBinding()]
 param(
     [switch]$AllowFetch,
-    [ValidateSet('Todo', 'Recording', 'QR', 'Search', 'Clipboard', 'Gallery', 'Inspection', 'Review', 'Shortcuts', 'Motion', 'Transitions', 'FrameTime', 'Controls', 'All')]
+    [ValidateSet('Todo', 'Recording', 'QR', 'Search', 'Clipboard', 'Gallery', 'Inspection', 'Review', 'Shortcuts', 'Motion', 'Transitions', 'Popups', 'FrameTime', 'Controls', 'All')]
     [string]$Suite = 'Todo'
 )
 
@@ -92,6 +92,18 @@ try {
         $filters += 'clipboard::fixture::archive_failure_and_disconnection'
         $filters += 'clipboard::fixture::replacing_a_quick_filter'
         $filters += 'clipboard::fixture::slow_search_reports_work'
+    }
+    if ($Suite -eq 'Popups') {
+        $filters += 'home::controls::fixture::'
+        $filters += 'home::delay::fixture::'
+        $filters += 'home::fixture::transitions::popups::'
+        $filters += 'home::shots::fixture::narrow_preview'
+        $filters += 'local_search::fixture::holding_'
+        $filters += 'clipboard::fixture::image_menu_'
+        $filters += 'todo::fixture::toolbar_menus_'
+        $filters += 'todo::fixture::tag_and_sort_'
+        $filters += 'todo::fixture::lists::composer_list_popup'
+        $filters += 'todo::fixture::picker::'
     }
     if ($Suite -eq 'Motion') {
         $filters += 'home::controls::fixture::nested_page_transitions'

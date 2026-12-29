@@ -170,6 +170,13 @@ impl Panel {
     }
 
     pub(super) fn move_from_key(&mut self, step: isize, w: &mut Window, cx: &mut Context<Self>) {
+        // GPUI resolves Up/Down bindings before capture_key_down. A menu
+        // owns those keys until dismissed, even when the grid can scroll.
+        if let Some(menu) = &mut self.menu {
+            menu.step(step < 0);
+            cx.notify();
+            return;
+        }
         if self.merge.as_ref().is_some_and(merge::Mode::reviewing) {
             self.scroll_sheet(if step > 0 { "pagedown" } else { "pageup" }, cx);
             return;

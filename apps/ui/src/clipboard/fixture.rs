@@ -99,6 +99,57 @@ fn panel<'a>(
     (view, cx)
 }
 
+#[test]
+fn image_menu_first_frame_is_opaque_and_keyboard_dismissal_preserves_the_tile() {
+    let mut app = TestAppContext::single();
+    let (view, cx) = panel(&mut app, &[], 640., 450.);
+    cx.update(|_, cx| {
+        cx.set_reduce_motion(false);
+        view.update(cx, |p, cx| {
+            let bitmap = formats::Bitmap::from_session_pixels(4, 4, vec![40; 64]).unwrap();
+            let id = p
+                .history
+                .insert(Item::new(Content::Image(bitmap)).unwrap())
+                .unwrap();
+            p.refresh(Some(id), cx);
+            cx.notify();
+        });
+    });
+    cx.run_until_parked();
+    let tile = bounds(cx, "clip-image-tile");
+    for cancel in ["escape", "click-outside"] {
+        cx.simulate_mouse_down(tile.center(), MouseButton::Right, Default::default());
+        cx.simulate_mouse_up(tile.center(), MouseButton::Right, Default::default());
+        cx.run_until_parked();
+        let menu = bounds(cx, "clip-image-menu");
+        assert_eq!(crate::popup_fixture::fills(cx, menu), vec![1.]);
+        let selected = cx.read(|cx| view.read(cx).selected);
+        for (input, active) in [("up", 2), ("down", 0), ("tab", 1), ("end", 2), ("home", 0)] {
+            key(cx, input);
+            cx.read(|cx| {
+                let p = view.read(cx);
+                assert_eq!(p.menu.unwrap().active, active, "{input}");
+                assert_eq!(p.selected, selected);
+            });
+        }
+        let next = bounds(cx, "clip-image-action-1");
+        cx.simulate_mouse_move(next.center(), None, Default::default());
+        cx.run_until_parked();
+        assert_eq!(cx.read(|cx| view.read(cx).menu.unwrap().active), 1);
+        assert_eq!(bounds(cx, "clip-image-menu"), menu);
+        if cancel == "escape" {
+            key(cx, "escape");
+        } else {
+            cx.simulate_click(gpui::point(px(8.), px(8.)), Default::default());
+            cx.run_until_parked();
+        }
+        assert!(cx.debug_bounds("clip-image-menu").is_none());
+        assert!(crate::popup_fixture::fills(cx, menu).is_empty());
+        assert_eq!(bounds(cx, "clip-image-tile"), tile);
+        assert_eq!(clipboard(cx), SENTINEL);
+    }
+}
+
 fn clipboard(cx: &mut VisualTestContext) -> String {
     cx.update(|_, cx| cx.read_from_clipboard().unwrap().text().unwrap())
 }

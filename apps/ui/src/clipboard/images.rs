@@ -20,6 +20,13 @@ pub(super) struct Menu {
     pub(super) active: usize,
 }
 
+impl Menu {
+    pub(super) fn step(&mut self, backward: bool) {
+        let delta = if backward { ACTIONS.len() - 1 } else { 1 };
+        self.active = (self.active + delta) % ACTIONS.len();
+    }
+}
+
 #[derive(Clone, Copy)]
 enum Action {
     Ocr,
@@ -54,9 +61,10 @@ impl Panel {
             "up" | "down" | "tab" => {
                 let backward =
                     event.keystroke.key.as_str() == "up" || event.keystroke.modifiers.shift;
-                menu.active =
-                    (menu.active + if backward { ACTIONS.len() - 1 } else { 1 }) % ACTIONS.len();
+                menu.step(backward);
             }
+            "home" => menu.active = 0,
+            "end" => menu.active = ACTIONS.len() - 1,
             "enter" | "space" if !event.is_held => {
                 let m = *menu;
                 self.run_image(m.id, ACTIONS[m.active].0, w, cx);
@@ -79,15 +87,18 @@ impl Panel {
     ) -> Stateful<Div> {
         let p = self.nav.palette;
         let size = w.viewport_size();
-        let height = 32. * ACTIONS.len() as f32 + 8.;
+        let height = 30. * ACTIONS.len() as f32 + 12.;
         div()
             .id(("image-actions", self.intent))
+            .debug_selector(|| "clip-image-menu".into())
+            .role(gpui::Role::Menu)
+            .aria_label(locale::pick("图片操作", "Image actions", "圖片操作"))
             .occlude()
             .absolute()
-            .w(px(168.))
+            .w(px(168.).min((size.width - px(16.)).max(px(1.))))
             .max_h((size.height - px(16.)).max(px(32.)))
             .overflow_y_scroll()
-            .p(px(4.))
+            .p(px(5.))
             .flex()
             .flex_col()
             .top(
@@ -97,11 +108,11 @@ impl Panel {
                     .max(px(8.)),
             )
             .left(menu.position.x.min(size.width - px(176.)).max(px(8.)))
-            .bg(p.panel)
+            .bg(p.surface)
             .border_1()
             .border_color(p.divider)
-            .shadow_lg()
-            .rounded(p.radius)
+            .shadow_md()
+            .rounded(p.radius.min(px(8.)))
             .on_mouse_down_out(cx.listener(|this, _, w, cx| {
                 w.prevent_default();
                 cx.stop_propagation();
@@ -109,13 +120,38 @@ impl Panel {
                 cx.notify();
             }))
             .children(ACTIONS.into_iter().enumerate().map(|(i, (action, label))| {
-                button(p, ("menu", i), label, false)
-                    .aria_selected(i == menu.active)
-                    .flex_none().h(px(32.))
-                    .justify_start()
-                    .bg(if i == menu.active { p.soft } else { p.panel })
-                    .text_color(if i == menu.active { p.on_soft } else { p.text })
-                    .hover(move |d| d.bg(p.hover).text_color(p.text))
+                let label = tr(label);
+                let current = i == menu.active;
+                div()
+                    .id(("menu", i))
+                    .role(gpui::Role::MenuItem)
+                    .aria_label(label)
+                    .aria_selected(current)
+                    .debug_selector(|| format!("clip-image-action-{i}"))
+                    .flex_none()
+                    .flex()
+                    .items_center()
+                    .h(px(30.))
+                    .px(px(8.))
+                    .rounded(p.radius.min(px(6.)))
+                    .cursor_pointer()
+                    .text_size(px(13.))
+                    .when(current, |row| {
+                        row.bg(p.soft)
+                            .text_color(p.on_soft)
+                            .aria_active_descendant()
+                    })
+                    .when(!current, |row| row.text_color(p.text))
+                    .on_mouse_move(cx.listener(move |this, _, _, cx| {
+                        if let Some(open) = this.menu.as_mut()
+                            && open.id == menu.id
+                            && open.active != i
+                        {
+                            open.active = i;
+                            cx.notify();
+                        }
+                    }))
+                    .child(div().min_w_0().text_ellipsis().child(label))
                     .on_mouse_down(MouseButton::Left, |_, w, _| w.prevent_default())
                     .on_click(cx.listener(move |this, _, w, cx| {
                         if this.menu.is_some_and(|v| v.id == menu.id) {

@@ -711,6 +711,7 @@ impl Panel {
             .cloned();
             let weak = owner.clone();
             return row
+                .debug_selector(|| "clip-image-tile".into())
                 .on_mouse_down(MouseButton::Right, move |event, w, cx| {
                     cx.stop_propagation();
                     w.prevent_default();
