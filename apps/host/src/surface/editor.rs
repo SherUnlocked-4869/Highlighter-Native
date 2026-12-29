@@ -24,6 +24,8 @@ mod mosaic;
 mod objects;
 mod paint;
 mod patch;
+#[cfg(test)]
+pub(super) use patch::pin_strip;
 mod toolbar;
 pub(crate) use toolbar::text::Text as UiText;
 pub(super) mod watermark;

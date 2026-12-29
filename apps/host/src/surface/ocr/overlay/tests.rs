@@ -67,6 +67,24 @@ fn draw_page(v: &View, y: i32) -> Canvas {
 }
 
 #[test]
+fn a_hidden_translation_summary_releases_its_exact_area_on_pointer_leave() {
+    let mut v = sample(&[(FIRST, "sample")]);
+    v.visible = true;
+    v.translated.as_mut().unwrap().failed = 1;
+    let first = v.hover_change(VIEWPORT, Some((12, 12))).unwrap();
+    let summary = first.damage[1].unwrap();
+    let p = (summary.left + 4, summary.top + 3);
+    assert!(v.button(VIEWPORT, p) == Some(Action::UnshownText));
+    assert!(v.hover_change(VIEWPORT, Some(p)).unwrap().damage[1].is_none());
+    let last = v.hover_change(VIEWPORT, None).unwrap().damage[1].unwrap();
+    assert_eq!(
+        (last.top, last.bottom, last.right),
+        (summary.top, summary.bottom, summary.right)
+    );
+    assert!(v.button(VIEWPORT, p).is_none());
+}
+
+#[test]
 fn paper_and_ink_follow_the_masked_bitmap() {
     for (bg, fg) in [(12, 0xfff8f5), (242, 0x29221c)] {
         let c = Canvas::allocate_dib(PAGE, BitmapSource::Fill(bg)).unwrap();

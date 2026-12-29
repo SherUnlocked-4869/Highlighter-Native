@@ -202,7 +202,7 @@ impl View {
             }
     }
 
-    fn summary(&self, screen: Area) -> Option<(RECT, String)> {
+    fn summary_bounds(&self, screen: Area) -> Option<RECT> {
         if !self.hovered
             || !self.show_translation
             || self.mode != DisplayMode::Overlay
@@ -221,6 +221,20 @@ impl View {
         if full == 0 && missing == 0 {
             return None;
         }
+        let bottom = screen.h - 10;
+        Some(RECT {
+            left: 0,
+            right: if screen.w >= 358 { 348 } else { 154 },
+            top: bottom - 28,
+            bottom,
+        })
+    }
+
+    fn summary(&self, screen: Area) -> Option<(RECT, String)> {
+        let bounds = self.summary_bounds(screen)?;
+        let t = self.translated.as_ref()?;
+        let full = self.layout.try_borrow().ok()?.overflow_count;
+        let missing = t.failed;
         let total = t.paragraphs.iter().filter(|p| !p.skipped).count();
         let done = total.saturating_sub(missing);
         let label = if screen.w >= 358 {
@@ -236,16 +250,7 @@ impl View {
                 "已譯 {done}/{total} · 對照"
             )
         };
-        let bottom = screen.h - 10;
-        Some((
-            RECT {
-                left: 0,
-                right: if screen.w >= 358 { 348 } else { 154 },
-                top: bottom - 28,
-                bottom,
-            },
-            label,
-        ))
+        Some((bounds, label))
     }
 
     fn controls(&self, screen: Area) -> impl Iterator<Item = (Action, &'static str, RECT)> {
@@ -375,7 +380,7 @@ impl View {
                 ((r.left..r.right).contains(&x) && (r.top..r.bottom).contains(&y)).then_some(action)
             })
             .or_else(|| {
-                self.summary(screen).and_then(|(r, _)| {
+                self.summary_bounds(screen).and_then(|r| {
                     ((r.left..r.right).contains(&x) && (r.top..r.bottom).contains(&y))
                         .then_some(Action::UnshownText)
                 })
@@ -1298,18 +1303,11 @@ pub(super) fn event(hwnd: HWND, msg: u32, wp: usize, lp: isize, p: Pt) -> bool {
             let v = &mut c.editor.recognition;
             let inside =
                 msg != LEAVE && (0..c.screen.w).contains(&p.0) && (0..c.screen.h).contains(&p.1);
-            let hot = if inside { v.button(c.screen, p) } else { None };
-            if inside == v.hovered && hot == v.hot {
-                return None;
-            }
-            let entered = inside && !v.hovered;
-            v.hovered = inside;
-            v.hot = hot;
-            Some((entered, v.visible))
+            v.hover_change(c.screen, inside.then_some(p))
         });
-        if let Some((entered, visible)) = changed {
+        if let Some(change) = changed {
             unsafe {
-                if entered {
+                if change.entered {
                     TrackMouseEvent(&mut TRACKMOUSEEVENT {
                         cbSize: size_of::<TRACKMOUSEEVENT>() as _,
                         dwFlags: TME_LEAVE,
@@ -1317,8 +1315,8 @@ pub(super) fn event(hwnd: HWND, msg: u32, wp: usize, lp: isize, p: Pt) -> bool {
                         dwHoverTime: 0,
                     });
                 }
-                if visible {
-                    InvalidateRect(hwnd, null_mut(), 0);
+                for dirty in change.damage.into_iter().flatten() {
+                    InvalidateRect(hwnd, &dirty, 0);
                 }
             }
         }

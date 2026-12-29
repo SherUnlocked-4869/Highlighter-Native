@@ -1,8 +1,60 @@
 //! The control strip shares the same fixed physical targets at every image
 //! zoom level. Paint behind each row once and keep the button inset inside it.
 use super::*;
+#[cfg(test)]
+mod tests;
 
 const CENTER: DRAW_TEXT_FORMAT = DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS;
+
+pub(super) struct HoverChange {
+    pub entered: bool,
+    pub damage: [Option<RECT>; 2],
+}
+
+impl View {
+    // Do not allocate labels on WM_MOUSEMOVE. The summary at the bottom can
+    // appear or disappear on entry or leave; switching buttons cannot move it.
+    pub(super) fn hover_change(&mut self, screen: Area, point: Option<Pt>) -> Option<HoverChange> {
+        let inside = point.is_some();
+        let next = point.and_then(|p| self.button(screen, p));
+        let crossing = inside != self.hovered;
+        if !crossing && next == self.hot {
+            return None;
+        }
+        let mut change = HoverChange {
+            entered: crossing && inside,
+            damage: [None; 2],
+        };
+        let old = self.hot;
+        let previous_summary = (crossing && !inside)
+            .then(|| self.summary_bounds(screen))
+            .flatten();
+        self.hovered = inside;
+        self.hot = next;
+        if self.visible
+            && self.ready()
+            && !self.loading
+            && self.scan.is_none()
+            && self.peek.is_none()
+        {
+            let all = crossing && self.plain.is_null();
+            change.damage[0] = self
+                .controls(screen)
+                .filter(|(action, _, _)| all || Some(*action) == old || Some(*action) == next)
+                .map(|(_, _, r)| r)
+                .reduce(|a, b| RECT {
+                    left: a.left.min(b.left),
+                    top: a.top.min(b.top),
+                    right: a.right.max(b.right),
+                    bottom: a.bottom.max(b.bottom),
+                });
+            if crossing {
+                change.damage[1] = previous_summary.or_else(|| self.summary_bounds(screen));
+            }
+        }
+        Some(change)
+    }
+}
 
 impl View {
     pub(super) fn paint_tools(&self, dc: HDC, screen: Area) {

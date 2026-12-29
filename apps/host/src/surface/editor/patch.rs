@@ -26,7 +26,13 @@ pub(super) struct Buffer {
 impl Buffer {
     fn allocate(display: HDC, width: i32, height: i32) -> Option<Self> {
         let bitmap = unsafe { platform_win::MemoryBitmap::compatible(display, width, height) }?;
-        Some(Self { bitmap, width, height, saved: 0, zoom: None })
+        Some(Self {
+            bitmap,
+            width,
+            height,
+            saved: 0,
+            zoom: None,
+        })
     }
 }
 
@@ -83,13 +89,29 @@ impl Canvas {
                 && preview.dpi == unsafe { GetDpiForWindow(hwnd) }
                 && unsafe {
                     BitBlt(
-                        display, dirty.left, dirty.top, width, height, buffer.bitmap.dc(), dirty.left,
-                        dirty.top, SRCCOPY,
+                        display,
+                        dirty.left,
+                        dirty.top,
+                        width,
+                        height,
+                        buffer.bitmap.dc(),
+                        dirty.left,
+                        dirty.top,
+                        SRCCOPY,
                     )
                 } != 0
             {
                 let old = std::mem::replace(&mut self.notices.forwarded, preview.notice);
                 return preview.notice.filter(|&text| old != Some(text));
+            }
+            // Compose the pin and its controls before revealing a hover change.
+            // A full pin, the live video path and the zoom frame keep their own
+            // presentation policies. Never allocate a full image for a button.
+            if self.editor.recognition.occupies_pin()
+                && let Some(notice) =
+                    pin_strip(display, dirty, |dc| self.paint_layers(hwnd, dc, dirty))
+            {
+                return notice;
             }
             return self.paint_layers(hwnd, display, dirty);
         }
@@ -123,7 +145,7 @@ impl Canvas {
                 if unsafe { RectVisible(display, &tile) } == 0 {
                     continue;
                 }
-                let Some(dc) = self.paint_target(display, tile) else {
+                let Some(dc) = Buffer::target(&mut self.editor.patch, display, tile) else {
                     // No scratch bitmap. Preserve the previous direct path
                     // for an unmarked image, but never show raw redactions.
                     if !self.editor.marked() {
@@ -136,15 +158,59 @@ impl Canvas {
                     continue;
                 };
                 notice = self.paint_layers(hwnd, dc, tile).or(notice);
-                self.present(display, dc, tile);
+                if !Buffer::present(&mut self.editor.patch, display, dc, tile) {
+                    unsafe {
+                        FillRect(display, &tile, GetStockObject(BLACK_BRUSH));
+                    }
+                }
             }
         }
         notice
     }
+}
 
-    fn paint_target(&mut self, display: HDC, dirty: RECT) -> Option<HDC> {
+// One reusable strip per UI thread (at most 512 KiB at 32 bpp), not per
+// open pin. Take it out during composition to avoid a borrow over GDI calls.
+pub(in crate::surface) fn pin_strip<T>(
+    display: HDC,
+    dirty: RECT,
+    paint: impl FnOnce(HDC) -> T,
+) -> Option<T> {
+    if !(1..=1024).contains(&(dirty.right - dirty.left))
+        || !(1..=128).contains(&(dirty.bottom - dirty.top))
+    {
+        return None;
+    }
+    thread_local! {
+        static STRIP: std::cell::Cell<Option<Buffer>> = const { std::cell::Cell::new(None) };
+    }
+    let mut slot = STRIP.take();
+    let dc = Buffer::target(&mut slot, display, dirty)?;
+    let result = paint(dc);
+    let presented = Buffer::present(&mut slot, display, dc, dirty);
+    if let Some(buffer) = &slot {
+        // The cached strip outlives the pin. Leave no image contents behind.
+        if unsafe {
+            PatBlt(
+                buffer.bitmap.dc(),
+                0,
+                0,
+                dirty.right - dirty.left,
+                dirty.bottom - dirty.top,
+                BLACKNESS,
+            )
+        } == 0
+        {
+            slot = None;
+        }
+    }
+    STRIP.set(slot);
+    presented.then_some(result)
+}
+
+impl Buffer {
+    fn target(slot: &mut Option<Self>, display: HDC, dirty: RECT) -> Option<HDC> {
         let (mut width, mut height) = rounded(dirty.right - dirty.left, dirty.bottom - dirty.top);
-        let slot = &mut self.editor.patch;
         if let Some(old) = slot.as_ref() {
             let w = old.width.max(width);
             let h = old.height.max(height);
@@ -182,9 +248,9 @@ impl Canvas {
         }
     }
 
-    fn present(&mut self, display: HDC, dc: HDC, dirty: RECT) {
-        let Some(buffer) = self.editor.patch.as_ref() else {
-            return;
+    fn present(slot: &mut Option<Self>, display: HDC, dc: HDC, dirty: RECT) -> bool {
+        let Some(buffer) = slot.as_ref() else {
+            return false;
         };
         unsafe {
             // BeginPaint clips the finished tile to the exact update region.
@@ -201,9 +267,10 @@ impl Canvas {
                     SRCCOPY,
                 ) == 0
             {
-                self.editor.patch = None;
-                FillRect(display, &dirty, GetStockObject(BLACK_BRUSH));
+                *slot = None;
+                return false;
             }
         }
+        true
     }
 }
