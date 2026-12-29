@@ -451,17 +451,7 @@ pub(super) fn scale_menu(hwnd: HWND) {
         ] {
             AppendMenuW(menu, MF_STRING, cmd, wide(caption).as_ptr());
         }
-        let value = TrackPopupMenu(
-            menu,
-            TPM_RETURNCMD | TPM_WORKAREA,
-            p.x,
-            p.y,
-            0,
-            hwnd,
-            std::ptr::null(),
-        );
-        DestroyMenu(menu);
-        value
+        crate::chrome::menu::track(hwnd, menu, p, 0)
     };
     if pin::interactive_id(hwnd) != Some(id) || !session::foreground(hwnd) {
         return;

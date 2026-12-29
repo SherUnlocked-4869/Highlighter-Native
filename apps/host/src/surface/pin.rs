@@ -296,16 +296,7 @@ pub(super) fn menu(hwnd: HWND, id: u64, (x, y): Pt) {
         }
         AppendMenuW(menu, MF_SEPARATOR, 0, null_mut());
         item(7, "关闭贴图\tEsc");
-        let command = TrackPopupMenu(
-            menu,
-            TPM_RETURNCMD | TPM_WORKAREA,
-            p.x,
-            p.y,
-            0,
-            hwnd,
-            std::ptr::null(),
-        );
-        DestroyMenu(menu);
+        let command = crate::chrome::menu::track(hwnd, menu, p, 0);
         // The menu ran a nested message loop. Neither a recycled HWND nor a
         // background pin can accept an old command.
         if !current() || !GetCapture().is_null() {

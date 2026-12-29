@@ -460,20 +460,13 @@ fn menu(hwnd: HWND, anchor: Option<POINT>, keyboard: bool) -> isize {
             previous = tools::Foreground::current();
             SetForegroundWindow(hwnd);
             surface::locate::begin(pin_menu, &pins);
-            action = TrackPopupMenu(
-                m,
-                TPM_RETURNCMD | TPM_RIGHTBUTTON | TPM_WORKAREA | alignment,
-                point.x,
-                point.y,
-                0,
-                hwnd,
-                std::ptr::null(),
-            );
+            action = chrome::menu::track(hwnd, m, point, TPM_RIGHTBUTTON | alignment);
             surface::locate::end();
             tray::return_focus(hwnd, keyboard, action);
             PostMessageW(hwnd, WM_NULL, 0, 0);
+        } else {
+            DestroyMenu(m);
         }
-        DestroyMenu(m);
         match action as usize {
             1 => open_ui(hwnd),
             4 => surface::open_at(hwnd, anchor),
@@ -572,6 +565,9 @@ fn refresh_tip() {
 }
 
 unsafe extern "system" fn callback(hwnd: HWND, msg: u32, wp: usize, lp: isize) -> isize {
+    if let Some(result) = unsafe { crate::chrome::menu::message(hwnd, msg, wp, lp) } {
+        return result;
+    }
     unsafe {
         match msg {
             locale::CHANGED => {

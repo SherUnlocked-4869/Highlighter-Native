@@ -754,16 +754,7 @@ fn popup_with_pins(hwnd: HWND, choices: &[(Action, &str)], more: bool) {
         let mut p = POINT::default();
         GetCursorPos(&mut p);
         SetCursor(LoadCursorW(null_mut(), IDC_ARROW));
-        let choice = TrackPopupMenu(
-            m,
-            TPM_RETURNCMD | TPM_WORKAREA,
-            p.x,
-            p.y,
-            0,
-            hwnd,
-            std::ptr::null(),
-        );
-        DestroyMenu(m);
+        let choice = crate::chrome::menu::track(hwnd, m, p, 0);
         if choice > 0
             && session::foreground(hwnd)
             && CANVASES.with_borrow(|all| {

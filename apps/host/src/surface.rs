@@ -1122,6 +1122,9 @@ fn update(hwnd: HWND, f: impl FnOnce(&mut Canvas)) {
     })
 }
 unsafe extern "system" fn callback(hwnd: HWND, msg: u32, wp: usize, lp: isize) -> isize {
+    if let Some(result) = unsafe { crate::chrome::menu::message(hwnd, msg, wp, lp) } {
+        return result;
+    }
     if msg == reannotate::reflow::APPLY {
         reannotate::reflow::apply(hwnd);
         return 0;
