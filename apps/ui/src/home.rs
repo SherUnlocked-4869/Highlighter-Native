@@ -1282,6 +1282,7 @@ impl Render for Home {
                         self.results_trail.track(div()
                             .absolute()
                             .id("search-results")
+                            .top(px(46.))
                             .role(Role::List)
                             .occlude()
                             .on_mouse_down_out(cx.listener(|this, event: &gpui::MouseDownEvent, w, cx| {

@@ -141,6 +141,48 @@ fn press(cx: &mut VisualTestContext, key: &'static str) {
 }
 
 #[test]
+fn nested_page_transitions_never_move_controls_or_popup_anchors() {
+    use std::cell::RefCell;
+    use std::rc::Rc;
+
+    struct Probe(Rc<RefCell<Vec<Bounds<gpui::Pixels>>>>);
+    impl Render for Probe {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let samples = self.0.clone();
+            let anchor = div()
+                .w(px(148.))
+                .h(px(32.))
+                .child(gpui::canvas(
+                    move |bounds, _, _| samples.borrow_mut().push(bounds),
+                    |_, _, _, _| {},
+                ).size_full());
+            let section = enter(div().child(anchor), "test-section", Effect::Section);
+            div().size_full().pt(px(52.)).pl(px(16.)).child(enter(
+                div().child(section), "test-page", Effect::Page,
+            ))
+        }
+    }
+
+    for reduced in [false, true] {
+        let mut app = TestAppContext::single();
+        app.update(|cx| cx.set_reduce_motion(reduced));
+        let samples = Rc::new(RefCell::new(Vec::new()));
+        let (_, cx) = app.add_window_view(|w, _| {
+            w.activate_window();
+            Probe(samples.clone())
+        });
+        cx.simulate_resize(size(px(680.), px(450.)));
+        cx.run_until_parked();
+        let frames = samples.borrow();
+        assert!(!frames.is_empty());
+        for bounds in frames.iter() {
+            assert_eq!(bounds.origin, gpui::point(px(16.), px(52.)));
+            assert_eq!(bounds.size, size(px(148.), px(32.)));
+        }
+    }
+}
+
+#[test]
 fn compact_and_normal_controls_share_heights_and_leave_caption_targets_intact() {
     for compact in [false, true] {
         let mut app = TestAppContext::single();

@@ -143,9 +143,10 @@ impl Home {
             .when(compact, |d| d.child(
                 div().id("open-nav").role(Role::Button).tab_index(0)
                     .aria_label(tr("菜单"))
-                    .cursor_pointer().rounded(general::edge(6.)).p(px(7.)).child(icon("\u{e700}"))
+                    .cursor_pointer().rounded(general::edge(6.)).p(px(6.)).child(icon("\u{e700}"))
+                    .border_1().border_color(gpui::transparent_black())
                     .hover(|v| v.bg(rgb(0xe0ecfa)).text_color(gpui::rgb(general::colors().selected_ink)))
-                    .focus_visible(|v| v.border_1().border_color(rgb(INK)))
+                    .focus_visible(|v| v.border_color(rgb(INK)))
                     .on_click(cx.listener(|this, _, w, cx| {
                         this.toggle_drawer(w, cx);
                     }))

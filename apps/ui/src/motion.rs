@@ -41,7 +41,6 @@ pub(crate) enum Effect {
 struct FrameBatch {
     window: WindowId,
     requests: u8,
-    entry_y: f32,
     owners: Vec<EntityId>,
 }
 
@@ -64,7 +63,7 @@ pub(crate) fn frame(w: &Window) -> bool {
         }
         // A window may have closed between frames.
         if frames.len() >= 8 { frames.remove(0); }
-        frames.push(FrameBatch { window: id, requests: 1, entry_y: 0., owners: vec![owner] });
+        frames.push(FrameBatch { window: id, requests: 1, owners: vec![owner] });
         w.on_next_frame(move |_, cx| {
             let batch = FRAMES.with_borrow_mut(|frames| {
                 frames.iter().position(|batch| batch.window == id).map(|i| frames.swap_remove(i).owners)
@@ -75,14 +74,6 @@ pub(crate) fn frame(w: &Window) -> bool {
         });
         true
     })
-}
-
-// The current frame owns this offset. It disappears along with the frame
-// callback, including when the last frame settles or motion is disabled.
-pub(crate) fn entry_y(w: &Window) -> f32 {
-    let id = w.window_handle().window_id();
-    FRAMES.with_borrow(|frames| frames.iter()
-        .find(|batch| batch.window == id).map_or(0., |batch| batch.entry_y))
 }
 
 #[derive(gpui::IntoElement)]
@@ -102,12 +93,14 @@ struct Entered(Option<Instant>);
 
 impl<E: Styled + IntoElement + 'static> gpui::RenderOnce for Reveal<E> {
     fn render(self, w: &mut Window, cx: &mut App) -> impl IntoElement {
+        // Keep live controls at their final coordinates from the first frame.
+        // A page may contain another reveal (model editor, usage chart).
         let (ms, start) = match self.effect {
-            Effect::Page => (225., 0.46),
-            Effect::Section => (185., 0.55),
-            Effect::Chart => (180., 0.48),
-            Effect::Drawer => (235., 0.45),
-            Effect::Search => (175., 0.32),
+            Effect::Page => (125., 0.88),
+            Effect::Section => (110., 0.90),
+            Effect::Chart => (120., 0.84),
+            Effect::Drawer => (120., 0.75),
+            Effect::Search => (90., 0.85),
             Effect::Overlay => (190., 0.30),
             Effect::Menu => (92., 0.25),
             Effect::Feedback => (100., 0.85),
@@ -124,28 +117,7 @@ impl<E: Styled + IntoElement + 'static> gpui::RenderOnce for Reveal<E> {
                 (1., Entered(None))
             })
         });
-        let delta = 1. - progress;
-        let item = self.element.opacity(start + (1. - start) * progress);
-        // Move layout and pointer targets together. Menus stay at the cursor.
-        match self.effect {
-            Effect::Page | Effect::Section => {
-                let travel = if matches!(self.effect, Effect::Page) { 13. } else { 7. };
-                let y = travel * delta;
-                if y > 0. {
-                    let id = w.window_handle().window_id();
-                    FRAMES.with_borrow_mut(|frames| {
-                        if let Some(batch) = frames.iter_mut().find(|batch| batch.window == id) {
-                            batch.entry_y += y;
-                        }
-                    });
-                }
-                item.relative().top(px(y))
-            }
-            Effect::Drawer => item.left(px(-38. * delta)),
-            Effect::Chart => item.relative().top(px(4. * delta)),
-            Effect::Search => item.top(px(46. - 10. * delta)),
-            _ => item,
-        }
+        self.element.opacity(start + (1. - start) * progress)
     }
 }
 
