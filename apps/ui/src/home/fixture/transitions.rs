@@ -2,6 +2,7 @@
 //! between the action and the first assertion.
 use super::*;
 use std::collections::BTreeMap;
+mod host;
 
 #[test]
 fn moving_the_nav_indicator_reuses_the_page_until_its_content_changes() {

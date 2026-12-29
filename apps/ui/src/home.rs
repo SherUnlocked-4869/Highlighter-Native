@@ -1217,6 +1217,7 @@ impl Render for Home {
         let surface = rgb(0xffffff);
         let rail = self.settings_sync.status(self.states, self.message);
         if self.message.is_some() { self.receipt.clear(); }
+        let confirmation = self.receipt.view(w, cx).or_else(|| self.page_receipt(cx)?.view(w, cx));
         div()
             .id("home")
             .relative()
@@ -1242,18 +1243,19 @@ impl Render for Home {
                     .when(!editing, |d| d.mr(px(6.)).when(rail_width == 0., |d| d.ml(px(6.)))
                         .rounded(general::workspace_radius()).border_1().border_color(rgb(0xd8e1eb))
                         .overflow_hidden())
+                    // Host replies can arrive after the first interaction.
+                    // Leave the top edge and the current pointer target alone.
+                    .child(div().relative().flex().flex_col().flex_1().min_h_0().w_full()
+                        .child(self.regions.page())
+                        .children(confirmation))
                     .when(self.states & TRAY_UNAVAILABLE != 0, |v| {
-                        v.child(self.tray_warning(cx))
+                        v.child(self.tray_warning(cx).flex_none().mb(px(6.)))
                     })
                     .when_some(rail, |v, message| {
-                        v.child(self.status_banner(message, cx))
+                        v.child(self.status_banner(message, cx).mb(px(6.)))
                     })
-                    // Navigation already moves its indicator. Fading the page
-                    // here would dim every card and label, including on return.
-                    .child(self.regions.page())
                     .child(self.status_rail(w, cx))),
             )
-            .children(self.receipt.view(w, cx).or_else(|| self.page_receipt(cx)?.view(w, cx)))
             .when(drawer, |d| d
                 .child(div().absolute().left_0().right_0().bottom_0().top(px(52.)).occlude().bg(gpui::rgba(0x14212e40))
                     .on_mouse_down(MouseButton::Left, cx.listener(|this, _, w, cx| {
