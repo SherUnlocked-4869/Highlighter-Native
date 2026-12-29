@@ -1,7 +1,28 @@
-//! The screenshot lies behind the toolbar, so edge coverage has to blend
-//! against the actual clipped destination, even during a partial repaint.
-//! Cache only four mirrored corners. The long straight spans stay opaque.
-use super::*;
+//! Shared screen-only GDI chrome. Blend the four antialiased corners into
+//! the actual clipped destination. Long straight spans stay opaque.
+use platform_win::appearance::colorref;
+use std::cell::RefCell;
+use windows_sys::Win32::{Foundation::RECT, Graphics::Gdi::*};
+
+/// Physical, right/bottom-exclusive bounds and COLORREF colors. Like the
+/// toolbar painter, leave DC_PEN and DC_BRUSH selected with edge and fill.
+/// The caller owns the surrounding SaveDC/RestoreDC pair.
+pub(crate) fn round(dc: HDC, r: RECT, fill: u32, edge: u32, diameter: i32) {
+    if r.left >= r.right || r.top >= r.bottom {
+        return;
+    }
+    unsafe {
+        SelectObject(dc, GetStockObject(DC_PEN));
+        SelectObject(dc, GetStockObject(DC_BRUSH));
+        SetDCBrushColor(dc, fill);
+        SetDCPenColor(dc, edge);
+        if diameter <= 1 {
+            Rectangle(dc, r.left, r.top, r.right, r.bottom);
+        } else if !paint(dc, r, fill, edge, diameter) {
+            RoundRect(dc, r.left, r.top, r.right, r.bottom, diameter, diameter);
+        }
+    }
+}
 
 const SLOTS: usize = 16;
 const SAMPLES: i32 = 16;
@@ -110,7 +131,7 @@ thread_local! {
     static CORNERS: RefCell<Option<Atlas>> = const { RefCell::new(None) };
 }
 
-pub(super) fn paint(dc: HDC, r: RECT, fill: u32, edge: u32, diameter: i32) -> bool {
+fn paint(dc: HDC, r: RECT, fill: u32, edge: u32, diameter: i32) -> bool {
     let limit = (r.right - r.left).min(r.bottom - r.top);
     let diameter = diameter.min(limit / 2 * 2);
     if !(2..=128).contains(&diameter) {

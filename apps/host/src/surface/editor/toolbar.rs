@@ -1,7 +1,7 @@
 use super::*;
 use platform_win::appearance::colorref;
 pub(in crate::surface) mod chooser;
-mod corners;
+pub(in crate::surface) use crate::chrome::round;
 mod direct;
 mod history;
 mod mode;
@@ -592,20 +592,6 @@ pub(in crate::surface) fn select_toolbar_font(dc: HDC, dpi: i32) {
 
 fn px(dip: i32, dpi: i32) -> i32 {
     (dip * dpi + 48) / 96
-}
-
-pub(in crate::surface) fn round(dc: HDC, r: RECT, fill: u32, edge: u32, diameter: i32) {
-    unsafe {
-        SelectObject(dc, GetStockObject(DC_PEN));
-        SelectObject(dc, GetStockObject(DC_BRUSH));
-        SetDCBrushColor(dc, fill);
-        SetDCPenColor(dc, edge);
-        if diameter <= 1 {
-            Rectangle(dc, r.left, r.top, r.right, r.bottom);
-        } else if !corners::paint(dc, r, fill, edge, diameter) {
-            RoundRect(dc, r.left, r.top, r.right, r.bottom, diameter, diameter);
-        }
-    }
 }
 
 impl Canvas {

@@ -54,17 +54,7 @@ pub(super) fn frame(dc: HDC, r: &RECT, rgb: u32) {
 }
 
 fn rounded(dc: HDC, r: RECT, fill: u32, edge: u32, radius: i32) {
-    unsafe {
-        SelectObject(dc, GetStockObject(DC_PEN));
-        SelectObject(dc, GetStockObject(DC_BRUSH));
-        SetDCPenColor(dc, colorref(edge));
-        SetDCBrushColor(dc, colorref(fill));
-        if radius == 0 {
-            Rectangle(dc, r.left, r.top, r.right, r.bottom);
-        } else {
-            RoundRect(dc, r.left, r.top, r.right, r.bottom, radius * 2, radius * 2);
-        }
-    }
+    crate::chrome::round(dc, r, colorref(fill), colorref(edge), radius * 2);
 }
 
 pub(super) fn background(dc: HDC, r: RECT, layout: &layout::Layout, theme: ToolbarTheme) {

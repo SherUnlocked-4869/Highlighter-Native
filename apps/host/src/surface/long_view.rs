@@ -233,17 +233,11 @@ impl Bar {
             if old == 0 {
                 return;
             }
-            SelectObject(dc, GetStockObject(DC_BRUSH));
-            SelectObject(dc, GetStockObject(DC_PEN));
-            SetDCPenColor(dc, colorref(if pressed { t.on_primary } else { t.outline }));
-            SetDCBrushColor(dc, colorref(if pressed { t.primary } else { t.raised }));
-            RoundRect(
+            crate::chrome::round(
                 dc,
-                r.left,
-                r.top,
-                r.right,
-                r.bottom,
-                self.thickness,
+                r,
+                colorref(if pressed { t.primary } else { t.raised }),
+                colorref(if pressed { t.on_primary } else { t.outline }),
                 self.thickness,
             );
             RestoreDC(dc, old);
