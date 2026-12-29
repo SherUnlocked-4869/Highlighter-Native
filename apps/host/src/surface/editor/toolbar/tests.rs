@@ -7,20 +7,26 @@ fn rounded_controls_blend_symmetrically_and_survive_partial_paint() {
     let r = RECT {
         left: 9,
         top: 11,
-        right: 118,
-        bottom: 80,
+        right: 186,
+        bottom: 152,
     };
     let background = 0xebebeb;
-    for dpi in [96, 120, 144, 168, 192, 240, 480] {
+    let cases = [96, 120, 144, 168, 192, 240, 480]
+        .into_iter()
+        .map(|dpi| (dpi, 18))
+        .chain([(480, 24)]); // 12 DIP radius at the maximum toolbar scale.
+    for (dpi, dip) in cases {
         for (fill, edge) in [(0x342318, 0x8c745a), (0xede2ae, 0xede2ae), (0xffffff, 0)] {
             let full = canvas();
-            let diameter = px(18, dpi);
+            let diameter = px(dip, dpi);
+            assert!(diameter < (r.right - r.left).min(r.bottom - r.top));
             round(full.dc, r, fill, edge, diameter);
             assert_eq!(pixel(full.dc, r.left - 1, r.top + 20), background);
             assert_eq!(pixel(full.dc, r.right, r.bottom - 20), background);
             assert_eq!(pixel(full.dc, r.left, r.top), background);
-            assert_eq!(pixel(full.dc, r.left + 50, r.top), edge);
-            assert_eq!(pixel(full.dc, r.left + 50, r.top + 1), fill);
+            let center = (r.left + r.right) / 2;
+            assert_eq!(pixel(full.dc, center, r.top), edge);
+            assert_eq!(pixel(full.dc, center, r.top + 1), fill);
             let tile = canvas();
             let x0 = r.left + 2;
             let y0 = r.top + 1;
@@ -34,9 +40,9 @@ fn rounded_controls_blend_symmetrically_and_survive_partial_paint() {
                 SelectClipRgn(tile.dc, null_mut());
             }
             let mut shades = std::collections::HashSet::new();
-            for y in 0..=(diameter / 2).min(34) {
+            for y in 0..=diameter / 2 {
                 assert_eq!(pixel(tile.dc, 0, y), background);
-                for x in 0..=(diameter / 2).min(34) {
+                for x in 0..=diameter / 2 {
                     let a = pixel(full.dc, r.left + x, r.top + y);
                     let right = r.right - 1 - x;
                     let bottom = r.bottom - 1 - y;
@@ -59,6 +65,46 @@ fn rounded_controls_blend_symmetrically_and_survive_partial_paint() {
             );
         }
     }
+}
+
+#[test]
+fn translucent_edge_uses_the_capture_under_it_even_when_the_mask_is_reused() {
+    let r = RECT {
+        left: 5,
+        top: 7,
+        right: 83,
+        bottom: 50,
+    };
+    let backdrops = [0x000000, 0xffffff, 0x105aaf];
+    let corners = backdrops.map(|background| {
+        let c = canvas();
+        round(c.dc, r, background, background, 0);
+        round(c.dc, r, 0xe29640, 0xe29640, 25);
+        let mut samples = Vec::new();
+        for y in 0..13 {
+            for x in 0..13 {
+                samples.push(unsafe { GetPixel(c.dc, r.left + x, r.top + y) });
+            }
+        }
+        samples
+    });
+    let mut translucent = 0;
+    for i in 0..corners[0].len() {
+        let [black, white, color] = corners.each_ref().map(|v| v[i]);
+        // The opaque part of the same foreground cancels, leaving the
+        // contribution of the original pixel in each independent channel.
+        let channel = |p: u32, shift: u32| ((p >> shift) & 255) as i32;
+        let remaining = channel(white, 0) - channel(black, 0);
+        if (1..255).contains(&remaining) {
+            translucent += 1;
+        }
+        for shift in [0, 8, 16] {
+            let delta = channel(color, shift) - channel(black, shift);
+            let expected = (channel(backdrops[2], shift) * remaining + 127) / 255;
+            assert!((delta - expected).abs() <= 2, "pixel {i}, channel {shift}");
+        }
+    }
+    assert!(translucent >= 12);
 }
 
 pub(super) fn canvas() -> Canvas {
