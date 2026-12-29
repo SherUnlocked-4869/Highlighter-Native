@@ -188,7 +188,11 @@ impl Home {
             } else {
                 tr("无法读取快捷键")
             };
-            return (bar.child(status), Some(Vec::new()));
+            // The unfiltered list is known before the host replies. Paint it
+            // once with read-only keys, including the target of a search hit.
+            // An issues-only list cannot be inferred from a missing snapshot.
+            let bar = bar.child(action_button("shortcut-issues", status.into(), false, false));
+            return (bar, self.shortcut_issues.then(Vec::new));
         };
         let rows = snapshot.visible_problems(&self.picker);
         let n = rows.len();

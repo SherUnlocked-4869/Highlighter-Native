@@ -505,7 +505,7 @@ impl Home {
             });
         }
         // This is the only page with editable shortcut fields.
-        self.spot(name, row.child(self.shortcut(cmd, cx).tab_index(0)
+        self.spot(name, row.child(self.shortcut(cmd, cx).when(self.shortcuts_readable(), |d| d.tab_index(0))
             .font_family("Cascadia Mono").focus_visible(|d| d.border_color(rgb(INK)))))
     }
 

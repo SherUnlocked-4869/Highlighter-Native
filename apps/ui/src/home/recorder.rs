@@ -223,7 +223,7 @@ impl Home {
             return tr("请按组合键…").into();
         }
         self.shortcut_diagnosis(i).map_or_else(
-            || tr("无法读取快捷键").into(),
+            || tr(if self.settings_sync.reading() { "读取中…" } else { "无法读取快捷键" }).into(),
             |status| status.describe().into(),
         )
     }
@@ -247,17 +247,14 @@ impl Home {
                 _ => self.key_labels[i].clone(),
             }
         };
-        div()
+        let field = div()
             .id(("shortcut", cmd))
-            .role(Role::Button)
+            .debug_selector(move || format!("shortcut-key-{cmd}"))
             .track_focus(&self.key_focus[i])
-            .aria_label(format!("{label} · {hint} · {}", tr("右键清除")))
-            .tooltip(move |_, cx| cx.new(|_| crate::panel_chrome::Tooltip(hint.clone())).into())
             .flex_none()
             .flex()
             .items_center()
             .justify_center()
-            .cursor_pointer()
             .min_h(px(if recording { 28. } else { 24. }))
             .py(px(2.))
             .min_w(px(58.))
@@ -274,7 +271,14 @@ impl Home {
             }))
             .text_color(rgb(if conflict { 0xad342f } else { 0x244363 }))
             .bg(rgb(if conflict { 0xffedeb } else { 0xf3f6fa }))
-            .when(recording, |d| d.shadow_sm())
+            .when(recording, |d| d.shadow_sm());
+        if status.is_none() {
+            return field.role(Role::Status).aria_label(hint).cursor_default().child(label);
+        }
+        field.role(Role::Button)
+            .aria_label(format!("{label} · {hint} · {}", tr("右键清除")))
+            .tooltip(move |_, cx| cx.new(|_| crate::panel_chrome::Tooltip(hint.clone())).into())
+            .cursor_pointer()
             .hover(|v| v.border_color(rgb(0x70869c)))
             .child(label)
             .on_mouse_down(
@@ -282,12 +286,13 @@ impl Home {
                 cx.listener(move |this, _, w, cx| {
                     cx.stop_propagation();
                     w.prevent_default();
+                    if !this.shortcuts_readable() { return; }
                     this.save_key(i, 0, w, cx);
                 }),
             )
             .on_click(cx.listener(move |this, _, w, cx| {
                 cx.stop_propagation();
-                if this.states & 128 != 0 {
+                if this.states & 128 != 0 || !this.shortcuts_readable() {
                     return;
                 }
                 this.cancel_recording(w);
