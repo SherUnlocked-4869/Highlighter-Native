@@ -85,6 +85,9 @@ try {
         $filters += 'home::models::loading::fixture::'
         $filters += 'motion::fixture::'
     }
+    if ($Suite -in 'Transitions', 'Controls', 'All') {
+        $filters += 'home::usage::queries::fixture::'
+    }
     if ($Suite -eq 'Transitions') {
         $filters += 'home::recording::fixture::targets::'
         $filters += 'home::fixture::transitions::'

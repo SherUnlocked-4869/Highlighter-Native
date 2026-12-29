@@ -2,6 +2,8 @@
 //! costs at most one running read and one pending read, including hour drilldown.
 use super::*;
 mod recent;
+#[cfg(all(test, todo_view_tests))]
+mod fixture;
 
 #[derive(Default)]
 pub(super) struct Queue {
@@ -195,24 +197,31 @@ impl Dashboard {
 }
 
 impl Usage {
-    pub(super) fn reload_queries(&mut self, cx: &mut Context<Self>) {
-        if !self.visible || self.jobs.active() == Some(jobs::Operation::Clear) {
-            return;
-        }
+    fn clear_chart_pointer(&mut self) {
         self.trend_hover = None;
         self.trend_cursor = None;
         self.guide.set(None);
         self.heat_hover = None;
+    }
+
+    pub(super) fn reload_queries(&mut self, cx: &mut Context<Self>) {
+        if !self.visible || self.jobs.active() == Some(jobs::Operation::Clear) {
+            return;
+        }
+        self.clear_chart_pointer();
         self.hourly_generation = self.hourly_generation.wrapping_add(1);
-        self.load_error = None;
+        if self.load_error.take().is_some() {
+            self.loaded = false;
+        }
         let view = if self.enabled {
             let spec = self.make_spec().unwrap_or_else(|_| {
                 // A date may have become invalid after a system time change.
                 // Keep the editor and error visible if the report falls back.
                 self.custom_editing = true;
                 self.custom_error = Some((RANGE_INVALID, self.custom_to.entity_id()));
-                self.period = Period::Last7;
-                self.custom_range = None;
+                let target = self.pending_filter.as_mut().unwrap_or(&mut self.filter);
+                target.period = Period::Last7;
+                target.custom_range = None;
                 self.make_spec()
                     .unwrap_or_else(|_| QuerySpec::all(Self::tz(), Self::now()))
             });
@@ -264,10 +273,7 @@ impl Usage {
 
     fn enqueue(&mut self, view: View, cx: &mut Context<Self>) {
         let Some(store) = self.store.clone() else {
-            self.queries.invalidate();
-            self.load_error = Some(husage::StoreError::Io.message().to_owned());
-            self.loaded = true;
-            cx.notify();
+            self.receive(Err(husage::StoreError::Io.message().to_owned()), cx);
             return;
         };
         if let Some((generation, request)) = self.queries.request(Request { store, view }) {
@@ -299,15 +305,27 @@ impl Usage {
         .detach();
     }
 
+    fn commit_filter(&mut self) {
+        if let Some(next) = self.pending_filter.take() {
+            // The user can still hover over the old chart during a slow read.
+            // Its column indices need not identify the same dates on the new one.
+            self.clear_chart_pointer();
+            self.filter = next;
+        }
+    }
+
     fn receive(&mut self, answer: Result<Answer, String>, cx: &mut Context<Self>) {
-        self.loaded = true;
         match answer {
             Err(message) => {
-                self.dismiss_detail();
+                // Retry the requested scope, but never pair it with stale data.
+                self.forget_page();
                 self.load_error = Some(message);
             }
             Ok(Answer::Disabled(size)) => self.db_size_bytes = size,
             Ok(Answer::Page(page)) => {
+                // Only Queue::finish's latest generation reaches receive().
+                // Publish the controls and all report sections in one update.
+                self.commit_filter();
                 self.apply_page(*page);
                 // The selected modal date may have changed during the read.
                 self.request_hours(cx);
@@ -324,6 +342,7 @@ impl Usage {
                 }
             }
         }
+        self.loaded = true;
         cx.notify();
     }
 
@@ -373,6 +392,8 @@ impl Usage {
 
     pub(super) fn forget_page(&mut self) {
         self.queries.invalidate();
+        // Preserve the requested range for a later visit, but discard all data.
+        self.commit_filter();
         self.loaded = false;
         self.load_error = None;
         self.sources = Vec::new();
@@ -441,9 +462,9 @@ mod tests {
         assert!(!q.running);
     }
 
-    struct TestStore(husage::Store);
+    pub(super) struct TestStore(pub(super) husage::Store);
     impl TestStore {
-        fn new() -> Self {
+        pub(super) fn new() -> Self {
             let seed = std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
                 .unwrap()

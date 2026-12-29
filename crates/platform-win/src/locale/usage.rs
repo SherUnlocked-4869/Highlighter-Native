@@ -240,6 +240,8 @@ pub(super) fn lookup3(key: &str) -> Option<(&'static str, &'static str, &'static
         "config.usage.state.error-body" => ("读取本机用量数据库时出错，请重试；如果问题持续，请查看诊断信息。", "Reading the local usage database failed. Retry; if the problem persists, check diagnostics.", "讀取本機用量資料庫時發生錯誤，請重試；如果問題持續，請查看診斷資訊。"),
         "config.usage.state.error-title" => ("用量数据加载失败", "Could not load usage data", "用量資料載入失敗"),
         "config.usage.state.loading" => ("正在加载用量数据…", "Loading usage data…", "正在載入用量資料…"),
+        "config.usage.state.updating" => ("正在更新，当前显示上一次的统计结果。", "Updating… Showing the previous results.", "正在更新，目前顯示上一次的統計結果。"),
+        "config.usage.state.no-matches" => ("所选范围暂无用量。请调整日期或筛选条件，或点击“刷新”重新统计。", "No usage in this range. Change the dates or filters, or select Refresh.", "所選範圍暫無用量。請調整日期或篩選條件，或按一下「重新整理」重新統計。"),
         "config.usage.state.retry" => ("重试", "Retry", "重試"),
         "config.usage.state.scanning-body" => ("扫描在后台进行，已提交的数据可以先浏览；完成后页面会自动刷新。", "The scan runs in the background; committed data is already browsable and the page refreshes when it finishes.", "掃描在背景進行，已提交的資料可以先瀏覽；完成後頁面會自動重新整理。"),
         "config.usage.state.scanning-title" => ("正在扫描本机日志", "Scanning local logs", "正在掃描本機日誌"),

@@ -13,6 +13,7 @@ impl Usage {
         if period == Period::Custom {
             if !self.custom_editing {
                 let (from, to) = self
+                    .requested_filter()
                     .custom_range
                     .clone()
                     .unwrap_or_else(Self::default_custom_range);
@@ -26,10 +27,7 @@ impl Usage {
         } else {
             self.custom_editing = false;
             self.custom_error = None;
-            if self.period != period {
-                self.period = period;
-                self.change_filter(cx);
-            }
+            self.change_filter(|next| next.period = period, cx);
         }
         cx.notify();
     }
@@ -60,14 +58,14 @@ impl Usage {
         ) {
             Ok(range) => {
                 let dates = (range.from, range.to);
-                let changed =
-                    self.period != Period::Custom || self.custom_range.as_ref() != Some(&dates);
                 self.close_range(w, cx);
-                if changed {
-                    self.custom_range = Some(dates);
-                    self.period = Period::Custom;
-                    self.change_filter(cx);
-                }
+                self.change_filter(
+                    |next| {
+                        next.custom_range = Some(dates);
+                        next.period = Period::Custom;
+                    },
+                    cx,
+                );
             }
             Err(error) => {
                 let (key, start) = match error {
@@ -102,9 +100,22 @@ impl Usage {
             .flex_wrap()
             .gap(px(8.))
             .min_h(px(32.));
-        let hint = div().min_h(px(18.)).text_size(px(12.)).text_color(muted());
+        let hint = div()
+            .min_h(px(18.))
+            .line_height(px(18.))
+            .text_size(px(12.))
+            .text_color(muted());
+        let target = self.requested_filter();
+        // Keep the applied dates next to the live report. For a first custom
+        // selection, reserve the confirmation line until its report arrives.
+        let applied = self.filter.period == Period::Custom && self.loaded;
+        let dates = if applied {
+            &self.filter.custom_range
+        } else {
+            &target.custom_range
+        };
         if !self.custom_editing
-            && let Some((from, to)) = &self.custom_range
+            && let Some((from, to)) = dates
         {
             return row
                 .child(
@@ -118,11 +129,15 @@ impl Usage {
                             ),
                         ),
                 )
-                .child(
-                    hint.id("range-applied")
-                        .role(Role::Status)
-                        .child(u("config.usage.range.applied")),
-                );
+                .child(hint.when(applied, |d| {
+                    d.child(
+                        div()
+                            .id("range-applied")
+                            .debug_selector(|| "usage-range-applied".into())
+                            .role(Role::Status)
+                            .child(u("config.usage.range.applied")),
+                    )
+                }));
         }
         let tones = general::colors();
         let date = |key, id: &'static str, editor: &Entity<input::TextInput>| {

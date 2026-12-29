@@ -90,8 +90,12 @@ impl Usage {
         Some(row)
     }
 
+    pub(in crate::home::usage) fn can_transfer(&self) -> bool {
+        self.visible && self.has_report() && self.pending_filter.is_none() && !self.jobs.busy()
+    }
+
     pub(super) fn export_report(&mut self, w: &mut Window, cx: &mut Context<Self>, json: bool) {
-        if self.jobs.busy() {
+        if !self.can_transfer() {
             return;
         }
         let Some(store) = self.store.clone() else {
@@ -178,7 +182,7 @@ impl Usage {
     }
 
     pub(super) fn pick_import(&mut self, w: &mut Window, cx: &mut Context<Self>) {
-        if self.jobs.busy() {
+        if !self.can_transfer() {
             return;
         }
         let Some(store) = self.store.clone() else {

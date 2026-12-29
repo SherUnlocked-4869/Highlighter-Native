@@ -163,7 +163,7 @@ impl Usage {
                     .px(px(10.)).child(u("config.usage.state.loading")))));
         div().w_full().flex().flex_col().gap(px(10.))
             .when(offset > px(0.), |d| d.min_h(offset + w.viewport_size().height))
-            .child(self.toolbar(w, cx)).child(skeleton)
+            .child(self.toolbar(w, cx, ViewState::Loading, false)).child(skeleton)
     }
 
     pub(super) fn load_error_page(&mut self, cx: &mut Context<Self>) -> Div {
@@ -352,10 +352,9 @@ impl Usage {
 }
 
 impl Usage {
-    pub(super) fn dashboard_page(&mut self, w: &mut Window, cx: &mut Context<Self>) -> Stateful<Div> {
-        let state = self.state();
+    pub(super) fn dashboard_page(&mut self, w: &mut Window, cx: &mut Context<Self>, state: ViewState, updating: bool) -> Stateful<Div> {
         let mut root = div().id("usage-dashboard-root").aria_label(u("config.route.usage")).flex().flex_col().gap(px(10.)).w_full().min_w_0().relative();
-        let toolbar = self.toolbar(w, cx);
+        let toolbar = self.toolbar(w, cx, state, updating);
         root = root.child(toolbar);
         if let Some(banner) = self.state_banner(state, cx) { root = root.child(banner); }
         let mut dashboard = div().flex().flex_col().gap(px(10.)).w_full().min_w_0();
@@ -390,11 +389,13 @@ impl Usage {
         }
     }
 
-    fn toolbar(&mut self, w: &mut Window, cx: &mut Context<Self>) -> Div {
+    fn toolbar(&mut self, w: &mut Window, cx: &mut Context<Self>, state: ViewState, updating: bool) -> Div {
         let mut periods = segments();
         for (i, (period, key)) in PERIOD_TABS.iter().enumerate() {
-            let active = self.period == *period;
-            let button = tab_button(("usage-period", i), u(key), active);
+            let active = self.filter.period == *period;
+            let pending = !active && self.requested_filter().period == *period;
+            let button = tab_button(("usage-period", i), u(key), active)
+                .when(pending, |d| d.border_color(gpui::rgb(general::colors().link)));
             let button = if *period == Period::Custom {
                 let button = button.track_focus(&self.custom_button).aria_expanded(self.custom_editing);
                 search::mark(self.hit.as_ref(), &["自定义区间"], button)
@@ -404,10 +405,23 @@ impl Usage {
         let auto_label = u("config.usage.dashboard.auto");
         let auto_caption = format!("{}  {}", auto_label, Self::interval_label(self.auto_interval_ms));
         let mut right = div().flex().flex_wrap().items_center().gap(px(6.)).min_w_0();
-        let transfer = self.loaded && !self.jobs.busy();
-        right = right.child(search::mark(self.hit.as_ref(), &["导出 CSV"], button("usage-export-csv", u("config.usage.dashboard.export-csv"), false, transfer)).when(transfer, |d| d.on_click(cx.listener(|this, _, w, cx| this.export_report(w, cx, false)))));
-        right = right.child(search::mark(self.hit.as_ref(), &["导出 JSON"], button("usage-export-json", u("config.usage.dashboard.export-json"), false, transfer)).when(transfer, |d| d.on_click(cx.listener(|this, _, w, cx| this.export_report(w, cx, true)))));
-        right = right.child(search::mark(self.hit.as_ref(), &["导入 JSON"], button("usage-import", u("config.usage.dashboard.import"), false, transfer)).when(transfer, |d| d.on_click(cx.listener(|this, _, w, cx| this.pick_import(w, cx)))));
+        // Remove transfer actions at once, but avoid pulsing three buttons
+        // into the disabled palette for a read which takes just one frame.
+        let transfer = self.can_transfer();
+        let transfer_button = |id: &'static str, key: &str| {
+            let active_style = self.loaded && !self.jobs.busy() && !updating;
+            button(id, u(key), false, active_style)
+                .when(!transfer && active_style, |d| d.tab_stop(false).cursor_default())
+        };
+        right = right.child(search::mark(self.hit.as_ref(), &["导出 CSV"],
+            transfer_button("usage-export-csv", "config.usage.dashboard.export-csv"))
+            .when(transfer, |d| d.on_click(cx.listener(|this, _, w, cx| this.export_report(w, cx, false)))));
+        right = right.child(search::mark(self.hit.as_ref(), &["导出 JSON"],
+            transfer_button("usage-export-json", "config.usage.dashboard.export-json"))
+            .when(transfer, |d| d.on_click(cx.listener(|this, _, w, cx| this.export_report(w, cx, true)))));
+        right = right.child(search::mark(self.hit.as_ref(), &["导入 JSON"],
+            transfer_button("usage-import", "config.usage.dashboard.import"))
+            .when(transfer, |d| d.on_click(cx.listener(|this, _, w, cx| this.pick_import(w, cx)))));
         right = right.child(search::mark(self.hit.as_ref(), &["自动刷新"], self.filters.button(
             "usage-auto", auto_label, auto_caption,
             platform_win::locale::pick(146., 190., 146.), true,
@@ -426,13 +440,15 @@ impl Usage {
         right = right.child(search::mark(self.hit.as_ref(), &["刷新"], self.refresh_button(cx)));
         let toolbar = div().flex().items_center().justify_between().flex_wrap().gap(px(8.)).w_full().child(periods).child(right);
         let mut controls = div().flex().flex_col().gap(px(7.)).w_full().child(toolbar);
-        if self.custom_editing || self.period == Period::Custom {
+        if self.custom_editing || self.filter.period == Period::Custom
+            || self.requested_filter().period == Period::Custom
+        {
             controls = controls.child(self.custom_range_row(w, cx));
         }
-        controls.child(self.filter_row(cx)).child(self.toolbar_status(cx))
+        controls.child(self.filter_row(cx)).child(self.toolbar_status(cx, state, updating))
     }
 
-    fn toolbar_status(&self, cx: &Context<Self>) -> Div {
+    fn toolbar_status(&self, cx: &Context<Self>, state: ViewState, updating: bool) -> Div {
         let detail = self.summary.as_ref().and_then(|s| s.details.as_ref()).and_then(|d| match d.status {
             husage::DetailStatus::Ready => None,
             husage::DetailStatus::Pending => Some("config.usage.dashboard.detail-pending"),
@@ -442,8 +458,17 @@ impl Usage {
             div().child(platform_win::locale::tr_error(message))));
         let mut row = div().flex().flex_col().justify_center().min_h(px(32.))
             .text_size(px(11.5)).line_height(px(15.)).text_color(muted());
+        if updating && action.is_none() {
+            return row.child(div().id("usage-updating").role(Role::Status)
+                .debug_selector(|| "usage-updating".into())
+                .child(u("config.usage.state.updating")));
+        }
         if action.is_none() && detail.is_none() {
-            return if self.scanning {
+            return if state == ViewState::NoMatches {
+                row.child(div().id("usage-no-matches").role(Role::Status)
+                    .debug_selector(|| "usage-no-matches".into())
+                    .child(u("config.usage.state.no-matches")))
+            } else if self.scanning {
                 row.child(u("config.usage.state.scanning-body"))
             } else {
                 row.text_size(px(10.5)).child(u("config.usage.dashboard.keyboard-hint"))
@@ -459,9 +484,9 @@ impl Usage {
         let all_projects = u("config.usage.dashboard.all-projects");
         let source = self.filters.button(
             "usage-source-select", u("config.usage.filter.label"),
-            self.source_filter.map(|s| s.label().to_owned()).unwrap_or_else(|| all_sources.clone()),
+            self.filter.source.map(|s| s.label().to_owned()).unwrap_or_else(|| all_sources.clone()),
             platform_win::locale::pick(114., 124., 114.), true,
-            self.source_filter.map(|s| s.as_str().to_owned()),
+            self.filter.source.map(|s| s.as_str().to_owned()),
             || {
                 let mut choices = vec![(None, all_sources)];
                 choices.extend(UsageSource::ALL.map(|s| (Some(s.as_str().to_owned()), s.label().to_owned())));
@@ -472,9 +497,9 @@ impl Usage {
         );
         let model = self.filters.button(
             "usage-model-select", u("config.usage.dashboard.model"),
-            self.model_filter.clone().unwrap_or_else(|| all_models.clone()),
+            self.filter.model.clone().unwrap_or_else(|| all_models.clone()),
             platform_win::locale::pick(100., 122., 100.), true,
-            self.model_filter.clone(),
+            self.filter.model.clone(),
             || {
                 let mut choices = vec![(None, all_models)];
                 choices.extend(self.models.iter().map(|name| (Some(name.clone()), name.clone())));
@@ -483,17 +508,17 @@ impl Usage {
             |this: &mut Self, key, _, cx| this.set_model(key, cx),
             cx,
         );
-        let caption = self.project_filter.as_ref().map(|id| {
-            if self.project_label.is_empty() { id.clone() } else { self.project_label.clone() }
+        let caption = self.filter.project.as_ref().map(|id| {
+            if self.filter.project_label.is_empty() { id.clone() } else { self.filter.project_label.clone() }
         }).unwrap_or_else(|| all_projects.clone());
         let project = self.filters.button(
             "usage-project-select", u("config.usage.dashboard.project"), caption.clone(),
             platform_win::locale::pick(100., 122., 100.),
-            !self.projects.is_empty() || self.project_filter.is_some(),
-            self.project_filter.clone(),
+            !self.projects.is_empty() || self.filter.project.is_some(),
+            self.filter.project.clone(),
             || {
                 let mut choices = vec![(None, all_projects)];
-                if let Some(id) = &self.project_filter
+                if let Some(id) = &self.filter.project
                     && !self.projects.iter().any(|p| &p.id == id)
                 {
                     choices.push((Some(id.clone()), caption));
@@ -514,7 +539,12 @@ impl Usage {
             },
             cx,
         );
-        div().flex().flex_wrap().items_center().gap(px(7.)).child(source).child(model).child(project)
+        let target = self.requested_filter();
+        let edge = gpui::rgb(general::colors().link);
+        div().flex().flex_wrap().items_center().gap(px(7.))
+            .child(source.when(target.source != self.filter.source, |d| d.border_color(edge)))
+            .child(model.when(target.model != self.filter.model, |d| d.border_color(edge)))
+            .child(project.when(target.project != self.filter.project, |d| d.border_color(edge)))
     }
 }
 
@@ -618,8 +648,8 @@ impl Usage {
             if trends { spark(days, general::tool_ink(5), |r| Some(if use_details { r.active_seconds } else { r.active_hours as f64 })) } else { None }));
         let (project_value, project_detail) = match details_ref.as_ref() {
             Some(d) => {
-                let value = if self.project_filter.is_some() { if d.projects.iter().any(|p| self.project_filter.as_deref() == Some(p.id.as_str())) { "1".into() } else { "0".into() } } else { full(d.project_count) };
-                let detail = if self.project_filter.is_none() { d.projects.first().map(|p| p.name.clone()).unwrap_or_else(|| u("config.usage.dashboard.project-directory")) } else { u("config.usage.dashboard.project-directory") };
+                let value = if self.filter.project.is_some() { if d.projects.iter().any(|p| self.filter.project.as_deref() == Some(p.id.as_str())) { "1".into() } else { "0".into() } } else { full(d.project_count) };
+                let detail = if self.filter.project.is_none() { d.projects.first().map(|p| p.name.clone()).unwrap_or_else(|| u("config.usage.dashboard.project-directory")) } else { u("config.usage.dashboard.project-directory") };
                 (value, detail)
             }
             None => ("—".into(), u("config.usage.dashboard.project-directory")),
@@ -649,7 +679,7 @@ impl Usage {
         let mut project_rows: Vec<(String, String, u64, Option<f64>, u64, Totals)> = Vec::new();
         if let Some(details) = self.summary.as_ref().and_then(|s| s.details.as_ref()) {
             for p in &details.projects {
-                if let Some(selected) = self.project_filter.as_deref() && selected != p.id { continue; }
+                if let Some(selected) = self.filter.project.as_deref() && selected != p.id { continue; }
                 project_rows.push((p.id.clone(), p.name.clone(), p.totals.display_total(include_cache), p.cost_cny, p.unpriced_models, p.totals));
             }
         }
@@ -674,7 +704,7 @@ impl Usage {
         if project_rows.is_empty() { project_list = project_list.child(div().text_size(px(11.5)).text_color(muted()).p(px(4.)).child(u("config.usage.trend.empty"))); }
         for (i, (id, name, tokens, cost, unpriced, totals)) in project_rows.into_iter().enumerate() {
             let ratio = if project_denom > 0 { (tokens as f32 / project_denom as f32).clamp(0.0, 1.0) } else { 0.0 };
-            let selected = self.project_filter.as_deref() == Some(id.as_str());
+            let selected = self.filter.project.as_deref() == Some(id.as_str());
             let name2 = name.clone();
             let row = div().id(("usage-project-rank", i)).role(Role::Button).aria_label(name.clone()).tab_index(0).flex().items_center().gap(px(6.)).h(px(28.)).px(px(4.)).rounded(general::edge(6.))
                 .cursor_pointer().when(selected, |d| d.bg(rgb(0xe8f1fb))).hover(|d| d.bg(rgb(0xf2f7ff)))
@@ -689,7 +719,7 @@ impl Usage {
         if model_rows.is_empty() { model_list = model_list.child(div().text_size(px(11.5)).text_color(muted()).p(px(4.)).child(u("config.usage.trend.empty"))); }
         for (i, (name, tokens, cost, unpriced, totals)) in model_rows.into_iter().enumerate() {
             let ratio = if model_denom > 0 { (tokens as f32 / model_denom as f32).clamp(0.0, 1.0) } else { 0.0 };
-            let selected = self.model_filter.as_deref() == Some(name.as_str());
+            let selected = self.filter.model.as_deref() == Some(name.as_str());
             let name2 = name.clone();
             let row = div().id(("usage-model-rank", i)).role(Role::Button).aria_label(name.clone()).tab_index(0).flex().items_center().gap(px(6.)).h(px(28.)).px(px(4.)).rounded(general::edge(6.))
                 .cursor_pointer().when(selected, |d| d.bg(rgb(0xe8f1fb))).hover(|d| d.bg(rgb(0xf2f7ff)))

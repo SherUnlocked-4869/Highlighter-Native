@@ -128,7 +128,8 @@ impl Usage {
         let mut header = div().flex().items_center().justify_between().gap(px(6.))
             .child(div().text_size(px(14.)).font_weight(FontWeight::SEMIBOLD)
                 .child(u("config.usage.dashboard.daily-trend")));
-        let mut root = card().p(px(15.)).flex().flex_col().gap(px(8.));
+        let mut root = card().debug_selector(|| "usage-trend".into())
+            .p(px(15.)).flex().flex_col().gap(px(8.));
         if wide {
             root = root.child(header.child(metrics).child(more));
         } else {
@@ -190,7 +191,7 @@ impl Usage {
         let is_cost = self.trend_metric == TrendMetric::Cost;
         let mut info = div().flex().justify_between().items_center().gap(px(4.)).min_h(px(22.))
             .when(narrow, |d| d.flex_col().items_start().min_h(px(40.)))
-            .text_size(px(11.5)).text_color(muted());
+            .text_size(px(11.5)).line_height(px(18.)).text_color(muted());
         if let Some(row) = peak {
             let label = if is_cost && partial {
                 pick("已计价峰值", "Peak priced amount", "已計價峰值")
@@ -205,6 +206,9 @@ impl Usage {
             info = info.child(u("config.usage.cost.zero"));
         } else if is_cost {
             info = info.child(pick("部分数据未计价", "Some usage is unpriced", "部分資料未計價"));
+        } else {
+            // A day with no peak must not move the legend into the peak slot.
+            info = info.child(div().h(px(18.)));
         }
         let mut legend = div().flex().flex_wrap().items_center().gap(px(9.)).text_size(px(11.));
         if is_cost {
@@ -253,10 +257,15 @@ impl Usage {
         cx: &mut Context<Self>,
     ) -> Div {
         let mut root = div().flex().flex_col().min_w_0().gap(px(7.));
-        if truncated && let (Some(from), Some(to)) = (rows.first(), rows.last()) {
-            let range = pick("仅显示所选区间最后 90 天", "Last 90 days of selection only", "僅顯示所選區間最後 90 天");
-            root = root.child(div().text_size(px(11.)).text_color(muted())
-                .child(format!("{range}   {} – {}", from.day, to.day)));
+        // Keep the same space for the actual date range, including the
+        // 90-day limit on longer reports. The detail view has its own dates.
+        if !detail && let (Some(from), Some(to)) = (rows.first(), rows.last()) {
+            let dates = if from.day == to.day { from.day.clone() } else { format!("{} – {}", from.day, to.day) };
+            let label = if truncated {
+                let range = pick("仅显示所选区间最后 90 天", "Last 90 days of selection only", "僅顯示所選區間最後 90 天");
+                format!("{range}   {dates}")
+            } else { dates };
+            root = root.child(div().text_size(px(11.)).line_height(px(18.)).text_color(muted()).child(label));
         }
         let metric = self.trend_metric;
         let width = if detail {

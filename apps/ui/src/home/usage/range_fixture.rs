@@ -1,5 +1,5 @@
-//! Real controls, no data store or automatic scan. A change_filter call
-//! invalidates loaded, making unnecessary reloads observable in this fixture.
+//! Isolated toolbar without a daily report. A new selection invalidates
+//! loaded here. The query fixtures cover switches with live data on screen.
 use super::*;
 use gpui::{TestAppContext, VisualTestContext};
 use platform_win::locale::{Language, with_test_language};
@@ -12,7 +12,10 @@ impl Render for Sample {
             .w(Usage::content_width(w) - px(6.))
             .debug_selector(|| "range-pane".into())
             .on_key_down(crate::home::tab_navigation)
-            .child(self.0.update(cx, |page, cx| page.toolbar(w, cx)))
+            .child(
+                self.0
+                    .update(cx, |page, cx| page.toolbar(w, cx, ViewState::Ok, false)),
+            )
             .child(div().h(px(16.)).debug_selector(|| "after-toolbar".into()))
     }
 }
@@ -26,7 +29,7 @@ fn editor(app: &mut TestAppContext) -> (Entity<Usage>, &mut VisualTestContext) {
         let page = cx.new(|cx| {
             let mut page = Usage::new(w, cx);
             page.synthetic_dashboard(true);
-            page.period = Period::Last90;
+            page.filter.period = Period::Last90;
             page
         });
         cx.observe(&page, |_, _, cx| cx.notify()).detach();
@@ -120,7 +123,7 @@ fn bad_dates_keep_the_report_and_locate_the_problem_without_pushing_the_next_row
             cx.update(|w, cx| {
                 let p = page.read(cx);
                 assert!(p.loaded && !p.custom_editing && p.custom_button.is_focused(w));
-                assert_eq!(p.period, Period::Last90);
+                assert_eq!(p.filter.period, Period::Last90);
             });
         });
     }
@@ -160,6 +163,6 @@ fn only_a_new_valid_range_reloads_and_cancel_restores_the_last_applied_dates() {
     cx.read(|cx| {
         let p = page.read(cx);
         assert!(p.loaded && !p.custom_editing);
-        assert_eq!(p.period, Period::Custom);
+        assert_eq!(p.filter.period, Period::Custom);
     });
 }

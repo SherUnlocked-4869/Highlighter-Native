@@ -47,7 +47,7 @@ fn session_label(sort: SessionSort) -> &'static str {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum ViewState { Loading, Disabled, LoadError, Ok, Empty, Absent, Unreadable, Error, Scanning }
+enum ViewState { Loading, Disabled, LoadError, Ok, Empty, NoMatches, Absent, Unreadable, Error, Scanning }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum ModalGranularity { Hour, Day, Month }
@@ -91,6 +91,18 @@ struct TrendDetail {
 const TREND_PAGE_DAYS: usize = 90;
 const AUTO_INTERVALS: [u64; 4] = [60_000, 300_000, 900_000, 0];
 
+// The highlighted controls always describe the report on screen. While the
+// reader is busy, stage just the next query parameters, never a second report.
+#[derive(Clone, PartialEq, Eq)]
+struct ReportFilter {
+    period: Period,
+    custom_range: Option<(String, String)>,
+    source: Option<UsageSource>,
+    model: Option<String>,
+    project: Option<String>,
+    project_label: String,
+}
+
 pub(super) struct Usage {
     store: Option<husage::Store>,
     enabled: bool,
@@ -106,17 +118,13 @@ pub(super) struct Usage {
     auto_interval_ms: u64,
     last_auto_request: Option<Instant>,
     message: Option<String>,
-    period: Period,
+    filter: ReportFilter,
+    pending_filter: Option<ReportFilter>,
     custom_editing: bool,
     custom_button: FocusHandle,
     custom_from: Entity<input::TextInput>,
     custom_to: Entity<input::TextInput>,
-    custom_range: Option<(String, String)>,
     custom_error: Option<(&'static str, gpui::EntityId)>,
-    source_filter: Option<UsageSource>,
-    model_filter: Option<String>,
-    project_filter: Option<String>,
-    project_label: String,
     filters: filter_popup::Picker,
     include_cache: bool,
     trend_metric: TrendMetric,
@@ -265,10 +273,13 @@ impl Usage {
             store: None, enabled: false, loaded: false, load_error: None, visible: false, scanning: false,
             scan_progress: None, scan_generation: 0, scan_task: None, auto_task: None, auto_generation: 0,
             auto_interval_ms: 60_000, last_auto_request: None, message: None,
-            period: Period::Last7, custom_editing: false,
+            filter: ReportFilter {
+                period: Period::Last7, custom_range: None,
+                source: None, model: None, project: None, project_label: String::new(),
+            },
+            pending_filter: None, custom_editing: false,
             custom_button: cx.focus_handle().tab_index(0).tab_stop(true),
-            custom_from, custom_to, custom_range: None, custom_error: None,
-            source_filter: None, model_filter: None, project_filter: None, project_label: String::new(),
+            custom_from, custom_to, custom_error: None,
             filters: filter_popup::Picker::new(w, cx), include_cache: true, trend_metric: TrendMetric::Token,
             trend_cursor: None,
             guide: Default::default(),
@@ -334,19 +345,24 @@ impl Usage {
     fn tz() -> TimeZone { TimeZone::Local }
     fn now() -> i64 { husage::time::now_epoch() }
 
+    fn requested_filter(&self) -> &ReportFilter {
+        self.pending_filter.as_ref().unwrap_or(&self.filter)
+    }
+
     fn make_spec(&self) -> Result<QuerySpec, RangeError> {
         let now = Self::now();
-        let (from, to) = match self.period {
+        let filter = self.requested_filter();
+        let (from, to) = match filter.period {
             Period::Custom => {
-                let Some((from, to)) = self.custom_range.clone() else { return Err(RangeError::Invalid); };
+                let Some((from, to)) = filter.custom_range.clone() else { return Err(RangeError::Invalid); };
                 (Some(from), Some(to))
             }
             _ => (None, None),
         };
         let spec = QuerySpec {
-            period: self.period, from, to, tz: Self::tz(), now,
-            sources: self.source_filter.into_iter().collect(),
-            model: self.model_filter.clone(), project: self.project_filter.clone(),
+            period: filter.period, from, to, tz: Self::tz(), now,
+            sources: filter.source.into_iter().collect(),
+            model: filter.model.clone(), project: filter.project.clone(),
         };
         spec.range()?;
         Ok(spec)
@@ -358,10 +374,27 @@ impl Usage {
         (husage::time::add_days(&today, -29), today)
     }
 
-    fn change_filter(&mut self, cx: &mut Context<Self>) {
-        // Leave controls available, but never label old totals with new filters.
-        self.loaded = false;
+    fn has_report(&self) -> bool {
+        self.enabled && self.loaded && self.load_error.is_none()
+            && self.summary.is_some() && self.daily.is_some()
+    }
+
+    fn change_filter(&mut self, edit: impl FnOnce(&mut ReportFilter), cx: &mut Context<Self>) {
+        let mut next = self.requested_filter().clone();
+        edit(&mut next);
+        if &next == self.requested_filter() {
+            return;
+        }
         self.hit = None;
+        if self.has_report() {
+            // Keep the entire previous report mounted, including the scroll
+            // extent. Rapid choices build on the latest request, not stale UI.
+            self.pending_filter = (next != self.filter).then_some(next);
+        } else {
+            self.pending_filter = None;
+            self.filter = next;
+            self.loaded = false;
+        }
         self.reload_queries(cx);
     }
 
@@ -371,12 +404,15 @@ impl Usage {
         if self.load_error.is_some() { return ViewState::LoadError; }
         let Some(summary) = &self.summary else { return ViewState::Loading; };
         let billable = summary.totals.totals.billable_total_tokens;
-        let states: Vec<SourceState> = self.sources.iter().map(|s| s.state).collect();
+        let all = |state| !self.sources.is_empty() && self.sources.iter().all(|s| s.state == state);
+        let any = |state| self.sources.iter().any(|s| s.state == state);
         if self.scanning && billable == 0 { return ViewState::Scanning; }
-        if !states.is_empty() && states.iter().all(|s| *s == SourceState::Absent) { return ViewState::Absent; }
-        if states.iter().any(|s| *s == SourceState::Error) && billable == 0 { return ViewState::Error; }
-        if !states.is_empty() && states.iter().all(|s| *s == SourceState::Unreadable) { return ViewState::Unreadable; }
-        if billable == 0 { return ViewState::Empty; }
+        if all(SourceState::Absent) { return ViewState::Absent; }
+        if billable == 0 && any(SourceState::Error) { return ViewState::Error; }
+        if all(SourceState::Unreadable) { return ViewState::Unreadable; }
+        if billable == 0 {
+            return if any(SourceState::Ok) { ViewState::NoMatches } else { ViewState::Empty };
+        }
         ViewState::Ok
     }
 
@@ -404,9 +440,9 @@ impl Usage {
             self.forget_page();
         }
         if root_changed {
-            self.model_filter = None;
-            self.project_filter = None;
-            self.project_label.clear();
+            self.filter.model = None;
+            self.filter.project = None;
+            self.filter.project_label.clear();
         }
         self.store = store;
         self.enabled = enabled;
@@ -538,29 +574,28 @@ impl Usage {
     }
 
     fn set_source(&mut self, source: Option<UsageSource>, cx: &mut Context<Self>) {
-        self.source_filter = source;
         self.filters.close();
-        self.change_filter(cx);
+        self.change_filter(|next| next.source = source, cx);
         cx.notify();
     }
 
     fn set_model(&mut self, model: Option<String>, cx: &mut Context<Self>) {
-        self.model_filter = model;
         self.filters.close();
-        self.change_filter(cx);
+        self.change_filter(|next| next.model = model, cx);
         cx.notify();
     }
 
     fn set_project(&mut self, project: Option<(String, String)>, cx: &mut Context<Self>) {
-        if let Some((id, name)) = project {
-            self.project_filter = Some(id);
-            self.project_label = name;
-        } else {
-            self.project_filter = None;
-            self.project_label.clear();
-        }
         self.filters.close();
-        self.change_filter(cx);
+        self.change_filter(|next| {
+            if let Some((id, name)) = project {
+                next.project = Some(id);
+                next.project_label = name;
+            } else {
+                next.project = None;
+                next.project_label.clear();
+            }
+        }, cx);
         cx.notify();
     }
 
@@ -592,7 +627,7 @@ impl Usage {
 impl Render for Usage {
     fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let state = self.state();
-        let show_wait = self.waiting.visible(state == ViewState::Loading, cx);
+        let show_wait = self.waiting.visible(state == ViewState::Loading || self.pending_filter.is_some(), cx);
         if state != ViewState::Loading { self.loading_offset = None; }
         if state == ViewState::Disabled { return self.consent_page(w, cx); }
         if state == ViewState::Loading { return self.loading_page(w, cx, show_wait); }
@@ -602,6 +637,6 @@ impl Render for Usage {
                 self.hit_wrap(&[hit.label()], error)
             } else { error };
         }
-        div().child(self.dashboard_page(w, cx))
+        div().child(self.dashboard_page(w, cx, state, show_wait))
     }
 }
