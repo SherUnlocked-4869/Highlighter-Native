@@ -4,6 +4,120 @@ use super::*;
 use std::collections::BTreeMap;
 
 #[test]
+fn moving_the_nav_indicator_reuses_the_page_until_its_content_changes() {
+    let mut app = TestAppContext::single();
+    app.update(|cx| {
+        input::bind(cx);
+        cx.set_reduce_motion(false);
+    });
+    let (home, cx) = app.add_window_view(sample);
+    cx.simulate_resize(size(px(1024.), px(730.)));
+    cx.update(|w, _| w.activate_window());
+    cx.run_until_parked();
+    for page in [7, 3] {
+        CONTROLS.set(Some(Vec::new()));
+        cx.update(|_, cx| {
+            home.update(cx, |h, cx| {
+                h.page = page;
+                cx.notify();
+            })
+        });
+        cx.run_until_parked();
+        assert!(CONTROLS.take().unwrap().len() > 1);
+    }
+    let viewport = bounds(cx, "home-page");
+    let form = painted_in(cx, viewport);
+    CONTROLS.set(Some(Vec::new()));
+    let animations = cx.update(|w, cx| w.simulate_next_frame(cx));
+    cx.run_until_parked();
+    assert!(animations > 0);
+    let repeats = CONTROLS.take().unwrap();
+    // The caption's Back button belongs to the window, not the form.
+    assert!(
+        repeats.iter().all(|(id, _)| id == "home-back"),
+        "{repeats:?}"
+    );
+    assert_eq!(form, painted_in(cx, viewport));
+    // A real edit to the same controller still needs a new layout.
+    CONTROLS.set(Some(Vec::new()));
+    cx.update(|_, cx| {
+        home.update(cx, |h, cx| {
+            h.general.appearance.compact = true;
+            cx.notify();
+        })
+    });
+    cx.run_until_parked();
+    assert!(CONTROLS.take().unwrap().len() > 1);
+    assert_ne!(form, surfaces(cx));
+}
+
+#[test]
+fn hovering_between_nav_items_does_not_lay_out_the_form() {
+    let mut app = TestAppContext::single();
+    app.update(|cx| {
+        input::bind(cx);
+        cx.set_reduce_motion(false);
+    });
+    let (home, cx) = app.add_window_view(sample);
+    cx.simulate_resize(size(px(1024.), px(730.)));
+    cx.update(|w, cx| {
+        w.activate_window();
+        home.update(cx, |h, cx| {
+            h.page = 3;
+            cx.notify();
+        });
+    });
+    cx.run_until_parked();
+    let items = ["nav-item-0", "nav-item-1", "nav-item-2"].map(|id| bounds(cx, id).center());
+    cx.simulate_mouse_move(items[0], None, Default::default());
+    cx.run_until_parked();
+    assert_eq!(cx.read(|cx| home.read(cx).pointed), Some(("nav", 0)));
+    CONTROLS.set(Some(Vec::new()));
+    for i in [1, 2, 0, 2, 1] {
+        cx.simulate_mouse_move(items[i], None, Default::default());
+        cx.run_until_parked();
+        assert_eq!(cx.read(|cx| home.read(cx).pointed), Some(("nav", i)));
+    }
+    let repeats = CONTROLS.take().unwrap();
+    assert!(
+        repeats.iter().all(|(id, _)| id == "home-back"),
+        "{repeats:?}"
+    );
+}
+
+#[test]
+fn reused_buttons_hit_the_current_page_and_open_a_fresh_draft() {
+    let mut app = TestAppContext::single();
+    app.update(|cx| {
+        input::bind(cx);
+        cx.set_reduce_motion(false);
+    });
+    let (home, cx) = app.add_window_view(sample);
+    cx.simulate_resize(size(px(1024.), px(730.)));
+    cx.update(|w, _| w.activate_window());
+    cx.run_until_parked();
+    for (page, tab) in [(6, 0), (0, FAVORITES_TAB)] {
+        cx.update(|_, cx| {
+            home.update(cx, |h, cx| {
+                h.page = page;
+                h.tab = tab;
+                cx.notify();
+            })
+        });
+        cx.run_until_parked();
+    }
+    let edit = bounds(cx, "edit-favorites");
+    for _ in 0..3 {
+        cx.update(|w, cx| w.simulate_next_frame(cx));
+        cx.run_until_parked();
+    }
+    cx.simulate_click(edit.center(), Default::default());
+    cx.run_until_parked();
+    assert!(cx.read(|cx| home.read(cx).favorite_draft.is_some()));
+    assert!(cx.debug_bounds("edit-favorites").is_none());
+}
+
+#[test]
 fn refresh_does_not_report_a_recording_error_or_a_proxy_command() {
     use highlighter_host::proxy::{Action, Status};
     for language in Language::ALL {
@@ -178,6 +292,13 @@ fn quick_actions_and_status_columns_stay_put_when_the_host_answers() {
 // unchanged, the large solid surfaces in the page must already be final.
 fn surfaces(cx: &mut VisualTestContext) -> Vec<(Bounds<gpui::ScaledPixels>, gpui::Hsla)> {
     let page = bounds(cx, "home-page");
+    painted_in(cx, page)
+}
+
+fn painted_in(
+    cx: &mut VisualTestContext,
+    page: Rect,
+) -> Vec<(Bounds<gpui::ScaledPixels>, gpui::Hsla)> {
     cx.update(|w, _| {
         let scale = w.scale_factor();
         let rect = page.scale(scale);

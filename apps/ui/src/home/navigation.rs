@@ -252,6 +252,7 @@ impl Home {
         &self, button: Stateful<Div>, id: (&'static str, usize), cx: &Context<Self>,
     ) -> Stateful<Div> {
         button.on_hover(cx.listener(move |this, inside: &bool, _, cx| {
+            let previous = this.pointed;
             if *inside {
                 this.pointed = Some(id);
             } else if this.pointed == Some(id) {
@@ -259,7 +260,13 @@ impl Home {
             } else {
                 return;
             }
-            cx.notify();
+            // Moving straight from a tile into the rail can deliver enter
+            // before leave. Clear that tile as well in that case.
+            if id.0 == "nav" && matches!(previous, None | Some(("nav", _))) {
+                this.regions.sidebar.update(cx, |_, cx| cx.notify());
+            } else {
+                cx.notify();
+            }
         }))
     }
 
@@ -290,6 +297,7 @@ impl Home {
                 Launch(cmd) => ("nav-tool", cmd),
                 Locate(Route(page, _), _) => ("nav-link", page),
             })
+            .debug_selector(move || format!("nav-item-{index}"))
             .role(Role::Button)
             .track_focus(&self.nav_focus[usize::from(self.current_route().settings())][index])
             .aria_label(accessible)

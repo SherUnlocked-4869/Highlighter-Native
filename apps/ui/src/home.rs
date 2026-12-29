@@ -117,6 +117,7 @@ use gpui::{Div, EntityInputHandler, KeyDownEvent, MouseButton, Stateful};
 use platform_win::selection::ToolbarSettings;
 const BATTERY_PAGE: usize = 12;
 mod navigation;
+mod regions;
 pub(crate) use navigation::sidebar_width as workspace_rail;
 use navigation::{Route, STARTUP_PAGE, PROXY_PAGE, DIAGNOSTICS_PAGE, TODO_PAGE};
 mod favorites;
@@ -231,6 +232,7 @@ struct Initial {
 }
 
 struct Home {
+    regions: regions::Regions,
     states: usize,
     settings_sync: refresh::SettingsSync,
     rail_model: chrome::RailModel,
@@ -677,6 +679,7 @@ impl Home {
         let Initial { general, folders, capture_form, double_copy, keep_shots, favorites, manual_selection } = initial;
         let quick_tab = if favorites.startup { FAVORITES_TAB } else { 0 };
         Self {
+            regions: regions::Regions::new(cx),
             states: 0,
             settings_sync: Default::default(),
             rail_model: chrome::RailModel::Idle,
@@ -1145,20 +1148,11 @@ impl Home {
     }
 }
 
-impl Render for Home {
-    fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        self.general.apply(w);
+impl Home {
+    fn page_content(&self, w: &Window, cx: &mut Context<Self>) -> gpui::AnyElement {
         let editing = self.editing_video(cx);
         let heading = tr(if editing { "录屏编辑器" } else { self.current_route().label() });
         let width: f32 = window_frame::breakpoint_width(w).into();
-        let rail_width = navigation::sidebar_width(width);
-        if self.drawer && (rail_width > 0. || editing) {
-            self.drawer = false;
-        }
-        let drawer = self.drawer;
-        let results = !drawer && !self.search.read(cx).query().trim().is_empty()
-            && !self.search.read(cx).composing() && self.search.focus_handle(cx).is_focused(w);
-        let surface = rgb(0xffffff);
         let mut page = div()
             .id(("page", self.page * 8 + self.tab))
             .debug_selector(|| "home-page".into())
@@ -1205,6 +1199,22 @@ impl Render for Home {
         } else {
             self.settings(cx)
         });
+        self.position_hit(page, cx)
+    }
+}
+
+impl Render for Home {
+    fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.general.apply(w);
+        let editing = self.editing_video(cx);
+        let rail_width = navigation::sidebar_width(window_frame::breakpoint_width(w).into());
+        if self.drawer && (rail_width > 0. || editing) {
+            self.drawer = false;
+        }
+        let drawer = self.drawer;
+        let results = !drawer && !self.search.read(cx).query().trim().is_empty()
+            && !self.search.read(cx).composing() && self.search.focus_handle(cx).is_focused(w);
+        let surface = rgb(0xffffff);
         let rail = self.settings_sync.status(self.states, self.message);
         if self.message.is_some() { self.receipt.clear(); }
         div()
@@ -1226,7 +1236,7 @@ impl Render for Home {
             .child(self.titlebar(rail_width == 0. && !editing, w, cx))
             .child(
                 div().flex().flex_1().min_h_0().w_full().when(!editing, |d| d.pb(px(6.)))
-                .when(!editing && rail_width > 0., |d| d.child(self.sidebar(rail_width, cx)))
+                .when(!editing && rail_width > 0., |d| d.child(self.regions.sidebar.clone()))
                 .child(div().debug_selector(|| "home-pane".into()).flex_1().min_w_0().h_full().flex().flex_col()
                     .bg(self.general.surface(0xf7f9fc))
                     .when(!editing, |d| d.mr(px(6.)).when(rail_width == 0., |d| d.ml(px(6.)))
@@ -1240,7 +1250,7 @@ impl Render for Home {
                     })
                     // Navigation already moves its indicator. Fading the page
                     // here would dim every card and label, including on return.
-                    .child(self.position_hit(page, cx))
+                    .child(self.regions.page())
                     .child(self.status_rail(w, cx))),
             )
             .children(self.receipt.view(w, cx).or_else(|| self.page_receipt(cx)?.view(w, cx)))
@@ -1253,7 +1263,7 @@ impl Render for Home {
                         cx.notify();
                     })))
                 .child(enter(self.drawer_trail.track(div().absolute().top(px(52.)).bottom_0().left_0().w(px(232.))
-                    .occlude().shadow_lg().bg(rgb(0xeef3f9)).child(self.sidebar(232., cx))),
+                    .occlude().shadow_lg().bg(rgb(0xeef3f9)).child(self.regions.sidebar.clone())),
                     "nav-drawer", Effect::Drawer))
             )
             .children(self.drawer_trail.exit(drawer, 90., rgb(0xeef3f9)))
