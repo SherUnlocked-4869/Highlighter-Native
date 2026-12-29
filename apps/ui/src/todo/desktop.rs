@@ -31,10 +31,7 @@ pub(crate) fn launch() {
         title,
         initial,
         minimum,
-        |cx| {
-            motion::refresh(cx);
-            input::bind(cx);
-        },
+        input::bind,
         move |w, cx| {
             palette::Palette::load(w);
             Page::create(surface, incoming, w, cx)

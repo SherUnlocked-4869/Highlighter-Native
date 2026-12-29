@@ -412,9 +412,12 @@ impl Page {
 
 impl Render for Page {
     fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let standalone = self.surface != Surface::Main;
+        if standalone {
+            palette::Palette::current(w);
+        }
         let c = colors();
         self.rows.prepare_links(&self.board, self.selected);
-        let standalone = self.surface != Surface::Main;
         let mut root = column()
             .id("todo")
             .track_focus(&self.focus)

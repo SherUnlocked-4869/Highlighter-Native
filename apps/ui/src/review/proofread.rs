@@ -47,7 +47,7 @@ pub(crate) fn launch() {
     {
         return;
     }
-    gpui_platform::application().run(move |cx: &mut App| {
+    window_frame::run(move |cx: &mut App| {
         input::bind(cx);
         let monitor = unsafe { MonitorFromRect(&rect, MONITOR_DEFAULTTONEAREST) };
         let Some(display) = cx

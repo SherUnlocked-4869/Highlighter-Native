@@ -215,8 +215,7 @@ fn main() {
     } else {
         None
     };
-    gpui_platform::application().run(move |cx: &mut App| {
-        motion::refresh(cx);
+    window_frame::run(move |cx: &mut App| {
         input::bind(cx);
         #[cfg(feature = "demo-workspace")]
         let open: fn(&mut App) -> gpui::Task<()> = if home {

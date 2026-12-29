@@ -157,7 +157,7 @@ fn present(hwnd: HWND) {
 }
 
 pub(super) fn launch() {
-    gpui_platform::application().run(move |cx: &mut App| {
+    window_frame::run(move |cx: &mut App| {
         input::bind(cx);
         let Some(display) = placement::display(cx) else {
             cx.quit();

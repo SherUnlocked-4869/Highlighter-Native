@@ -167,11 +167,6 @@ impl Answer {
     }
 
     pub(super) fn attach(w: &mut Window, cx: &mut Context<Self>) {
-        cx.observe_window_appearance(w, |this, w, cx| {
-            this.palette = Palette::load(w);
-            cx.notify();
-        })
-        .detach();
         cx.observe_window_bounds(w, |this, w, _| {
             let s = w.bounds().size;
             if !w.is_maximized()

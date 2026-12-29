@@ -56,6 +56,15 @@ pub(crate) fn custom_titlebar(title: &'static str) -> Option<TitlebarOptions> {
     })
 }
 
+/// Each UI process must have the contrast and animation policy before the
+/// first window is built. A parked tool may not receive activation until later.
+pub(crate) fn run(start: impl FnOnce(&mut gpui::App) + 'static) {
+    gpui_platform::application().run(move |cx| {
+        crate::motion::refresh(cx);
+        start(cx);
+    });
+}
+
 /// Standalone image tools acknowledge the host only after GPUI has opened
 /// and activated their window. Closing it also ends the tool process.
 pub(crate) fn run_tool<V: gpui::Render + 'static>(
@@ -67,7 +76,7 @@ pub(crate) fn run_tool<V: gpui::Render + 'static>(
     ready: impl FnOnce() -> std::io::Result<()> + 'static,
 ) {
     use gpui::{AppContext, Bounds, WindowBounds, WindowOptions, size};
-    gpui_platform::application().run(move |cx: &mut gpui::App| {
+    run(move |cx: &mut gpui::App| {
         init(cx);
         let Some(display) = home::display(cx) else {
             cx.quit();
@@ -160,6 +169,16 @@ pub(crate) fn install<T: 'static>(
     cx.observe_window_activation(w, |_, w, cx| {
         if w.is_window_active() {
             crate::motion::refresh(cx);
+        }
+    }).detach();
+    // GPUI also delivers the initial appearance after drawing the first scene.
+    // Only a real change needs to invalidate the palette and request a redraw.
+    let mut appearance = w.appearance();
+    cx.observe_window_appearance(w, move |_, w, cx| {
+        if appearance != w.appearance() {
+            appearance = w.appearance();
+            crate::palette::invalidate();
+            cx.notify();
         }
     }).detach();
     // Close the gap between process launch and message subscription.

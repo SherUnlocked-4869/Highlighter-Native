@@ -211,7 +211,7 @@ pub(super) fn launch() {
     {
         return;
     }
-    gpui_platform::application().run(move |cx: &mut App| {
+    window_frame::run(move |cx: &mut App| {
         input::bind(cx);
         let Some(options) = options(cx, rect, activate) else {
             cx.quit();
@@ -237,11 +237,6 @@ pub(super) fn launch() {
                             cx.notify();
                         });
                     }
-                })
-                .detach();
-                cx.observe_window_appearance(w, |_, w, cx| {
-                    Palette::load(w);
-                    cx.notify();
                 })
                 .detach();
                 cx.observe_window_activation(w, |view, w, cx| {

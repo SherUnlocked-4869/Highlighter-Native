@@ -82,7 +82,7 @@ pub(super) fn launch(restore: bool) {
         return;
     };
     let rect = start.rect;
-    gpui_platform::application().run(move |cx: &mut App| {
+    crate::window_frame::run(move |cx: &mut App| {
         input::bind(cx);
         cx.bind_keys([
             gpui::KeyBinding::new("ctrl-insert", input::Copy, Some("TextInput")),

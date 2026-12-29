@@ -280,7 +280,7 @@ pub(super) fn launch() {
     } else {
         None
     };
-    gpui_platform::application().run(move |cx: &mut App| {
+    crate::window_frame::run(move |cx: &mut App| {
         let probe =
             cfg!(feature = "input-probe") && std::env::args_os().any(|a| a == "--clipboard-probe");
         let media_probe = isolated_mode()
@@ -406,13 +406,6 @@ impl Panel {
             input.embedded_right_padding = Some(px(11.));
         });
         let nav = Navigation::new(search.focus_handle(cx), Palette::load(w), cx);
-        cx.observe_window_appearance(w, |this, w, cx| {
-            if !this.parked {
-                this.nav.palette = Palette::load(w);
-                cx.notify();
-            }
-        })
-        .detach();
         // Dynamic controls disappear after actions such as OCR completion,
         // removing the last row or leaving a preview. Restore a reachable stop.
         cx.on_focus_lost(w, |this, w, cx| {
