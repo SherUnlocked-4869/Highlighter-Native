@@ -137,6 +137,120 @@ fn click(cx: &mut VisualTestContext, id: &'static str) {
     cx.run_until_parked();
 }
 
+fn width_of(cx: &mut VisualTestContext, label: &'static str, font_size: f32) -> Pixels {
+    let text = tr(label);
+    let run = gpui::TextRun {
+        len: text.len(),
+        font: gpui::font("Segoe UI Variable Text"),
+        color: gpui::black(),
+        background_color: None,
+        underline: None,
+        strikethrough: None,
+    };
+    cx.update(|w, _| {
+        w.text_system()
+            .shape_line(text.into(), px(font_size), &[run], None)
+            .width
+    })
+}
+
+#[test]
+fn translated_filters_and_footer_fit_before_and_after_breakpoints() {
+    let mut issues = Vec::new();
+    for language in locale::Language::ALL {
+        locale::with_test_language(language, || {
+            let mut app = TestAppContext::single();
+            let (view, cx) = panel(&mut app, &["Synthetic item"], 380., 420.);
+            for compact in [false, true] {
+                cx.update(|w, cx| {
+                    view.update(cx, |v, cx| {
+                        if compact {
+                            v.history.pin(v.selected.unwrap());
+                        }
+                        Palette::preview(
+                            highlighter_host::settings::Appearance {
+                                compact,
+                                radius: 8,
+                                accent: 0x155fb0,
+                                theme: if compact { 2 } else { 1 },
+                            },
+                            w,
+                        );
+                        cx.notify();
+                    })
+                });
+                for width in [
+                    380., 431., 432., 471., 472., 499., 500., 519., 520., 550., 551., 552., 620.,
+                    647., 648., 800.,
+                ] {
+                    cx.simulate_resize(size(px(width), px(420.)));
+                    cx.run_until_parked();
+                    let footer = bounds(cx, "clip-actions");
+                    let todo = bounds(cx, "clip-Todo");
+                    assert!(footer.contains(&todo.center()));
+                    let mut measured = vec![("clip-Todo", todo)];
+                    for (id, label, fs, border) in [
+                        ("clip-Category", "全部", 12., 22.),
+                        ("clip-chip-文本", "文本", 12., 22.),
+                        ("clip-chip-链接", "链接", 12., 22.),
+                        ("clip-chip-图片", "图片", 12., 22.),
+                        ("clip-chip-文件", "文件", 12., 22.),
+                        (
+                            "clip-Pinned",
+                            locale::pick("置顶", "Pinned", "置頂"),
+                            12.,
+                            34.,
+                        ),
+                        ("clip-Copy", "复制", 12.5, 0.),
+                        ("clip-Paste", "粘贴", 12.5, 0.),
+                        ("clip-Preview", "查看全文", 12.5, 0.),
+                        (
+                            "clip-Pin",
+                            if compact { "取消置顶" } else { "置顶" },
+                            12.5,
+                            0.,
+                        ),
+                        ("clip-Remove", "删除", 12.5, 0.),
+                        ("clip-Clear", "清空普通记录", 10.5, 16.),
+                    ] {
+                        let rect = cx
+                            .debug_bounds(id)
+                            .unwrap_or_else(|| panic!("missing {id}"));
+                        for (other, area) in &measured {
+                            let overlap = rect.intersect(area);
+                            if overlap.size.width > px(1.) && overlap.size.height > px(1.) {
+                                issues.push(format!("{language:?} {width} {id} overlaps {other}"));
+                            }
+                        }
+                        measured.push((id, rect));
+                        if rect.right() > px(width)
+                            || rect.left() < px(0.)
+                            || rect.bottom() > px(420.)
+                        {
+                            issues.push(format!("{language:?} {width} {id} outside {rect:?}"));
+                        }
+                        let insets = if border == 0. {
+                            if width < 432. { 12. } else { 20. }
+                        } else if fs == 12. && width < 432. {
+                            border - 8.
+                        } else {
+                            border
+                        };
+                        let expected = width_of(cx, label, fs) + px(insets);
+                        if rect.size.width + px(1.) < expected {
+                            issues.push(format!(
+                                "{language:?} {width} {id} {:?} need {expected:?}",
+                                rect.size.width
+                            ));
+                        }
+                    }
+                }
+            }
+        });
+    }
+    assert!(issues.is_empty(), "{}", issues.join("\n"));
+}
+
 fn compare(view: &Entity<Panel>, cx: &mut VisualTestContext) {
     // Stop::Todo has a different action outside the merge selection screen.
     cx.update(|_, cx| {
@@ -378,6 +492,46 @@ fn a_millisecond_conversion_keeps_the_first_line_visible_at_minimum_size() {
 }
 
 #[test]
+fn recent_button_and_keyboard_reconcile_the_same_item_without_resizing_or_copying() {
+    for language in locale::Language::ALL {
+        locale::with_test_language(language, || {
+            for keyboard in [false, true] {
+                let mut app = TestAppContext::single();
+                let (view, cx) = panel(&mut app, &["first", "second"], 380., 420.);
+                key(cx, "down");
+                let before = cx.read(|cx| view.read(cx).list.viewport_bounds());
+                let refresh = bounds(cx, "clip-Refresh");
+                let id = cx.update(|_, cx| {
+                    view.update(cx, |p, cx| {
+                        let id = p.history.add("arrival".to_owned()).unwrap();
+                        p.rebuild(Change::Background(id), cx);
+                        id
+                    })
+                });
+                cx.run_until_parked();
+                assert_eq!(before, cx.read(|cx| view.read(cx).list.viewport_bounds()));
+                assert_eq!(refresh, bounds(cx, "clip-Refresh"));
+                let recent = bounds(cx, "clip-Recent");
+                let status = bounds(cx, "clipboard-status");
+                assert!(recent.left() >= status.right() && recent.right() <= refresh.left());
+                if keyboard {
+                    key(cx, "ctrl-j");
+                } else {
+                    click(cx, "clip-Recent");
+                }
+                cx.update(|w, cx| {
+                    let p = view.read(cx);
+                    assert_eq!(p.recent, None);
+                    assert_eq!(p.selected, Some(id));
+                    assert_eq!(p.nav.focused(w), Some(Stop::History));
+                });
+                assert_eq!(clipboard(cx), SENTINEL);
+            }
+        });
+    }
+}
+
+#[test]
 fn unrelated_arrival_disarms_the_press_but_preserves_the_selected_value() {
     let mut app = TestAppContext::single();
     let (view, cx) = panel(&mut app, &["1798741800123"], 380., 420.);
@@ -385,6 +539,8 @@ fn unrelated_arrival_disarms_the_press_but_preserves_the_selected_value() {
     click(cx, "clip-Moment");
     click(cx, "clip-UnixMillis");
     let at = bounds(cx, "clip-MomentCopy").center();
+    let before = cx.read(|cx| view.read(cx).list.viewport_bounds());
+    let refresh = bounds(cx, "clip-Refresh");
     cx.simulate_mouse_down(at, MouseButton::Left, Default::default());
     cx.update(|_, cx| {
         view.update(cx, |p, cx| {
@@ -401,6 +557,9 @@ fn unrelated_arrival_disarms_the_press_but_preserves_the_selected_value() {
         assert_eq!(p.selected_text().as_deref(), Some("1798741800123"));
     });
     assert_eq!(clipboard(cx), SENTINEL);
+    bounds(cx, "clip-Recent");
+    assert_eq!(bounds(cx, "clip-Refresh"), refresh);
+    assert_eq!(cx.read(|cx| view.read(cx).list.viewport_bounds()), before);
     check_source_line(&view, cx);
     click(cx, "clip-MomentCopy");
     assert_eq!(clipboard(cx), "2027-01-01 周五 02:30:00.123 +08:00");

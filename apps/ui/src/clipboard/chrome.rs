@@ -10,11 +10,11 @@ fn chip(
 ) -> Stateful<Div> {
     div()
         .id((if pinned { "pinned" } else { label }, revision))
+        .debug_selector(|| format!("clip-chip-{label}"))
         .role(if pinned { Role::Button } else { Role::Tab })
         .aria_label(tr(label))
         .rounded_full()
         .h(px(28.))
-        .px(px(10.))
         .text_size(px(12.))
         .whitespace_nowrap()
         .cursor_pointer()
@@ -176,6 +176,21 @@ impl Panel {
             p.muted
         };
         let rail = panel_chrome::status(p, "clipboard-status", indicator, status)
+            // A background arrival must not push the history or a selected
+            // preview down. Keep the existing refresh and repair targets fixed.
+            .when_some(self.recent.filter(|_| !reviewing), |rail, id| {
+                let hint = locale::pick("转到新记录 · Ctrl+J", "Go to new item · Ctrl+J", "前往新記錄 · Ctrl+J");
+                rail.child(self.nav.button(
+                    Stop::Recent, ("recent", revision), locale::pick("新记录", "New", "新記錄"), true,
+                ).flex_none().h(px(25.)).px(px(8.)).text_size(px(12.))
+                    .aria_label(hint).aria_keyshortcuts("Control+J")
+                    .tooltip(move |_, cx| cx.new(|_| panel_chrome::Tooltip(hint.into())).into())
+                    .on_click(cx.listener(move |this, _, w, cx| {
+                        if this.intent == revision && this.recent == Some(id) {
+                            this.jump_to_recent(w, cx);
+                        }
+                    })))
+            })
             .when(!reviewing && retry, |rail| {
                 let label = if self.repairing {
                     locale::pick("重试中…", "Retrying…", "重試中…")
@@ -269,6 +284,7 @@ impl Panel {
                     .child("\u{e721}"),
             )
             .child(div().flex_1().min_w_0().child(self.search.clone()));
+        let chip_inset = px(if window_frame::breakpoint_width(w) < px(432.) { 6. } else { 10. });
         let chips = div()
             .id("clip-categories")
             .role(Role::TabList)
@@ -283,6 +299,7 @@ impl Panel {
                 let active = self.category == category;
                 let count = self.counts[i];
                 chip(p, name, revision, active, false)
+                    .px(chip_inset)
                     .aria_selected(active)
                     .aria_position_in_set(i + 1)
                     .aria_size_of_set(Category::TABS.len())
@@ -301,6 +318,7 @@ impl Panel {
             .child(
                 self.nav
                     .track(Stop::Pinned, chip(p, locale::pick("置顶", "Pinned", "置頂"), revision, active, true))
+                    .px(chip_inset)
                     .aria_toggled(if active {
                         Toggled::True
                     } else {
@@ -318,29 +336,6 @@ impl Panel {
             .child(rail)
             .child(self.scope_bar(search, cx))
             .child(chips)
-            .when_some(self.recent, |v, id| {
-                v.child(
-                    self.nav
-                        .button(
-                            Stop::Recent,
-                            ("recent", revision),
-                            "有新记录，点击刷新",
-                            true,
-                        )
-                        .mx(px(14.))
-                        .mb(px(6.))
-                        .aria_keyshortcuts("Control+J")
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            if this.intent == revision
-                                && this.recent == Some(id)
-                                && this.search_ready(cx)
-                                && !this.publishing
-                            {
-                                this.refresh(None, cx);
-                            }
-                        })),
-                )
-            })
     }
 
     pub(super) fn footer(
@@ -357,14 +352,24 @@ impl Panel {
         if self.cleanup.reviewing() {
             return self.cleanup_footer(w, cx);
         }
-        let (mut footer, padding) = panel_chrome::footer(p, w);
+        let (footer, padding) = panel_chrome::footer(p, w);
+        // Keep the row count independent of selection, pin and loading state.
+        // The English labels include "Full text" and "Clear unpinned".
+        let width = window_frame::breakpoint_width(w);
+        let stacked = width < px(locale::pick(472., 552., 472.));
+        let compact_task = !stacked && width < px(locale::pick(520., 648., 520.));
+        let group = || div().flex().flex_none().items_center()
+            .gap(px(if width < px(432.) { 4. } else { 7. }))
+            .when(stacked, |row| row.w_full());
+        let mut primary = group();
+        let mut manage = group();
         if let Some(copy) = self.copy_action(false) {
             let action = copy.row;
             let image = self
                 .history
                 .get(action.id)
                 .is_some_and(|v| v.thumbnail.is_some());
-            footer = footer
+            primary = primary
                 .child(self.copy_button(copy, false, cx).px(padding))
                 .child(self.copy_button(copy, true, cx).px(padding))
                 .when(!image || self.preview, |v| {
@@ -383,8 +388,8 @@ impl Panel {
                 })
                 .when(!self.preview && self.history.get(action.id)
                     .is_some_and(|item| matches!(item.kind(),Category::Text|Category::Link)),
-                    |d|d.child(self.task_button(action,window_frame::breakpoint_width(w)<px(500.),cx)))
-                .child(div().flex_1())
+                    |d| d.child(self.task_button(action, compact_task, cx)));
+            manage = manage
                 .child(
                     self.nav
                         .button(
@@ -419,38 +424,42 @@ impl Panel {
                     .opacity(0.5)
                     .cursor_default()
             };
-            footer = footer
+            primary = primary
                 .child(disabled("copy", "复制"))
-                .child(disabled("paste", "粘贴"))
-                .child(div().flex_1())
+                .child(disabled("paste", "粘贴"));
+            manage = manage
                 .child(disabled("pin", "置顶"))
                 .child(disabled("delete", "删除"));
         }
-        footer.child(
-            quiet(
-                p,
-                self.nav.button(
-                    Stop::Clear,
-                    ("clear", revision),
-                    if self.filtered() {
-                        locale::pick("清理筛选项", "Clear matches", "清理篩選項")
-                    } else if self.confirming {
-                        "确认清空"
-                    } else {
-                        "清空普通记录"
-                    },
-                    false,
-                ),
-            )
-            .text_size(px(10.5))
-            .aria_keyshortcuts("Control+Shift+Delete")
-            .tooltip(|_, cx| cx.new(|_| Hint("Ctrl+Shift+Delete")).into())
-            .px(px(7.))
-            .on_click(cx.listener(move |this, _, _, cx| {
-                if revision == this.intent && this.history.len() > 0 {
-                    this.clear(cx);
-                }
-            })),
-        )
+        let clear_label = if self.filtered() {
+            locale::pick("清理筛选项", "Clear matches", "清理篩選項")
+        } else if self.confirming {
+            "确认清空"
+        } else {
+            "清空普通记录"
+        };
+        let clear = button(p, ("clear", revision), clear_label, false);
+        let clear = if self.history.len() == 0 {
+            clear.opacity(0.5).cursor_default()
+        } else {
+            let hint = format!("{} · Ctrl+Shift+Delete", tr(clear_label));
+            self.nav.track(Stop::Clear, clear)
+                .aria_keyshortcuts("Control+Shift+Delete")
+                .tooltip(move |_, cx| cx.new(|_| panel_chrome::Tooltip(hint.clone().into())).into())
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    if revision == this.intent && this.history.len() > 0 {
+                        this.clear(cx);
+                    }
+                }))
+        };
+        let manage = manage
+            .when(stacked, |d| d.child(div().flex_1()))
+            .child(quiet(p, clear).text_size(px(10.5)).px(px(7.)));
+        footer.debug_selector(|| "clip-actions".into())
+            .when(stacked, |d| d.flex_col().justify_center().gap(px(5.))
+                .h(px(if p.compact { 73. } else { 81. })))
+            .child(primary)
+            .when(!stacked, |d| d.child(div().flex_1()))
+            .child(manage)
     }
 }
