@@ -186,3 +186,32 @@ fn scrolling_capture_panel_uses_the_application_palette_and_shared_icons() {
         });
     }
 }
+
+#[test]
+fn a_full_bleed_preview_cannot_overpaint_the_rounded_controller_frame() {
+    let mut s = sample(ToolbarTheme::default(), true);
+    s.seam = None;
+    s.preview = Some(Preview {
+        width: 752,
+        height: 512,
+        bgra: [0xfa, 0x70, 0x23, 0xff].repeat(752 * 512),
+    });
+    let cache = PanelBuffer::default();
+    for dpi in [96, 120, 144, 192] {
+        let d = Dpi(dpi);
+        let r = d.bounds(FRAME);
+        let (image, _) = unsafe { MemoryBitmap::dib32(null_mut(), r.right, r.bottom) }.unwrap();
+        draw(image.dc(), d, r, &s, &cache);
+        let dest = d.bounds(rect(21, 63, 378, 258));
+        let get = |x, y| unsafe { GetPixel(image.dc(), x, y) };
+        assert_eq!(
+            get((dest.left + dest.right) / 2, (dest.top + dest.bottom) / 2),
+            0xfa7023
+        );
+        for x in [dest.left + 1, dest.right - 2] {
+            for y in [dest.top + 1, dest.bottom - 2] {
+                assert_eq!(get(x, y), color(s.theme.tones.surface));
+            }
+        }
+    }
+}

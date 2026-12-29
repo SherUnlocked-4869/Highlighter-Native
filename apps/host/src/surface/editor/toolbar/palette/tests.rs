@@ -225,3 +225,28 @@ fn click_drag_confirm_and_dismiss_stay_inside_the_popup() {
     assert!(!c.editor.palette_double_click(WM_LBUTTONDOWN));
     assert!(!c.editor.palette_double_click(WM_LBUTTONDBLCLK));
 }
+
+#[test]
+fn palette_frame_keeps_the_gradient_inside_the_popup_in_both_themes() {
+    use platform_win::appearance::{Tones, ToolbarTheme};
+    let c = canvas(1366, 768, 120);
+    for (dpi, dark) in [(96, false), (120, true)] {
+        let mut panel = Panel::new(&c).unwrap();
+        let w = (W * dpi + 48) / 96;
+        let h = (H * w + W / 2) / W;
+        panel.layout = Layout(Area { x: 6, y: 6, w, h });
+        panel.hsv = Hsv {
+            h: 0.595,
+            s: 0.8,
+            v: 0.72,
+        };
+        let theme = ToolbarTheme::new(Tones::resolve(dark, 0x166ab8), 12, false);
+        crate::surface::paint_sample(&format!("palette-{dpi}"), w + 12, h + 12, |dc| {
+            let outside = unsafe { GetPixel(dc, 0, 0) };
+            panel.paint(dc, &theme);
+            for p in [(5, 6), (w + 6, h + 6), (w + 6, 6), (6, h + 6)] {
+                assert_eq!(unsafe { GetPixel(dc, p.0, p.1) }, outside);
+            }
+        });
+    }
+}

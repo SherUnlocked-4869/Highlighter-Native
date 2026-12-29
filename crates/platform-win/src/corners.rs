@@ -53,6 +53,16 @@ impl Corner {
         Self { body, covered }
     }
 
+    /// Overlay for the area outside an already painted, rectangular image.
+    /// Leave interior samples transparent and cover only the edge and matte.
+    pub fn outside(self, matte: u32, edge: u32) -> u32 {
+        Self {
+            body: COUNT - self.covered,
+            covered: COUNT - self.body,
+        }
+        .pixel(matte, edge)
+    }
+
     /// The outline and fill share one coverage calculation. Set them equal
     /// for an unbordered shape or for a pixel in a color gradient.
     pub fn pixel(self, fill: u32, edge: u32) -> u32 {

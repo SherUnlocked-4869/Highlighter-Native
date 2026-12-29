@@ -171,7 +171,15 @@ impl Paint {
             );
             return;
         };
-        let dest = self.dpi.bounds(rect(22, 64, 376, 256));
+        // The preview frame has a one-physical-pixel edge. Finish the
+        // rectangular stretch with the exact inverse corner coverage, so a
+        // full-width image or a seam cannot square off the painted frame.
+        let mut dest = self.dpi.bounds(frame);
+        unsafe {
+            InflateRect(&mut dest, -1, -1);
+            SetDCBrushColor(self.dc, color(t.canvas));
+            FillRect(self.dc, &dest, GetStockObject(DC_BRUSH));
+        }
         let scale = (f64::from(dest.right - dest.left) / f64::from(p.width))
             .min(f64::from(dest.bottom - dest.top) / f64::from(p.height))
             .min(f64::from(self.dpi.0) / 96.);
@@ -233,6 +241,8 @@ impl Paint {
                 FillRect(self.dc, &line, GetStockObject(DC_BRUSH));
             }
         }
+        let diameter = self.dpi.px(self.theme.radius.min(9) * 2) - 2;
+        crate::chrome::finish_image(self.dc, dest, color(t.surface), color(t.divider), diameter);
     }
 
     pub(super) fn draw(&self, s: &State, focus: Option<i32>) {

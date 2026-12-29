@@ -35,12 +35,18 @@ struct Key {
     diameter: i32,
     fill: u32,
     edge: u32,
+    outside: bool,
 }
 
 impl Key {
     fn pixel(self, x: i32, y: i32) -> u32 {
-        platform_win::corners::Corner::at(self.diameter, x, y)
-            .pixel(colorref(self.fill), colorref(self.edge))
+        use platform_win::corners::Corner;
+        let (fill, edge) = (colorref(self.fill), colorref(self.edge));
+        if self.outside {
+            Corner::at(self.diameter + 2, x + 1, y + 1).outside(fill, edge)
+        } else {
+            Corner::at(self.diameter, x, y).pixel(fill, edge)
+        }
     }
 }
 
@@ -103,6 +109,25 @@ thread_local! {
     static CORNERS: RefCell<Option<Atlas>> = const { RefCell::new(None) };
 }
 
+/// Finish a stretched color field or thumbnail without touching any interior
+/// samples. r is the content rect immediately inside its one-pixel border.
+pub(crate) fn finish_image(dc: HDC, r: RECT, matte: u32, edge: u32, diameter: i32) {
+    let limit = (r.right - r.left).min(r.bottom - r.top);
+    let diameter = diameter.min(limit / 2 * 2);
+    if (2..=126).contains(&diameter) && unsafe { RectVisible(dc, &r) } != 0 {
+        blend_corners(
+            dc,
+            r,
+            Key {
+                diameter,
+                fill: matte,
+                edge,
+                outside: true,
+            },
+        );
+    }
+}
+
 fn paint(dc: HDC, r: RECT, fill: u32, edge: u32, diameter: i32) -> bool {
     let limit = (r.right - r.left).min(r.bottom - r.top);
     let diameter = diameter.min(limit / 2 * 2);
@@ -113,62 +138,75 @@ fn paint(dc: HDC, r: RECT, fill: u32, edge: u32, diameter: i32) -> bool {
         return true;
     }
     let side = (diameter + 1) / 2;
-    let size = 2 * side as usize;
-    let blit = CORNERS.with_borrow_mut(|cache| {
-        if cache.as_ref().is_none_or(|atlas| atlas.stride < size) {
-            *cache = Atlas::new(dc, size);
-        }
-        let atlas = cache.as_mut()?;
-        let row = atlas.row(
-            Key {
-                diameter,
-                fill,
-                edge,
-            },
-            size,
-        )?;
-        let blend = BLENDFUNCTION {
-            BlendOp: 0,
-            BlendFlags: 0,
-            SourceConstantAlpha: 255,
-            AlphaFormat: 1,
-        };
-        for (x, u) in [(r.left, 0), (r.right - side, side)] {
-            for (y, v) in [(r.top, 0), (r.bottom - side, side)] {
-                let corner = RECT {
-                    left: x,
-                    top: y,
-                    right: x + side,
-                    bottom: y + side,
-                };
-                if unsafe { RectVisible(dc, &corner) } == 0 {
-                    continue;
-                }
-                if unsafe {
-                    AlphaBlend(
-                        dc,
-                        x,
-                        y,
-                        side,
-                        side,
-                        atlas.bitmap.dc(),
-                        u,
-                        row + v,
-                        side,
-                        side,
-                        blend,
-                    )
-                } == 0
-                {
-                    return None;
-                }
-            }
-        }
-        Some(())
-    });
-    if blit.is_none() {
+    if !blend_corners(
+        dc,
+        r,
+        Key {
+            diameter,
+            fill,
+            edge,
+            outside: false,
+        },
+    ) {
         return false;
     }
+    straight_edges(dc, r, side, fill, edge);
+    true
+}
+
+fn blend_corners(dc: HDC, r: RECT, key: Key) -> bool {
+    let side = (key.diameter + 1) / 2;
+    let size = 2 * side as usize;
+    CORNERS
+        .with_borrow_mut(|cache| {
+            if cache.as_ref().is_none_or(|atlas| atlas.stride < size) {
+                *cache = Atlas::new(dc, size);
+            }
+            let atlas = cache.as_mut()?;
+            let row = atlas.row(key, size)?;
+            let blend = BLENDFUNCTION {
+                BlendOp: 0,
+                BlendFlags: 0,
+                SourceConstantAlpha: 255,
+                AlphaFormat: 1,
+            };
+            for (x, u) in [(r.left, 0), (r.right - side, side)] {
+                for (y, v) in [(r.top, 0), (r.bottom - side, side)] {
+                    let corner = RECT {
+                        left: x,
+                        top: y,
+                        right: x + side,
+                        bottom: y + side,
+                    };
+                    if unsafe { RectVisible(dc, &corner) } == 0 {
+                        continue;
+                    }
+                    if unsafe {
+                        AlphaBlend(
+                            dc,
+                            x,
+                            y,
+                            side,
+                            side,
+                            atlas.bitmap.dc(),
+                            u,
+                            row + v,
+                            side,
+                            side,
+                            blend,
+                        )
+                    } == 0
+                    {
+                        return None;
+                    }
+                }
+            }
+            Some(())
+        })
+        .is_some()
+}
+
+fn straight_edges(dc: HDC, r: RECT, side: i32, fill: u32, edge: u32) {
     let span = |left, top, right, bottom| {
         if left < right && top < bottom {
             unsafe {
@@ -203,5 +241,4 @@ fn paint(dc: HDC, r: RECT, fill: u32, edge: u32, diameter: i32) -> bool {
             SetDCBrushColor(dc, fill);
         }
     }
-    true
 }

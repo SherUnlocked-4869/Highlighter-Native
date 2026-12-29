@@ -3,7 +3,10 @@ use platform_win::appearance::{ToolbarTheme, colorref};
 
 // Draw into the editor's existing clipped back buffer. Both the hit targets
 // and thumb positions use the same physical endpoints at fractional DPI.
-fn gradient(dc: HDC, r: RECT, pixels: &[u32], radius: i32) {
+fn gradient(dc: HDC, r: RECT, pixels: &[u32], diameter: i32, matte: u32, edge: u32) {
+    if unsafe { RectVisible(dc, &r) } == 0 {
+        return;
+    }
     let height = pixels.len() as i32 / spectrum::WIDTH;
     let info = BITMAPINFO {
         bmiHeader: BITMAPINFOHEADER {
@@ -18,10 +21,8 @@ fn gradient(dc: HDC, r: RECT, pixels: &[u32], radius: i32) {
     };
     unsafe {
         let saved = SaveDC(dc);
-        if saved != 0 && BeginPath(dc) != 0 {
-            RoundRect(dc, r.left, r.top, r.right + 1, r.bottom + 1, radius, radius);
-            EndPath(dc);
-            SelectClipPath(dc, RGN_AND);
+        if saved == 0 {
+            return;
         }
         SetStretchBltMode(dc, COLORONCOLOR);
         StretchDIBits(
@@ -39,9 +40,8 @@ fn gradient(dc: HDC, r: RECT, pixels: &[u32], radius: i32) {
             DIB_RGB_COLORS,
             SRCCOPY,
         );
-        if saved != 0 {
-            RestoreDC(dc, saved);
-        }
+        RestoreDC(dc, saved);
+        crate::chrome::finish_image(dc, r, matte, edge, diameter);
     }
 }
 
@@ -197,8 +197,22 @@ impl Panel {
             // White and black are both part of the spectrum. Keep its
             // perimeter visible without covering the selectable endpoints.
             let edge = colorref(theme.tones.divider);
-            round(dc, inset(field, -1), edge, edge, diameter + 2);
-            gradient(dc, field, self.spectrum.field(self.hsv.h), diameter);
+            let surface = colorref(theme.tones.surface);
+            round(
+                dc,
+                inset(field, -1),
+                edge,
+                edge,
+                if diameter == 0 { 0 } else { diameter + 2 },
+            );
+            gradient(
+                dc,
+                field,
+                self.spectrum.field(self.hsv.h),
+                diameter,
+                surface,
+                edge,
+            );
             thumb(
                 dc,
                 field,
@@ -208,7 +222,14 @@ impl Panel {
                 self.hsv.color(),
             );
             let hue = l.rect(12, 193, spectrum::WIDTH, 12);
-            gradient(dc, hue, self.spectrum.strip(), diameter);
+            gradient(
+                dc,
+                hue,
+                self.spectrum.strip(),
+                diameter.min(hue.bottom - hue.top - 2),
+                surface,
+                surface,
+            );
             thumb(
                 dc,
                 hue,
@@ -224,6 +245,57 @@ impl Panel {
             );
             self.footer(dc, theme);
             RestoreDC(dc, saved);
+        }
+    }
+}
+
+#[test]
+fn color_fields_blend_only_the_four_corners_and_keep_selectable_endpoints() {
+    use platform_win::MemoryBitmap;
+    for dpi in [96, 120, 144, 192] {
+        let px = |v| (v * dpi + 48) / 96;
+        for hue in [false, true] {
+            let mut s = Spectrum::default();
+            let pixels = if hue { s.strip() } else { s.field(0.57) };
+            let w = px(spectrum::WIDTH);
+            let h = px(if hue { 12 } else { spectrum::HEIGHT });
+            let r = RECT {
+                right: w,
+                bottom: h,
+                ..Default::default()
+            };
+            let diameter = px(12).min(h - 2);
+            let side = (diameter + 1) / 2;
+            let new = || unsafe { MemoryBitmap::dib32(null_mut(), w, h) }.unwrap();
+            let (base, a) = new();
+            let (covered, b) = new();
+            let matte = colorref(0xfbfbfb);
+            let edge = colorref(if hue { 0xfbfbfb } else { 0x999999 });
+            gradient(base.dc(), r, pixels, 0, matte, edge);
+            gradient(covered.dc(), r, pixels, diameter, matte, edge);
+            let len = (w * h) as usize;
+            let mut mixed = 0;
+            unsafe {
+                assert_ne!(GdiFlush(), 0);
+                let a = std::slice::from_raw_parts(a, len);
+                let b = std::slice::from_raw_parts(b, len);
+                for (i, (&before, &after)) in a.iter().zip(b).enumerate() {
+                    let (x, y) = (i as i32 % w, i as i32 / w);
+                    let corner = x.min(w - x - 1) < side && y.min(h - y - 1) < side;
+                    let (before, after) = (before & 0xffffff, after & 0xffffff);
+                    if !corner {
+                        assert_eq!(before, after, "{dpi} {hue} {x},{y}");
+                    } else if after != before && after != colorref(matte) && after != colorref(edge)
+                    {
+                        mixed += 1;
+                    }
+                }
+                assert!(mixed >= 8, "{dpi} {hue} {mixed}");
+                // The axes include both exact ends, also on the short hue strip.
+                for (x, y) in [(0, h / 2), (w - 1, h / 2), (w / 2, 0), (w / 2, h - 1)] {
+                    assert_eq!(GetPixel(base.dc(), x, y), GetPixel(covered.dc(), x, y));
+                }
+            }
         }
     }
 }
