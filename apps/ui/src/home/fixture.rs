@@ -223,15 +223,20 @@ fn search_hides_stale_hits_during_composition_and_resets_only_on_commit() {
 
 #[test]
 fn every_page_fits_between_caption_navigation_and_status() {
-    let mut issues = std::collections::BTreeSet::new();
-    for language in Language::ALL {
-        with_test_language(language, || check_pages(language, &mut issues));
+    for (theme, contrast) in [(1, false), (2, false), (1, true), (2, true)] {
+        let mut issues = std::collections::BTreeSet::new();
+        let colors = contrast.then(|| crate::tones::Tones::sample_contrast(theme == 2));
+        crate::tones::with_sample_colors(colors, || {
+            for language in Language::ALL {
+                with_test_language(language, || check_pages(language, theme, &mut issues));
+            }
+        });
+        assert!(
+            issues.is_empty(),
+            "theme={theme}, contrast={contrast}\n{}",
+            issues.into_iter().collect::<Vec<_>>().join("\n")
+        );
     }
-    assert!(
-        issues.is_empty(),
-        "{}",
-        issues.into_iter().collect::<Vec<_>>().join("\n")
-    );
 }
 
 #[test]
@@ -270,7 +275,7 @@ fn a_long_model_name_never_hides_the_ocr_or_shortcut_status() {
     }
 }
 
-fn check_pages(language: Language, issues: &mut std::collections::BTreeSet<String>) {
+fn check_pages(language: Language, theme: u32, issues: &mut std::collections::BTreeSet<String>) {
     #[derive(Clone, Copy)]
     enum State {
         Default,
@@ -356,16 +361,19 @@ fn check_pages(language: Language, issues: &mut std::collections::BTreeSet<Strin
                             });
                         }
                         home.general.appearance.compact = compact;
-                        home.general.appearance.theme = if home.general.appearance.compact {
-                            2
-                        } else {
-                            1
-                        };
+                        home.general.appearance.theme = theme;
                         cx.notify();
                     })
                 });
                 cx.run_until_parked();
                 let controls = CONTROLS.take().unwrap();
+                assert_eq!(general::is_dark(), theme == 2);
+                assert_eq!(general::compact(), compact);
+                let tones = general::colors();
+                assert_eq!(tones.dark_caption().is_none(), crate::tones::high_contrast());
+                assert_eq!(rgb(0xffffff), gpui::rgb(tones.surface));
+                assert_eq!(rgb(0x637486), gpui::rgb(tones.secondary));
+                assert_eq!(rgb(0xb42318), gpui::rgb(tones.danger));
                 if page == 11 {
                     let expected = match state {
                         State::Recording(record::PHASE_STOPPING) => "record-stopping",

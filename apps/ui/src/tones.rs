@@ -14,6 +14,16 @@ pub(crate) fn use_system_colors(active: bool) {
     SYSTEM.set(active.then(Tones::system));
 }
 
+#[cfg(all(test, todo_view_tests))]
+pub(crate) fn with_sample_colors<T>(colors: Option<Tones>, run: impl FnOnce() -> T) -> T {
+    struct Restore(Option<Tones>);
+    impl Drop for Restore {
+        fn drop(&mut self) { SYSTEM.set(self.0); }
+    }
+    let _restore = Restore(SYSTEM.replace(colors));
+    run()
+}
+
 pub(crate) fn resolve(dark: bool, accent: u32) -> Tones {
     SYSTEM.get().unwrap_or_else(|| Tones::resolve(dark, accent))
 }

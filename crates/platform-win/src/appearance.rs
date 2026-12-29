@@ -108,6 +108,16 @@ pub struct Tones {
 }
 
 impl Tones {
+    /// Exercise the system-color path without reading the desktop's palette.
+    #[cfg(feature = "ui-test-fixtures")]
+    pub fn sample_contrast(dark: bool) -> Self {
+        if dark {
+            Self::from_system(0x000000, 0xffffff, 0xffff00, 0x000000, 0x999999)
+        } else {
+            Self::from_system(0xffffff, 0x000000, 0x000080, 0xffffff, 0x606060)
+        }
+    }
+
     pub fn system() -> Self {
         let color = |index| colorref(unsafe { GetSysColor(index) });
         Self::from_system(
