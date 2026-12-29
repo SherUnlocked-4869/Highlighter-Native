@@ -91,27 +91,7 @@ impl Canvas<'_> {
     }
 
     fn alpha(&mut self, radius: usize) {
-        let height = self.pixels.len() / self.width;
-        for pixel in &mut *self.pixels {
-            *pixel |= 0xff000000;
-        }
-        for y in 0..radius {
-            let dy = (radius - y) as f32 - 0.5;
-            for x in 0..radius {
-                let dx = (radius - x) as f32 - 0.5;
-                let opacity = (radius as f32 + 0.5 - (dx * dx + dy * dy).sqrt()).clamp(0., 1.);
-                let a = (opacity * 255. + 0.5) as u32;
-                if a == 255 {
-                    break;
-                }
-                for row in [y, height - 1 - y] {
-                    for col in [x, self.width - 1 - x] {
-                        let pixel = &mut self.pixels[row * self.width + col];
-                        *pixel = (a << 24) | mix(0, *pixel, opacity);
-                    }
-                }
-            }
-        }
+        platform_win::corners::premultiply(self.pixels, self.width, radius);
     }
 }
 

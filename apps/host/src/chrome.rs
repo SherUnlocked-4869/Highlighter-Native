@@ -29,8 +29,6 @@ pub(crate) fn round(dc: HDC, r: RECT, fill: u32, edge: u32, diameter: i32) {
 }
 
 const SLOTS: usize = 16;
-const SAMPLES: i32 = 16;
-const COUNT: u32 = (SAMPLES * SAMPLES) as u32;
 
 #[derive(Clone, Copy, Eq, PartialEq)]
 struct Key {
@@ -40,39 +38,9 @@ struct Key {
 }
 
 impl Key {
-    // Distances in half subpixels preserve half-pixel radii at fractional DPI.
     fn pixel(self, x: i32, y: i32) -> u32 {
-        let radius = self.diameter * SAMPLES;
-        let inner = (radius - 2 * SAMPLES).pow(2);
-        let outer = radius.pow(2);
-        let x = radius - 2 * x * SAMPLES;
-        let y = radius - 2 * y * SAMPLES;
-        if x * x + y * y <= inner {
-            return 0xff000000 | colorref(self.fill);
-        }
-        if (x - 2 * SAMPLES).max(0).pow(2) + (y - 2 * SAMPLES).max(0).pow(2) >= outer {
-            return 0;
-        }
-        let mut body = 0;
-        let mut covered = 0;
-        for j in 0..SAMPLES {
-            let dy = y - j * 2 - 1;
-            for i in 0..SAMPLES {
-                let dx = x - i * 2 - 1;
-                let d = dx * dx + dy * dy;
-                body += u32::from(d <= inner);
-                covered += u32::from(d <= outer);
-            }
-        }
-        // COLORREF in, premultiplied BGRA for AlphaBlend out. The one-pixel
-        // outline and the fill partition coverage without overpainting.
-        let channel = |shift: u32| {
-            let fill = (self.fill >> shift) & 255;
-            let edge = (self.edge >> shift) & 255;
-            (fill * body + edge * (covered - body) + COUNT / 2) / COUNT
-        };
-        let alpha = (255 * covered + COUNT / 2) / COUNT;
-        (alpha << 24) | (channel(0) << 16) | (channel(8) << 8) | channel(16)
+        platform_win::corners::Corner::at(self.diameter, x, y)
+            .pixel(colorref(self.fill), colorref(self.edge))
     }
 }
 
