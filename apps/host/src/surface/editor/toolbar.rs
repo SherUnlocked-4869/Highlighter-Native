@@ -9,7 +9,7 @@ mod pins;
 mod probes;
 use crate::settings::pinned_tools::Slots;
 use mode::Mode;
-mod icons;
+pub(in crate::surface) mod icons;
 pub(super) mod text;
 use text::{CENTER, Text};
 pub(in crate::surface) mod palette;

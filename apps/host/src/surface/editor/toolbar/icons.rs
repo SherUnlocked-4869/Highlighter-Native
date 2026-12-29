@@ -6,7 +6,7 @@ const DESIGN: usize = 18;
 const SLOTS: usize = 64;
 type Point = (i32, i32);
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub(super) enum Glyph {
+pub(in crate::surface) enum Glyph {
     Command(Action),
     Search,
     Back,
@@ -14,6 +14,10 @@ pub(super) enum Glyph {
     Down,
     Forward,
     Check,
+    Vertical,
+    Horizontal,
+    SelectRegion,
+    Disk,
 }
 
 type Key = (Glyph, u32, u32);
@@ -303,6 +307,26 @@ impl Drawing {
             Glyph::Down => self.path(&[(4, 6), (9, 11), (14, 6)]),
             Glyph::Forward => self.path(&[(7, 5), (11, 9), (7, 13)]),
             Glyph::Check => self.path(&[(3, 9), (7, 13), (15, 5)]),
+            Glyph::Vertical => {
+                self.path(&[(4, 6), (9, 1), (14, 6)]);
+                self.path(&[(4, 11), (9, 16), (14, 11)]);
+                self.path(&[(9, 1), (9, 16)]);
+            }
+            Glyph::Horizontal => {
+                self.path(&[(6, 4), (1, 9), (6, 14)]);
+                self.path(&[(11, 4), (16, 9), (11, 14)]);
+                self.bar(1, 16, 9);
+            }
+            Glyph::SelectRegion => {
+                self.frame(4, 4, 13, 13);
+                self.path(&[(9, 1), (9, 16)]);
+                self.bar(1, 16, 9);
+            }
+            Glyph::Disk => {
+                self.path(&[(2, 2), (12, 2), (15, 5), (15, 15), (2, 15), (2, 2)]);
+                self.path(&[(5, 2), (5, 6), (11, 6), (11, 2)]);
+                self.path(&[(5, 15), (5, 10), (12, 10), (12, 15)]);
+            }
         }
         true
     }
@@ -709,7 +733,7 @@ pub(super) fn paint(
     render(dc, rect, (Glyph::Command(action), color, swatch), dpi)
 }
 
-pub(super) fn glyph(dc: HDC, rect: RECT, symbol: Glyph, color: u32, dpi: i32) -> bool {
+pub(in crate::surface) fn glyph(dc: HDC, rect: RECT, symbol: Glyph, color: u32, dpi: i32) -> bool {
     render(dc, rect, (symbol, colorref(color), 0), dpi)
 }
 
@@ -718,7 +742,7 @@ fn render(dc: HDC, rect: RECT, key: Key, dpi: i32) -> bool {
     let height = rect.bottom - rect.top;
     // Use the same 18 DIP size for every button. Adjacent hit boxes
     // can differ by one pixel at fractional scaling (e.g. 125%).
-    let size = (DESIGN as i32 * dpi.clamp(96, 480) + 48) / 96;
+    let size = (DESIGN as i32 * dpi.clamp(48, 480) + 48) / 96;
     if width.min(height) < size || dc.is_null() {
         return false;
     }

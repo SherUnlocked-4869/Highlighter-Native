@@ -31,7 +31,9 @@ pub(crate) use toolbar::text::Text as UiText;
 pub(super) mod watermark;
 use objects::{Drag, Shape, Style};
 use std::rc::Rc;
-pub(super) use toolbar::{chooser, hex, menu, palette, pin_menu, round, select_toolbar_font};
+pub(super) use toolbar::{
+    chooser, hex, icons as panel_icons, menu, palette, pin_menu, round, select_toolbar_font,
+};
 
 #[derive(Clone, Copy, Default, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub(super) enum Tool {

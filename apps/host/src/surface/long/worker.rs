@@ -391,6 +391,12 @@ impl Worker {
     }
 }
 
+#[cfg(test)]
+pub(super) fn disconnected() -> Link {
+    // A closed channel, no worker, window, events or sampling.
+    pair().0
+}
+
 pub(super) fn start(hwnd: HWND) -> Option<Link> {
     let (link, worker) = pair();
     let window = hwnd as usize;

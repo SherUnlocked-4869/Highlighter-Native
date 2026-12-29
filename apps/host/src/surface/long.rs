@@ -40,6 +40,8 @@ struct Preview {
 }
 struct State {
     hwnd: HWND,
+    theme: platform_win::appearance::ToolbarTheme,
+    region: bool,
     hidden_home: Option<crate::home::HiddenHome>,
     overlay: HWND,
     link: worker::Link,
@@ -525,10 +527,12 @@ unsafe extern "system" fn callback(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM)
                 if wp >> 16 == EN_KILLFOCUS as usize {
                     PostMessageW(hwnd, TRIM, 0, 0);
                 }
-                InvalidateRect(hwnd, null_mut(), 0);
+                if matches!((wp >> 16) as u32, EN_SETFOCUS | EN_KILLFOCUS) {
+                    panel::invalidate_field(hwnd, (wp & 0xffff) as i32);
+                }
             }
             WM_DPICHANGED if lp != 0 => {
-                let r = *(lp as *const RECT);
+                let r = panel::resize(*(lp as *const RECT), wp as u16 as i32);
                 SetWindowPos(
                     hwnd,
                     null_mut(),
@@ -536,24 +540,29 @@ unsafe extern "system" fn callback(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM)
                     r.top,
                     r.right - r.left,
                     r.bottom - r.top,
-                    SWP_NOACTIVATE | SWP_NOZORDER,
+                    SWP_NOACTIVATE | SWP_NOZORDER | SWP_NOCOPYBITS | SWP_NOREDRAW,
                 );
                 refresh(hwnd);
+                panel::present(hwnd);
             }
             WM_MOUSEMOVE | 0x02a3 => {
                 let hover = if msg == WM_MOUSEMOVE {
-                    TrackMouseEvent(&mut TRACKMOUSEEVENT {
-                        cbSize: size_of::<TRACKMOUSEEVENT>() as _,
-                        dwFlags: TME_LEAVE,
-                        hwndTrack: hwnd,
-                        dwHoverTime: 0,
-                    });
                     panel::hit(hwnd, pt)
                 } else {
                     None
                 };
-                if change(hwnd, |s| std::mem::replace(&mut s.hover, hover) != hover) == Some(true) {
-                    InvalidateRect(hwnd, null_mut(), 0);
+                if let Some(old) = change(hwnd, |s| std::mem::replace(&mut s.hover, hover))
+                    && old != hover
+                {
+                    if old.is_none() && hover.is_some() {
+                        TrackMouseEvent(&mut TRACKMOUSEEVENT {
+                            cbSize: size_of::<TRACKMOUSEEVENT>() as _,
+                            dwFlags: TME_LEAVE,
+                            hwndTrack: hwnd,
+                            dwHoverTime: 0,
+                        });
+                    }
+                    panel::invalidate_buttons(hwnd, [old, hover]);
                 }
             }
             WM_LBUTTONDOWN => {
@@ -568,11 +577,12 @@ unsafe extern "system" fn callback(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM)
                     }) == Some(true)
                 {
                     SetCapture(hwnd);
-                    InvalidateRect(hwnd, null_mut(), 0);
+                    panel::invalidate_buttons(hwnd, [button]);
                 }
             }
             WM_LBUTTONUP => {
                 let prior = change(hwnd, |s| s.pressed.take()).flatten();
+                panel::invalidate_buttons(hwnd, [prior]);
                 let owned = GetCapture() == hwnd;
                 if owned {
                     ReleaseCapture();
@@ -585,8 +595,8 @@ unsafe extern "system" fn callback(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM)
                 }
             }
             WM_CAPTURECHANGED | WM_CANCELMODE => {
-                change(hwnd, |s| s.pressed = None);
-                InvalidateRect(hwnd, null_mut(), 0);
+                let prior = change(hwnd, |s| s.pressed.take()).flatten();
+                panel::invalidate_buttons(hwnd, [prior]);
             }
             WM_TIMER if wp == FRAME => capture(hwnd),
             READY => ready(hwnd),
@@ -625,6 +635,7 @@ pub(crate) fn activate() -> bool {
     };
     unsafe {
         ShowWindow(hwnd, SW_SHOWNORMAL);
+        panel::present(hwnd);
         SetForegroundWindow(hwnd);
     }
     true
@@ -640,7 +651,6 @@ fn open(area: Area, source: HWND, skip_history: bool) -> Result<(), &'static str
     let host = crate::STATE.with_borrow(|s| s.icon.hWnd);
     unsafe {
         let dpi = GetDpiForWindow(source).max(96) as i32;
-        let (w, h, gap) = (420 * dpi / 96, 570 * dpi / 96, 12 * dpi / 96);
         let mut mi = MONITORINFO {
             cbSize: size_of::<MONITORINFO>() as _,
             ..Default::default()
@@ -649,6 +659,7 @@ fn open(area: Area, source: HWND, skip_history: bool) -> Result<(), &'static str
             return Err("无法读取显示区域");
         }
         let r = mi.rcWork;
+        let (w, h, gap) = panel::size(r, dpi);
         let right = (r.right - w).max(r.left);
         let bottom = (r.bottom - h).max(r.top);
         let (x, y) = [
@@ -686,15 +697,26 @@ fn open(area: Area, source: HWND, skip_history: bool) -> Result<(), &'static str
             return Err("无法打开长截图");
         }
         let init = || {
-            if SetWindowDisplayAffinity(hwnd, WDA_EXCLUDEFROMCAPTURE) == 0
-                || !panel::create_inputs(hwnd)
-            {
+            if SetWindowDisplayAffinity(hwnd, WDA_EXCLUDEFROMCAPTURE) == 0 {
+                return None;
+            }
+            let theme = platform_win::appearance::ToolbarTheme::load();
+            let radius = if theme.tones.high_contrast() {
+                0
+            } else {
+                theme.radius
+            };
+            crate::chrome::frame::instant(hwnd);
+            let region = !crate::chrome::frame::compose(hwnd, radius) && radius > 0;
+            if !panel::create_inputs(hwnd, region, theme) {
                 return None;
             }
             let link = worker::start(hwnd)?;
             let overlay = overlay::create(hwnd, area)?;
             Some(State {
                 hwnd,
+                theme,
+                region,
                 // The selection window closes before scrolling starts.
                 // Keep the same desktop visible until the last sample.
                 hidden_home: CANVASES.with_borrow_mut(|all| {
@@ -732,6 +754,7 @@ fn open(area: Area, source: HWND, skip_history: bool) -> Result<(), &'static str
         DestroyWindow(source);
         refresh(hwnd);
         ShowWindow(hwnd, SW_SHOWNORMAL);
+        panel::present(hwnd);
         SetForegroundWindow(hwnd);
     }
     Ok(())
