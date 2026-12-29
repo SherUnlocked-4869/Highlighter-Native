@@ -80,6 +80,7 @@ try {
         $filters += 'motion::fixture::'
     }
     if ($Suite -eq 'Transitions') {
+        $filters += 'home::recording::fixture::targets::'
         $filters += 'home::fixture::transitions::'
         $filters += 'home::local_search::fixture::missing_names_and_long_rules'
         $filters += 'home::ocr::fixture::runtime_hints_coalesce'

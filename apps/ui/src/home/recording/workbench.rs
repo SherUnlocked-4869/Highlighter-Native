@@ -4,6 +4,7 @@ use highlighter_host::usage::time::{TimeZone, format_local_datetime};
 use library::Transfer;
 
 const ALL_PAGE_SIZE: usize = 12;
+mod targets;
 
 fn row() -> Div {
     div().flex().items_center().flex_wrap().gap(px(8.))
@@ -23,12 +24,11 @@ fn strong(text: String) -> Div {
         .font_weight(gpui::FontWeight::SEMIBOLD)
         .child(text)
 }
-fn card(id: &'static str, index: usize, name: String, selected: bool) -> Stateful<Div> {
+fn card(id: &'static str, index: usize, name: String, selected: bool, enabled: bool) -> Stateful<Div> {
     let t = general::colors();
     div()
         .id((id, index))
         .role(Role::Button)
-        .tab_index(0)
         .aria_selected(selected)
         .aria_label(name)
         .min_w_0()
@@ -36,7 +36,6 @@ fn card(id: &'static str, index: usize, name: String, selected: bool) -> Statefu
         .flex_col()
         .gap(px(5.))
         .p(px(12.))
-        .cursor_pointer()
         .rounded(general::radius())
         .border_1()
         .border_color(rgb(0xd7e1ec))
@@ -44,7 +43,8 @@ fn card(id: &'static str, index: usize, name: String, selected: bool) -> Statefu
         .when(selected, |d| {
             d.bg(gpui::rgb(t.selected)).text_color(selected_text()).border_color(field_focus_color())
         })
-        .hover(|v| v.border_color(field_focus_color()))
+        .when(enabled, |d| d.tab_index(0).cursor_pointer().hover(|v| v.border_color(field_focus_color())))
+        .when(!enabled, |d| d.cursor_default())
         .focus_visible(move |v| v.border_color(gpui::rgb(if selected { t.selected_ink } else { t.ink })))
 }
 fn badge(label: &'static str) -> Div {
@@ -64,25 +64,36 @@ fn display_name(index: usize, display: &host_recording::MonitorInfo) -> String {
     }
 }
 impl Page {
+    pub(super) fn unresolved_device(&self, fallback: &'static str) -> &'static str {
+        if !self.status_sync.refresh_targets {
+            tr(fallback)
+        } else if self.status.active() || self.status_sync.timed_out() {
+            platform_win::locale::pick("待确认", "Unverified", "待確認")
+        } else {
+            tr("正在读取…")
+        }
+    }
+
     pub(super) fn source_summary(&self) -> String {
         if let Some(player) = &self.player {
             return player.name.clone();
         }
         let target = match self.mode.as_str() {
             "region" => tr("区域录制").to_owned(),
+            "window" if self.window_task.is_some() => tr("正在读取窗口…").to_owned(),
             "window" => self
                 .windows
                 .iter()
                 .find(|item| item.handle == self.selected_window)
                 .map(|item| item.title.clone())
-                .unwrap_or_else(|| tr("请先选择要录制的窗口").to_owned()),
+                .unwrap_or_else(|| self.unresolved_device("请先选择要录制的窗口").to_owned()),
             _ => self
                 .monitors
                 .iter()
                 .enumerate()
                 .find(|(_, item)| item.id == self.selected)
                 .map(|(i, item)| display_name(i, item))
-                .unwrap_or_else(|| tr("请重新选择显示器").to_owned()),
+                .unwrap_or_else(|| self.unresolved_device("请重新选择显示器").to_owned()),
         };
         let mut sources = vec![target];
         if self.settings.audio_system {
@@ -95,12 +106,10 @@ impl Page {
                 .iter()
                 .find(|item| &item.id == id)
                 .map(|item| item.name.as_str())
-                .unwrap_or_else(|| {
-                    tr(if id.is_empty() {
-                        "默认输入设备"
-                    } else {
-                        "已选设备不可用"
-                    })
+                .unwrap_or_else(|| if id.is_empty() {
+                    tr("默认输入设备")
+                } else {
+                    self.unresolved_device("已选设备不可用")
                 });
             sources.push(format!("{} · {name}", tr("麦克风")));
         }
@@ -123,7 +132,7 @@ impl Page {
         {
             let active = self.mode == mode;
             cards = cards.child(
-                search::mark(self.hit.as_ref(), &[label], card("record-mode", index, tr(label).to_owned(), active))
+                search::mark(self.hit.as_ref(), &[label], card("record-mode", index, tr(label).to_owned(), active, true))
                     .flex_row()
                     .items_center()
                     .gap(px(10.))
@@ -140,96 +149,6 @@ impl Page {
             );
         }
         cards
-    }
-
-    pub(super) fn target_cards(&self, width: f32, cx: &mut Context<Self>) -> Div {
-        let panel = self.spot("录制目标", toolbar::group().py(px(14.)).gap(px(10.)));
-        if self.mode == "region" {
-            return panel.child(note(
-                "点击「开始区域录制」后拖出选区，再点截图工具栏的「区域录制」。",
-            ));
-        }
-        let windows = self.mode == "window";
-        let hint = if windows {
-            "选择一个窗口，列表变化时可手动刷新。"
-        } else {
-            "选择要录制的显示器。"
-        };
-        let button = if self.window_error.is_some() && windows {
-            "重试"
-        } else {
-            "刷新"
-        };
-        let panel = panel.child(
-            row().child(note(hint).flex_1()).child(
-                control("refresh-targets", button, false)
-                    .tab_index(0)
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        if windows {
-                            this.refresh_windows(cx)
-                        } else {
-                            this.refresh_monitors(cx)
-                        }
-                    })),
-            ),
-        );
-        let mut cards = grid(width - 36., 218., 4);
-        if windows {
-            if self.window_task.is_some() {
-                return panel.child(note("正在读取窗口…"));
-            }
-            if let Some(error) = self.window_error {
-                return panel.child(note(error).text_color(rgb(0xb42318)));
-            }
-            if self.windows.is_empty() {
-                return panel.child(note("没有可录制的窗口"));
-            }
-            for (index, item) in self.windows.iter().enumerate() {
-                let selected = item.handle == self.selected_window;
-                let mut meta = format!("{} × {}", item.width, item.height);
-                if !item.app.is_empty() && item.app != item.title {
-                    meta.push_str(&format!(" · {}", item.app));
-                }
-                cards = cards.child(
-                    card("record-window", index, item.title.clone(), selected)
-                        .child(strong(item.title.clone()))
-                        .child(note(meta).truncate().when(selected, |d| d.text_color(selected_text())))
-                        .when(selected, |card| card.child(row().child(badge("已选中"))))
-                        .on_click(cx.listener(move |this, _, _, cx| this.select_window(index, cx))),
-                );
-            }
-            panel.child(cards)
-        } else {
-            if self.monitors.is_empty() {
-                return panel.child(note("显示器列表暂不可用"));
-            }
-            for (index, item) in self.monitors.iter().enumerate() {
-                let selected = item.id == self.selected;
-                let name = display_name(index, item);
-                cards = cards.child(
-                    card("record-display", index, name.clone(), selected)
-                        .child(strong(name))
-                        .child(note(format!(
-                            "{} × {}  ·  {}%",
-                            item.width, item.height, item.scale_percent
-                        )).when(selected, |d| d.text_color(selected_text())))
-                        .child(
-                            row()
-                                .when(item.primary, |line| line.child(badge("主屏")))
-                                .when(selected, |line| line.child(badge("已选中"))),
-                        )
-                        .on_click(
-                            cx.listener(move |this, _, _, cx| this.select_display(index, cx)),
-                        ),
-                );
-            }
-            panel
-                .when(
-                    !self.monitors.iter().any(|item| item.id == self.selected),
-                    |panel| panel.child(note("请重新选择显示器").text_color(rgb(0xb56a00))),
-                )
-                .child(cards)
-        }
     }
 
     pub(super) fn storage_card(&self, cx: &mut Context<Self>) -> Div {

@@ -224,6 +224,7 @@ pub(super) struct Page {
     last_output: Option<String>,
     open_after_refresh: Option<String>,
     window_task: Option<gpui::Task<()>>,
+    target_wait: motion::Waiting,
     application_prompt: Option<gpui::Task<()>>,
     window_error: Option<&'static str>,
     history_all: bool,
@@ -334,6 +335,7 @@ impl Page {
             last_output: None,
             open_after_refresh: None,
             window_task: None,
+            target_wait: Default::default(),
             application_prompt: None,
             window_error: None,
             history_all: false,
@@ -518,6 +520,7 @@ impl Page {
             }
         }
         self.visible = true;
+        self.close_target_picker();
         self.status_sync.refresh_targets = true;
         self.request_status(cx);
         cx.notify();
@@ -553,6 +556,7 @@ impl Page {
         self.open_after_refresh = None;
         self.status_sync.hide();
         self.window_task = None;
+        self.target_wait = Default::default();
         self.application_prompt = None;
         self.hit = None;
         self.project_thumb_tasks.clear();
@@ -671,8 +675,10 @@ impl Page {
         if !self.require_idle(cx) {
             return;
         }
+        self.close_target_picker();
         self.status_sync.refresh_targets = true;
         self.request_status(cx);
+        cx.notify();
     }
 
     fn save_settings(&mut self, next: RecordingSettings, cx: &mut Context<Self>) {
@@ -730,6 +736,9 @@ impl Page {
         if self.window_task.is_some() {
             return;
         }
+        // Even a scan that finishes before the next render invalidates the
+        // indices in an open menu. Keep other recording pickers untouched.
+        self.close_target_picker();
         self.window_error = None;
         self.window_task = Some(cx.spawn(async move |this, cx| {
             let result = cx
@@ -1424,6 +1433,7 @@ impl Render for Page {
             .then(|| tr(self.status.warning_key()).to_owned());
         let target_ready = match self.mode.as_str() {
             "region" => true,
+            _ if self.status_sync.refresh_targets => false,
             "window" => {
                 self.window_task.is_none()
                     && self.selected_window != 0
@@ -1565,7 +1575,8 @@ impl Render for Page {
             });
         let storage = self.storage_card(cx);
         let microphone_id = self.settings.audio_microphone_device_id.trim();
-        let microphone_missing = !microphone_id.is_empty()
+        let microphone_missing = !self.status_sync.refresh_targets
+            && !microphone_id.is_empty()
             && !self
                 .microphones
                 .iter()
@@ -1579,7 +1590,7 @@ impl Render for Page {
         {
             device.name.clone()
         } else {
-            tr("已选设备不可用").to_owned()
+            self.unresolved_device("已选设备不可用").to_owned()
         };
         let mut microphone_choices: Vec<(Option<String>, String)> =
             vec![(None, tr("默认输入设备").to_owned())];
@@ -1630,7 +1641,7 @@ impl Render for Page {
                 this.save_settings(next, cx);
             },
             cx,
-        );
+        ).debug_selector(|| "record-quality".into());
         let countdown_control = self.recording_number(
             "record-countdown", "倒计时", &COUNTDOWNS, countdown_key,
             |s| &mut s.countdown, self.settings.countdown, cx,
@@ -1718,7 +1729,7 @@ impl Render for Page {
                         tr("麦克风设备").to_owned(),
                         microphone_label,
                         184.,
-                        true,
+                        !self.status_sync.refresh_targets,
                         (!microphone_id.is_empty()).then(|| microphone_id.to_owned()),
                         move || microphone_choices,
                         |this, key, _w, cx| {
@@ -1730,7 +1741,7 @@ impl Render for Page {
                             this.save_settings(next, cx);
                         },
                         cx,
-                    )),
+                    ).debug_selector(|| "record-mic-device".into())),
             )
             .child(
                 self.spot("麦克风音量", toolbar::entry(true))

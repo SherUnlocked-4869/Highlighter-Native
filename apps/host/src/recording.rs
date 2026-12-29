@@ -591,6 +591,20 @@ pub fn windows() -> Result<Vec<WindowInfo>, &'static str> {
 }
 
 impl WindowInfo {
+    #[cfg(feature = "ui-test-fixtures")]
+    pub fn synthetic(index: u8) -> Self {
+        Self {
+            handle: -1000 - isize::from(index),
+            pid: 0,
+            created: None,
+            class: String::from("Fixture"),
+            title: format!("Sample {index:02}"),
+            app: String::from("Fixture"),
+            width: 1280,
+            height: 720,
+        }
+    }
+
     pub fn same_target(&self, other: &Self) -> bool {
         self.handle == other.handle && self.pid == other.pid && self.class == other.class
             && self.created == other.created

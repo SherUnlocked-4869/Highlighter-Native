@@ -1,6 +1,7 @@
 //! TestPlatform only, via tools/test-todo-ui.ps1 -Suite Recording. No product
 //! window, library, capture device, user settings or system clipboard.
 use super::*;
+mod targets;
 use gpui::{TestAppContext, VisualTestContext};
 use host_recording::{AudioRoute, Clip, Project};
 
