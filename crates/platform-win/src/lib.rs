@@ -6,6 +6,7 @@ pub mod battery;
 mod clipboard;
 pub mod corners;
 pub mod draft;
+pub mod layered;
 pub mod locale;
 mod memory_bitmap;
 pub mod paste;

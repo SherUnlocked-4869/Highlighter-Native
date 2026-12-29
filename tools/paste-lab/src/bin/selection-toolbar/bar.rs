@@ -14,8 +14,8 @@ use windows_sys::{
         UI::{
             Controls::{
                 ICC_BAR_CLASSES, INITCOMMONCONTROLSEX, InitCommonControlsEx, TOOLTIPS_CLASSW,
-                TTF_SUBCLASS, TTM_ACTIVATE, TTM_ADDTOOLW, TTS_ALWAYSTIP, TTS_NOPREFIX, TTTOOLINFOW,
-                WM_MOUSELEAVE,
+                TTF_SUBCLASS, TTM_ACTIVATE, TTM_ADDTOOLW, TTS_ALWAYSTIP, TTS_NOANIMATE, TTS_NOFADE,
+                TTS_NOPREFIX, TTTOOLINFOW, WM_MOUSELEAVE,
             },
             HiDpi::*,
             Input::{KeyboardAndMouse::*, *},
@@ -106,7 +106,7 @@ impl View {
                 && self.result.is_none()
                 && VIEW.get().hover == self.hover
                 && IsWindowVisible(hwnd) != 0
-                && !paint::present(hwnd, self)
+                && !paint::repaint(hwnd, self)
             {
                 // Never accept a click on a stale or missing surface.
                 ShowWindow(hwnd, SW_HIDE);
@@ -290,7 +290,7 @@ impl Tooltips {
                 WS_EX_TOPMOST | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW,
                 TOOLTIPS_CLASSW,
                 null(),
-                WS_POPUP | TTS_ALWAYSTIP | TTS_NOPREFIX,
+                WS_POPUP | TTS_ALWAYSTIP | TTS_NOPREFIX | TTS_NOANIMATE | TTS_NOFADE,
                 0,
                 0,
                 0,
@@ -372,6 +372,7 @@ impl Drop for Bar {
             }
             DestroyWindow(self.0);
         }
+        paint::retire();
     }
 }
 

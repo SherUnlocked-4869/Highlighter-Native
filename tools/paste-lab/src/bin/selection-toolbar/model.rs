@@ -136,14 +136,14 @@ impl Action {
     }
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) struct Anchor {
     pub start_bottom: i32,
     pub end_right: i32,
     pub end_bottom: i32,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) struct Layout {
     dpi: i32,
     connected: bool,

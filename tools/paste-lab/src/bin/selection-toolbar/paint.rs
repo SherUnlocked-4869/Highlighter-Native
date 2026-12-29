@@ -300,7 +300,13 @@ fn draw_labels(canvas: &mut Canvas<'_>, labels: Vec<Label>, scale: i32) -> bool 
     true
 }
 
-fn paint(dc: HDC, canvas: &mut Canvas<'_>, view: View, theme: ToolbarTheme) -> bool {
+fn paint(
+    dc: HDC,
+    canvas: &mut Canvas<'_>,
+    view: View,
+    theme: ToolbarTheme,
+    damage: Option<Damage>,
+) -> bool {
     let width = canvas.width as i32;
     let height = (canvas.pixels.len() / canvas.width) as i32;
     let px = |n| view.layout.px(n);
@@ -308,7 +314,16 @@ fn paint(dc: HDC, canvas: &mut Canvas<'_>, view: View, theme: ToolbarTheme) -> b
     let physical = |n: i32| (n + scale - 1) / scale;
     let single = DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS;
     let tones = theme.tones;
-    let radius = px(theme.radius).min(width / 2).min(height / 2);
+    let radius = if tones.high_contrast() {
+        0
+    } else {
+        px(theme.radius).min(width / 2).min(height / 2)
+    };
+    let button_radius = if tones.high_contrast() {
+        0
+    } else {
+        px(theme.button_radius)
+    };
     let font = face(view.layout, FW_MEDIUM as i32);
     let emphasis = face(view.layout, FW_SEMIBOLD as i32);
     let old_font = unsafe { SelectObject(dc, font) };
@@ -317,12 +332,14 @@ fn paint(dc: HDC, canvas: &mut Canvas<'_>, view: View, theme: ToolbarTheme) -> b
         false
     } else {
         let border = px(1);
-        canvas.pixels.fill(tones.divider);
-        canvas.rounded(
-            Area(border, border, width - border, height - border),
-            radius - border,
-            tones.surface,
-        );
+        if damage.is_none() {
+            canvas.pixels.fill(tones.divider);
+            canvas.rounded(
+                Area(border, border, width - border, height - border),
+                radius - border,
+                tones.surface,
+            );
+        }
         if let Some(status) = view.status {
             let text = platform_win::wide(platform_win::locale::tr(status));
             let flags = DT_CENTER | DT_WORDBREAK;
@@ -348,7 +365,7 @@ fn paint(dc: HDC, canvas: &mut Canvas<'_>, view: View, theme: ToolbarTheme) -> b
             let y = (height - h) / 2;
             labels.push((text, Area(x, y, x + w, y + h), tones.ink, font, flags));
         } else {
-            if view.layout.preview_height() != 0 {
+            if damage.is_none() && view.layout.preview_height() != 0 {
                 let top = height - view.layout.preview_height();
                 canvas.rounded(
                     Area(px(10), top, width - px(10), top + border),
@@ -356,7 +373,7 @@ fn paint(dc: HDC, canvas: &mut Canvas<'_>, view: View, theme: ToolbarTheme) -> b
                     tones.divider,
                 );
                 let badge = Area(px(9), top + px(6), px(46), top + px(25));
-                canvas.rounded(badge, px(theme.button_radius.min(5)), tones.selected);
+                canvas.rounded(badge, button_radius.min(px(5)), tones.selected);
                 labels.push((
                     platform_win::wide("OCR"),
                     badge,
@@ -384,16 +401,16 @@ fn paint(dc: HDC, canvas: &mut Canvas<'_>, view: View, theme: ToolbarTheme) -> b
             }
             let mut previous: Option<(Action, Area)> = None;
             for (action, area, label) in view.layout.conversions() {
+                if let Some(patch) = damage {
+                    if !patch.changed(action, view) {
+                        continue;
+                    }
+                    canvas.rounded(area, 0, tones.surface);
+                }
                 let hover = view.hover == Some(action);
                 let pressed = view.pressed.is_some_and(|p| p.action == action);
                 let button = theme.button(false, true, hover, pressed, false);
-                canvas.pill(
-                    area,
-                    px(theme.button_radius),
-                    border,
-                    button.edge,
-                    button.fill,
-                );
+                canvas.pill(area, button_radius, border, button.edge, button.fill);
                 let top = (area.1 + area.3 - px(16)) / 2;
                 canvas.icon(action, area.0 + px(9), top, px(16), button.ink);
                 labels.push((
@@ -405,8 +422,15 @@ fn paint(dc: HDC, canvas: &mut Canvas<'_>, view: View, theme: ToolbarTheme) -> b
                 ));
             }
             for (action, area, text) in view.layout.buttons() {
+                if let Some(patch) = damage {
+                    if !patch.changed(action, view) {
+                        continue;
+                    }
+                    canvas.rounded(area, 0, tones.surface);
+                }
                 let middle = (area.1 + area.3) / 2;
-                if let Some((before, rect)) = previous
+                if damage.is_none()
+                    && let Some((before, rect)) = previous
                     && rect.1 == area.1
                     && action.separate_from(before)
                 {
@@ -423,13 +447,7 @@ fn paint(dc: HDC, canvas: &mut Canvas<'_>, view: View, theme: ToolbarTheme) -> b
                 let pressed = view.pressed.is_some_and(|p| p.action == action);
                 let button = theme.button(primary, false, hover, pressed, false);
                 if button.fill != tones.surface || button.edge != tones.surface {
-                    canvas.pill(
-                        area,
-                        px(theme.button_radius),
-                        border,
-                        button.edge,
-                        button.fill,
-                    );
+                    canvas.pill(area, button_radius, border, button.edge, button.fill);
                 }
                 let ink = button.ink;
                 let face = if primary { emphasis } else { font };
@@ -471,103 +489,159 @@ fn paint(dc: HDC, canvas: &mut Canvas<'_>, view: View, theme: ToolbarTheme) -> b
         DeleteObject(emphasis);
     }
     if drawn {
-        canvas.alpha(radius as usize);
+        if let Some(patch) = damage {
+            let r = patch.bounds;
+            for y in r.top..r.bottom {
+                let at = y as usize * canvas.width;
+                for p in &mut canvas.pixels[at + r.left as usize..at + r.right as usize] {
+                    *p |= 0xff000000;
+                }
+            }
+        } else {
+            canvas.alpha(radius as usize);
+        }
     }
     drawn
 }
 
+// One owned frame per shown toolbar. Selection and OCR text never enter a
+// process-wide cache. Moving between two actions must not repaint the preview.
+struct Frame {
+    layer: platform_win::layered::Layer,
+    view: View,
+}
+
+thread_local! {
+    static CURRENT:std::cell::RefCell<Option<Frame>> = const {std::cell::RefCell::new(None)};
+}
+
+impl Frame {
+    fn new(view: View, theme: ToolbarTheme) -> Option<Self> {
+        view.layout.buttons().next()?;
+        let layer = platform_win::layered::Layer::new(view.layout.width(), view.layout.height())?;
+        let mut frame = Self { layer, view };
+        frame.draw(view, theme, None).then_some(frame)
+    }
+
+    fn draw(&mut self, view: View, theme: ToolbarTheme, damage: Option<Damage>) -> bool {
+        let dc = self.layer.dc();
+        let Some(pixels) = self.layer.pixels() else {
+            return false;
+        };
+        let mut canvas = Canvas {
+            pixels,
+            width: view.layout.width() as usize,
+        };
+        paint(dc, &mut canvas, view, theme, damage)
+    }
+
+    // Only update a retained frame from the same layout and activation.
+    fn update(&mut self, view: View, theme: ToolbarTheme) -> Result<Option<RECT>, ()> {
+        if view.layout != self.view.layout {
+            return Err(());
+        }
+        let dirty = Damage::between(self.view, view, theme);
+        if !self.draw(view, theme, dirty) {
+            return Err(());
+        }
+        self.view = view;
+        Ok(dirty.map(|d| d.bounds))
+    }
+}
+
+#[derive(Clone, Copy)]
+struct Damage {
+    previous: View,
+    bounds: RECT,
+}
+
+impl Damage {
+    fn changed(&self, action: Action, next: View) -> bool {
+        let state = |view: View| {
+            (
+                view.hover == Some(action),
+                view.pressed.is_some_and(|p| p.action == action),
+            )
+        };
+        state(self.previous) != state(next)
+    }
+
+    fn between(previous: View, next: View, theme: ToolbarTheme) -> Option<Self> {
+        if previous.status.is_some() || next.status.is_some() {
+            return None;
+        }
+        let layout = next.layout;
+        let (w, h) = (layout.width(), layout.height());
+        let mut dirty = Self {
+            previous,
+            bounds: RECT {
+                left: w,
+                top: h,
+                right: 0,
+                bottom: 0,
+            },
+        };
+        let buttons = layout
+            .buttons()
+            .map(|(a, r, _)| (a, r))
+            .chain(layout.conversions().map(|(a, r, _)| (a, r)));
+        for (a, Area(l, t, r, b)) in buttons {
+            if !dirty.changed(a, next) {
+                continue;
+            }
+            dirty.bounds.left = dirty.bounds.left.min(l);
+            dirty.bounds.top = dirty.bounds.top.min(t);
+            dirty.bounds.right = dirty.bounds.right.max(r);
+            dirty.bounds.bottom = dirty.bounds.bottom.max(b);
+        }
+        let r = dirty.bounds;
+        let gap = r.left.min(w - r.right).min(r.top).min(h - r.bottom);
+        let border = layout.px(1);
+        let radius = layout.px(theme.radius);
+        // The patch is opaque. A future tighter layout that touches the
+        // outside border or a translucent corner needs full compositing.
+        (r.left < r.right
+            && r.top < r.bottom
+            && gap >= border
+            && 2 * (radius - gap).max(0).pow(2) <= (radius - border).max(0).pow(2))
+        .then_some(dirty)
+    }
+}
+
 pub(super) fn present(hwnd: HWND, view: View) -> bool {
     let theme = THEME.with(|theme| *theme);
-    with_bitmap(view, theme, |dc, size, _| unsafe {
-        let blend = BLENDFUNCTION {
-            BlendOp: AC_SRC_OVER as u8,
-            BlendFlags: 0,
-            SourceConstantAlpha: 255,
-            AlphaFormat: AC_SRC_ALPHA as u8,
-        };
-        UpdateLayeredWindow(
-            hwnd,
-            null_mut(),
-            null(),
-            &size,
-            dc,
-            &POINT::default(),
-            0,
-            &blend,
-            ULW_ALPHA,
-        ) != 0
-    })
-}
-
-fn with_bitmap(
-    view: View,
-    theme: ToolbarTheme,
-    consume: impl FnOnce(HDC, SIZE, &[u32]) -> bool,
-) -> bool {
-    let width = view.layout.width();
-    let height = view.layout.height();
-    if view.layout.buttons().next().is_none() {
+    let Some(frame) = Frame::new(view, theme) else {
         return false;
-    }
-    unsafe {
-        let dc = CreateCompatibleDC(null_mut());
-        if dc.is_null() {
-            return false;
-        }
-        let drawn = with_dib(dc, width, height, |bits| {
-            let mut canvas = Canvas {
-                pixels: std::slice::from_raw_parts_mut(bits, (width * height) as usize),
-                width: width as usize,
-            };
-            paint(dc, &mut canvas, view, theme)
-                && consume(
-                    dc,
-                    SIZE {
-                        cx: width,
-                        cy: height,
-                    },
-                    canvas.pixels,
-                )
-        });
-        DeleteDC(dc);
-        drawn
-    }
-}
-
-// Restore the selected bitmap even if painting fails. The same bound
-// applies to both the final frame and its temporary text mask.
-fn with_dib(dc: HDC, width: i32, height: i32, draw: impl FnOnce(*mut u32) -> bool) -> bool {
-    if width <= 0 || height <= 0 || i64::from(width) * i64::from(height) > 8 * 1024 * 1024 {
-        return false;
-    }
-    let info = BITMAPINFO {
-        bmiHeader: BITMAPINFOHEADER {
-            biSize: size_of::<BITMAPINFOHEADER>() as u32,
-            biWidth: width,
-            biHeight: -height,
-            biPlanes: 1,
-            biBitCount: 32,
-            biCompression: BI_RGB,
-            ..Default::default()
-        },
-        ..Default::default()
     };
-    unsafe {
-        let mut bits = null_mut();
-        let bitmap = CreateDIBSection(dc, &info, DIB_RGB_COLORS, &mut bits, null_mut(), 0);
-        let previous = if bitmap.is_null() {
-            null_mut()
-        } else {
-            SelectObject(dc, bitmap)
-        };
-        let drawn = !previous.is_null() && !bits.is_null() && draw(bits.cast());
-        if !previous.is_null() {
-            SelectObject(dc, previous);
+    if !unsafe { frame.layer.present(hwnd, None) } {
+        return false;
+    }
+    CURRENT.set(Some(frame));
+    true
+}
+
+pub(super) fn repaint(hwnd: HWND, view: View) -> bool {
+    let theme = THEME.with(|theme| *theme);
+    let ok = CURRENT.with(|slot| {
+        let mut active = slot.try_borrow_mut().ok()?;
+        let frame = active.as_mut()?;
+        let dirty = frame.update(view, theme).ok()?;
+        Some(unsafe { frame.layer.present(hwnd, dirty) })
+    });
+    ok.unwrap_or_else(|| present(hwnd, view))
+}
+
+pub(super) fn retire() {
+    CURRENT.with_borrow_mut(|slot| {
+        slot.take();
+    });
+}
+
+impl Drop for Frame {
+    fn drop(&mut self) {
+        if let Some(pixels) = self.layer.pixels() {
+            pixels.fill(0);
         }
-        if !bitmap.is_null() {
-            DeleteObject(bitmap);
-        }
-        drawn
     }
 }
 
@@ -577,12 +651,8 @@ mod tests {
     use platform_win::appearance::Tones;
 
     fn pixels(view: View, theme: ToolbarTheme) -> Vec<u32> {
-        let mut frame = Vec::new();
-        assert!(with_bitmap(view, theme, |_, _, buffer| {
-            frame.extend_from_slice(buffer);
-            true
-        }));
-        frame
+        let mut frame = Frame::new(view, theme).unwrap();
+        frame.layer.pixels().unwrap().to_vec()
     }
 
     #[test]
@@ -685,6 +755,134 @@ mod tests {
                 assert_eq!(at(search.0 + px(3)), 0xff000000 | fill);
                 assert_eq!(at(divider), 0xff000000 | tones.divider);
                 assert_eq!(at(translate.0 + px(3)), 0xff000000 | tones.surface);
+            }
+        }
+    }
+
+    fn preview_sample(dpi: i32, compact: bool, conversions: bool) -> (View, ToolbarTheme) {
+        let theme = ToolbarTheme::new(Tones::resolve(compact, 0x155fb0), 12, compact);
+        let base = Layout::new(dpi, true).with_button_height(theme.side);
+        let (lines, width) = preview(
+            base,
+            "合成样本 5 MiB\nThe next line is a synthetic OCR preview.",
+        )
+        .unwrap();
+        let layout = base.with_preview(lines.len(), width);
+        let layout = if conversions {
+            converted_layout(
+                layout,
+                Area(-2560, 0, 0, 1600),
+                Area(-1700, 700, -1580, 745),
+                "5 MiB",
+            )
+            .unwrap()
+            .0
+        } else {
+            layout
+        };
+        PREVIEW.set(lines);
+        (
+            View {
+                layout,
+                ..VIEW.get()
+            },
+            theme,
+        )
+    }
+
+    #[test]
+    fn partial_button_frames_equal_complete_ocr_and_conversion_frames() {
+        for (dpi, compact) in [
+            (96, false),
+            (120, true),
+            (144, false),
+            (168, true),
+            (192, false),
+        ] {
+            let (mut v, theme) = preview_sample(dpi, compact, true);
+            let mut frame = Frame::new(v, theme).unwrap();
+            let initial = frame.layer.pixels().unwrap().to_vec();
+            let w = v.layout.width();
+            let preview = (v.layout.height() - v.layout.preview_height()) * w;
+            let actions: Vec<_> = v
+                .layout
+                .buttons()
+                .map(|(a, _, _)| a)
+                .chain(v.layout.conversions().map(|(a, _, _)| a))
+                .collect();
+            for action in actions {
+                for down in [false, true, false] {
+                    v.hover = Some(action);
+                    v.pressed = down.then_some(Choice {
+                        action,
+                        private: false,
+                    });
+                    let dirty = frame.update(v, theme).unwrap().expect("a changed button");
+                    assert!(dirty.bottom * w <= preview);
+                    let actual = frame.layer.pixels().unwrap();
+                    let all = pixels(v, theme);
+                    assert!(
+                        actual == all,
+                        "{dpi} {down} first mismatch {:?}",
+                        actual.iter().zip(&all).position(|(a, b)| a != b)
+                    );
+                    assert!(actual[preview as usize..] == initial[preview as usize..]);
+                }
+            }
+            v.hover = None;
+            assert!(frame.update(v, theme).unwrap().is_some());
+            assert!(frame.layer.pixels().unwrap() == initial);
+            v.status = Some("已收录到面板");
+            assert!(frame.update(v, theme).unwrap().is_none());
+            assert!(frame.layer.pixels().unwrap() == pixels(v, theme));
+            PREVIEW.with_borrow_mut(Vec::clear);
+        }
+    }
+
+    #[test]
+    #[ignore = "Release memory bitmap timings, no desktop, selection hook or window"]
+    fn selection_paint_times() {
+        for dpi in [96, 144] {
+            let (mut v, theme) = preview_sample(dpi, false, false);
+            let mut kept = Frame::new(v, theme).unwrap();
+            let mut times = [Vec::new(), Vec::new()];
+            for i in 0..180 {
+                v.hover = Some(if i % 2 == 0 {
+                    Action::Copy
+                } else {
+                    Action::Search
+                });
+                for n in if i % 4 < 2 { [0, 1] } else { [1, 0] } {
+                    let start = std::time::Instant::now();
+                    if n == 0 {
+                        // Same renderer and appearance, but allocate, render
+                        // and release a full frame like the old hover path.
+                        let mut frame = Frame::new(v, theme).unwrap();
+                        std::hint::black_box(frame.layer.pixels().unwrap());
+                        // The old transient DIB did not require the retained
+                        // frame's final wipe. Keep disposal out of the timer.
+                        if i >= 20 {
+                            times[n].push(start.elapsed().as_nanos());
+                        }
+                    } else {
+                        assert!(kept.update(v, theme).unwrap().is_some());
+                        std::hint::black_box(kept.layer.pixels().unwrap());
+                        if i >= 20 {
+                            times[n].push(start.elapsed().as_nanos());
+                        }
+                    }
+                }
+            }
+            assert!(kept.layer.pixels().unwrap() == pixels(v, theme));
+            PREVIEW.with_borrow_mut(Vec::clear);
+            for (name, values) in ["full", "buttons"].into_iter().zip(times.iter_mut()) {
+                values.sort_unstable();
+                println!(
+                    "selection_us,{dpi},{name},{},{:.2},{:.2}",
+                    values.len(),
+                    values[79] as f64 / 1000.,
+                    values[151] as f64 / 1000.
+                );
             }
         }
     }
