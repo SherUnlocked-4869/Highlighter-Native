@@ -1,7 +1,12 @@
 //! The bar and click-through outlines belong to the host's UI thread. A single
 //! set of physical bounds drives drawing and hit testing. No command polling IPC.
 use super::*;
-use platform_win::{locale::tr, wide};
+use crate::chrome::{PanelBuffer, frame};
+use platform_win::{
+    appearance::{ToolbarTheme, colorref},
+    locale::{self, tr},
+    wide,
+};
 use std::cell::RefCell;
 use windows_sys::{
     Win32::{
@@ -9,8 +14,11 @@ use windows_sys::{
         Graphics::Gdi::*,
         System::LibraryLoader::GetModuleHandleW,
         UI::{
+            Controls::WM_MOUSELEAVE,
             HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI},
-            Input::KeyboardAndMouse::{ReleaseCapture, SetCapture},
+            Input::KeyboardAndMouse::{
+                GetCapture, ReleaseCapture, SetCapture, TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent,
+            },
             WindowsAndMessaging::*,
         },
     },
@@ -21,6 +29,10 @@ const CLASS: *const u16 = w!("Highlighter.Native.RecordingControls");
 const WIDTH: i32 = 610;
 const HEIGHT: i32 = 62;
 const TIMER: usize = 1;
+
+mod paint;
+#[cfg(test)]
+mod tests;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Action {
@@ -64,6 +76,9 @@ struct Hud {
     markers: markers::Summary,
     confirm: bool,
     pressed: Option<Action>,
+    hover: Option<Action>,
+    theme: ToolbarTheme,
+    buffer: PanelBuffer,
     expires: Option<Instant>,
 }
 
@@ -158,11 +173,23 @@ impl Hud {
     fn buttons(&self, width: i32, height: i32) -> Vec<(Action, &'static str, RECT)> {
         let px = |v: i32| v * width / WIDTH;
         let mut right = width - px(10);
+        let english = locale::current() == locale::Language::English;
         self.actions()
             .into_iter()
             .rev()
             .map(|(action, label)| {
+                // Reserve both states of each toggle, including the longer
+                // English labels, so muting a track never moves its neighbors.
                 let size = match action {
+                    Action::Open if english => 166,
+                    Action::Discard if english => 134,
+                    Action::Stop if english && self.status.phase == PHASE_STARTING => 138,
+                    Action::Pause if english => 74,
+                    Action::System if english => 94,
+                    Action::Mic if english => 74,
+                    Action::Highlight if english => 116,
+                    Action::Draw if english => 52,
+                    Action::Ask if english => 64,
                     Action::More
                     | Action::Pointer
                     | Action::Tool(_)
@@ -185,208 +212,13 @@ impl Hud {
             .collect()
     }
 
-    fn accent(&self) -> u32 {
+    fn edge_color(&self) -> u32 {
         match self.status.phase {
             PHASE_RECORDING | PHASE_ERROR => 0xff575e,
             PHASE_PAUSED => 0xffba52,
             _ => 0x77baff,
         }
     }
-
-    fn draw(&self, dc: HDC, area: RECT) {
-        let s = &self.status;
-        let px = |v: i32| v * area.right / WIDTH;
-        let buttons = self.buttons(area.right, area.bottom);
-        let end = buttons.last().map_or(area.right, |v| v.2.left) - px(8);
-        let label = match s.phase {
-            PHASE_STARTING if s.countdown_secs != 0 => {
-                format!("{}  {} s", tr("准备中"), s.countdown_secs)
-            }
-            PHASE_STARTING => tr("准备中").to_owned(),
-            PHASE_STOPPING => tr("正在保存录制").to_owned(),
-            PHASE_RECORDING | PHASE_PAUSED if self.confirm => tr("丢弃本次录制？").to_owned(),
-            PHASE_RECORDING | PHASE_PAUSED => {
-                let t = s.elapsed_secs;
-                if t < 3600 {
-                    format!("{:02}:{:02}", t / 60, t % 60)
-                } else {
-                    format!("{:02}:{:02}:{:02}", t / 3600, t / 60 % 60, t % 60)
-                }
-            }
-            _ => tr(super::result_label(s.phase)).to_owned(),
-        };
-        let mut info = vec![tr(if s.phase == PHASE_PAUSED {
-            "已暂停"
-        } else {
-            "录制中"
-        })];
-        let count;
-        if self.markers.count != 0 && !self.more {
-            count = format!(
-                "{} {}",
-                tr(if self.markers.volatile {
-                    "标记暂存内存"
-                } else if self.markers.count == markers::LIMIT {
-                    "标记已满"
-                } else {
-                    "标记"
-                }),
-                self.markers.count
-            );
-            info.insert(0, &count);
-        }
-        if self.system && recorder().system_muted.load(Ordering::Acquire) {
-            info.push(tr(if s.application_audio { "应用声已静音" } else { "系统声已静音" }));
-        } else if s.audio_tracks & AUDIO_TRACK_SYSTEM != 0 {
-            info.push(tr(if s.application_audio { "应用声音" } else { "系统声音" }));
-        }
-        if self.mic && recorder().mic_muted.load(Ordering::Acquire) {
-            info.push(tr("麦克风已静音"));
-        } else if s.audio_tracks & AUDIO_TRACK_MIC != 0 {
-            info.push(tr("麦克风"));
-        }
-        if !self.more {
-            info.push(&self.target);
-        }
-        let info = info.join("  ·  ");
-        let detail = if self.confirm {
-            tr("丢弃后无法恢复")
-        } else if let Some(warning) = s.input_warning().filter(|_| s.active()) {
-            tr(warning)
-        } else if self.drawing {
-            tr("右键退出绘制")
-        } else if self.ink_error && self.more {
-            tr("无法打开标注层")
-        } else if s.error_code == ERROR_WINDOW_MINIMIZED {
-            tr("请先还原录制窗口")
-        } else if s.error_code != 0 {
-            tr(error_key(s.error_code))
-        } else if s.audio_warning != 0 {
-            tr(s.warning_key())
-        } else {
-            if matches!(s.phase, PHASE_RECORDING | PHASE_PAUSED) {
-                info.as_str()
-            } else {
-                self.target.as_str()
-            }
-        };
-        unsafe {
-            let brush = GetStockObject(DC_BRUSH);
-            let old_brush = SelectObject(dc, brush);
-            let old_pen = SelectObject(dc, GetStockObject(NULL_PEN));
-            SetDCBrushColor(dc, color(0x191b20));
-            FillRect(dc, &area, brush);
-            SetDCBrushColor(dc, color(self.accent()));
-            Ellipse(dc, px(12), px(25), px(23), px(36));
-            SetBkMode(dc, TRANSPARENT as _);
-            let text = |value: &str, mut r: RECT, rgb: u32, size: i32, align: u32| {
-                let font = CreateFontW(
-                    -px(size),
-                    0,
-                    0,
-                    0,
-                    if size >= 14 { 600 } else { 400 },
-                    0,
-                    0,
-                    0,
-                    DEFAULT_CHARSET as _,
-                    0,
-                    0,
-                    CLEARTYPE_QUALITY as _,
-                    0,
-                    w!("Microsoft YaHei UI"),
-                );
-                let old = SelectObject(dc, font);
-                SetTextColor(dc, color(rgb));
-                DrawTextW(
-                    dc,
-                    wide(value).as_mut_ptr(),
-                    -1,
-                    &mut r,
-                    DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX | DT_END_ELLIPSIS | align,
-                );
-                SelectObject(dc, old);
-                DeleteObject(font);
-            };
-            text(
-                &label,
-                RECT {
-                    left: px(33),
-                    top: px(5),
-                    right: end,
-                    bottom: px(33),
-                },
-                0xf5f7fb,
-                if !self.confirm && matches!(s.phase, PHASE_RECORDING | PHASE_PAUSED) {
-                    18
-                } else {
-                    15
-                },
-                DT_LEFT,
-            );
-            if s.phase == PHASE_RECORDING && !self.more && !self.drawing && !self.confirm {
-                text(
-                    &self.space.label(),
-                    RECT {
-                        left: px(126),
-                        top: px(5),
-                        right: end,
-                        bottom: px(33),
-                    },
-                    if self.space.warn() { 0xffbe65 } else { 0xb5bdca },
-                    12,
-                    DT_LEFT,
-                );
-            }
-            text(
-                detail,
-                RECT {
-                    left: px(33),
-                    top: px(31),
-                    right: end,
-                    bottom: px(55),
-                },
-                if s.capture_failed != 0 { 0xffbe65 } else { 0xb5bdca },
-                12,
-                DT_LEFT,
-            );
-            for (action, name, r) in buttons {
-                let background = match action {
-                    _ if self.pressed == Some(action) => 0x515666,
-                    Action::Tool(tool) if tool == self.style.tool => 0x32649a,
-                    Action::Ask | Action::Discard => 0xb4313d,
-                    Action::System if recorder().system_muted.load(Ordering::Acquire) => 0x90313e,
-                    Action::Stop if s.phase != PHASE_STARTING => 0x385884,
-                    Action::Mic if recorder().mic_muted.load(Ordering::Acquire) => 0x90313e,
-                    _ => 0x2f333c,
-                };
-                SetDCBrushColor(dc, color(background));
-                RoundRect(dc, r.left, r.top, r.right, r.bottom, px(14), px(14));
-                let symbol = matches!(
-                    action,
-                    Action::Pointer | Action::Tool(_) | Action::Color | Action::More
-                );
-                let foreground = if action == Action::Color {
-                    self.style.rgb()
-                } else {
-                    0xf4f6fa
-                };
-                text(
-                    tr(name),
-                    r,
-                    foreground,
-                    if symbol { 18 } else { 13 },
-                    DT_CENTER,
-                );
-            }
-            SelectObject(dc, old_pen);
-            SelectObject(dc, old_brush);
-        }
-    }
-}
-
-fn color(rgb: u32) -> u32 {
-    rgb.swap_bytes() >> 8
 }
 
 fn paint(hwnd: HWND) {
@@ -398,22 +230,11 @@ fn paint(hwnd: HWND) {
         HUD.with_borrow(|slot| {
             let Some(hud) = slot.as_ref() else { return };
             if hwnd != hud.bar {
-                SetDCBrushColor(dc, color(hud.accent()));
+                SetDCBrushColor(dc, colorref(hud.edge_color()));
                 FillRect(dc, &r, GetStockObject(DC_BRUSH));
                 return;
             }
-            let mem = CreateCompatibleDC(dc);
-            let bitmap = CreateCompatibleBitmap(dc, r.right, r.bottom);
-            if !mem.is_null() && !bitmap.is_null() {
-                let old = SelectObject(mem, bitmap);
-                hud.draw(mem, r);
-                BitBlt(dc, 0, 0, r.right, r.bottom, mem, 0, 0, SRCCOPY);
-                SelectObject(mem, old);
-            } else {
-                hud.draw(dc, r);
-            }
-            DeleteObject(bitmap);
-            DeleteDC(mem);
+            hud.buffer.paint(dc, r, ps.rcPaint, |dc| hud.draw(dc, r));
         });
         EndPaint(hwnd, &ps);
     }
@@ -431,14 +252,59 @@ fn hit(hwnd: HWND, lp: LPARAM, screen: bool) -> Option<Action> {
         }
         GetClientRect(hwnd, &mut area);
     }
-    HUD.with_borrow(|slot| {
-        slot.as_ref()?
-            .buttons(area.right, area.bottom)
+    HUD.with_borrow(|slot| slot.as_ref()?.target_at(area, p))
+}
+
+impl Hud {
+    fn target_at(&self, area: RECT, p: POINT) -> Option<Action> {
+        self.buttons(area.right, area.bottom)
             .into_iter()
             .find_map(|(action, _, r)| {
                 (p.x >= r.left && p.x < r.right && p.y >= r.top && p.y < r.bottom).then_some(action)
             })
-    })
+    }
+
+    fn hover_change(
+        &mut self,
+        area: RECT,
+        next: Option<Action>,
+    ) -> Option<(bool, [Option<RECT>; 2])> {
+        if self.hover == next {
+            return None;
+        }
+        let old = std::mem::replace(&mut self.hover, next);
+        let buttons = self.buttons(area.right, area.bottom);
+        let dirty = [old, next].map(|action| {
+            buttons
+                .iter()
+                .find_map(|(a, _, r)| (Some(*a) == action).then_some(*r))
+        });
+        Some((old.is_none() && next.is_some(), dirty))
+    }
+}
+
+fn hover(hwnd: HWND, next: Option<Action>) {
+    let mut area = RECT::default();
+    unsafe {
+        GetClientRect(hwnd, &mut area);
+    }
+    let change = HUD.with_borrow_mut(|s| s.as_mut()?.hover_change(area, next));
+    let Some((entering, dirty)) = change else {
+        return;
+    };
+    unsafe {
+        if entering {
+            TrackMouseEvent(&mut TRACKMOUSEEVENT {
+                cbSize: size_of::<TRACKMOUSEEVENT>() as _,
+                dwFlags: TME_LEAVE,
+                hwndTrack: hwnd,
+                dwHoverTime: 0,
+            });
+        }
+        for r in dirty.into_iter().flatten() {
+            InvalidateRect(hwnd, &r, 0);
+        }
+    }
 }
 
 fn open_output(saved: bool) {
@@ -459,6 +325,7 @@ pub(super) fn end_ink() {
             h.drawing = false;
             h.more = false;
             h.pressed = None;
+            h.hover = None;
             h.bar
         })
     });
@@ -667,6 +534,7 @@ fn refresh(hwnd: HWND) {
             hud.more = false;
             hud.drawing = false;
             hud.pressed = None;
+            hud.hover = None;
             if !finish {
                 edges.clone_from(&hud.edges);
             }
@@ -734,10 +602,19 @@ unsafe extern "system" fn procedure(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
                 refresh(hwnd);
                 return 0;
             }
+            WM_MOUSEMOVE if bar => {
+                hover(hwnd, hit(hwnd, lp, false));
+                return 0;
+            }
+            WM_MOUSELEAVE if bar => {
+                hover(hwnd, None);
+                return 0;
+            }
             WM_LBUTTONDOWN if bar => {
                 let action = hit(hwnd, lp, false);
                 if action.is_some() {
                     SetCapture(hwnd);
+                    hover(hwnd, action);
                     HUD.with_borrow_mut(|s| {
                         if let Some(h) = s {
                             h.pressed = action;
@@ -749,15 +626,19 @@ unsafe extern "system" fn procedure(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
             }
             WM_CAPTURECHANGED | WM_LBUTTONUP if bar => {
                 let pressed = HUD.with_borrow_mut(|s| s.as_mut().and_then(|h| h.pressed.take()));
-                if msg == WM_LBUTTONUP {
+                if msg == WM_LBUTTONUP && GetCapture() == hwnd {
+                    // ReleaseCapture synchronously sends WM_CAPTURECHANGED.
                     ReleaseCapture();
-                    if let Some(action) = pressed
-                        && hit(hwnd, lp, false) == Some(action)
-                    {
-                        click(action);
-                    }
+                }
+                let Some(action) = pressed else {
+                    return 0;
+                };
+                if msg == WM_LBUTTONUP && hit(hwnd, lp, false) == Some(action) {
+                    click(action);
                 }
                 if IsWindow(hwnd) != 0 {
+                    let next = (msg == WM_LBUTTONUP).then(|| hit(hwnd, lp, false)).flatten();
+                    hover(hwnd, next);
                     InvalidateRect(hwnd, null_mut(), 0);
                     refresh(hwnd);
                 }
@@ -813,7 +694,14 @@ pub(super) fn reveal() -> bool {
             return false;
         }
     }
-    show(bar, Some(bounds))
+    if !show(bar, Some(bounds)) {
+        return false;
+    }
+    // Reopening a previously hidden bar must paint before returning too.
+    unsafe {
+        UpdateWindow(bar);
+    }
+    true
 }
 
 fn create(r: RECT, edge: bool, outside: bool) -> Option<HWND> {
@@ -953,11 +841,20 @@ pub(super) fn open(target: &RunTarget, settings: &RecordingSettings) -> bool {
             }
         }
     }
-    unsafe {
-        let radius = px(22);
-        let shape = CreateRoundRectRgn(0, 0, width + 1, height + 1, radius, radius);
-        if !shape.is_null() && SetWindowRgn(bar, shape, 0) == 0 {
-            DeleteObject(shape);
+    let theme = ToolbarTheme::load();
+    let radius = if theme.tones.high_contrast() {
+        0
+    } else {
+        theme.radius
+    };
+    frame::instant(bar);
+    if !frame::compose(bar, radius) && radius > 0 {
+        unsafe {
+            let d = px(radius * 2);
+            let shape = CreateRoundRectRgn(0, 0, width + 1, height + 1, d, d);
+            if !shape.is_null() && SetWindowRgn(bar, shape, 0) == 0 {
+                DeleteObject(shape);
+            }
         }
     }
     HUD.replace(Some(Hud {
@@ -985,14 +882,14 @@ pub(super) fn open(target: &RunTarget, settings: &RecordingSettings) -> bool {
         markers: Default::default(),
         confirm: false,
         pressed: None,
+        hover: None,
+        theme,
+        buffer: PanelBuffer::default(),
         expires: None,
     }));
     if !reveal() || unsafe { SetTimer(bar, TIMER, 125, None) } == 0 {
         close();
         return false;
-    }
-    unsafe {
-        UpdateWindow(bar);
     }
     crate::home::notify_recording();
     true

@@ -28,8 +28,10 @@ thread_local! {
     // Reuse one small surface for hover and drag repaints. Large multiline
     // hints get a temporary mask instead of increasing idle memory use.
     static SCRATCH: RefCell<Option<Mask>> = const { RefCell::new(None) };
-    // Menu headings and normal rows alternate during a single repaint.
-    static FONTS: RefCell<[Option<ToolbarFont>; 2]> = const { RefCell::new([None, None]) };
+    // A single bar can alternate title, detail, command and symbol sizes
+    // several times per frame. Keep a bounded cache for each weight.
+    static FONTS: RefCell<[[Option<ToolbarFont>; 4]; 2]> =
+        const { RefCell::new([const { [const { None }; 4] }; 2]) };
     static CAPTIONS: RefCell<[Option<CaptionTile>; 2]> = const { RefCell::new([None, None]) };
 }
 
@@ -51,7 +53,7 @@ impl Text {
         }
     }
 
-    pub(super) fn heading(mut self) -> Self {
+    pub(crate) fn heading(mut self) -> Self {
         self.bold = true;
         self
     }
@@ -59,14 +61,16 @@ impl Text {
     fn font(&self) -> Option<HFONT> {
         FONTS.with_borrow_mut(|fonts| {
             let cache = &mut fonts[usize::from(self.bold)];
-            if cache.as_ref().is_none_or(|f| f.0 != self.height) {
-                let font = labels::font(self.height, self.bold);
-                if font.is_null() {
-                    return None;
-                }
-                *cache = Some(ToolbarFont(self.height, font));
+            if let Some(font) = cache.iter().flatten().find(|f| f.0 == self.height) {
+                return Some(font.1);
             }
-            cache.as_ref().map(|f| f.1)
+            let font = labels::font(self.height, self.bold);
+            if font.is_null() {
+                return None;
+            }
+            cache.rotate_right(1);
+            cache[0] = Some(ToolbarFont(self.height, font));
+            Some(font)
         })
     }
 

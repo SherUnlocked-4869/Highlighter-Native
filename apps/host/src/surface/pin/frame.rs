@@ -1,10 +1,7 @@
 //! Display only. The client rectangle is the image rectangle, including at
 //! 1:1 and across DPI changes. No padding, extra hit target or export pixels.
 use super::*;
-use windows_sys::Win32::{
-    Graphics::Dwm::*,
-    UI::{Controls::MARGINS, HiDpi::GetDpiForWindow},
-};
+use windows_sys::Win32::UI::HiDpi::GetDpiForWindow;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Shape {
@@ -19,17 +16,6 @@ pub(super) enum Shape {
 
 fn dpi(hwnd: HWND) -> u32 {
     unsafe { GetDpiForWindow(hwnd) }.clamp(96, 480)
-}
-
-fn attribute(hwnd: HWND, name: DWMWINDOWATTRIBUTE, value: i32) -> bool {
-    unsafe {
-        DwmSetWindowAttribute(
-            hwnd,
-            name as u32,
-            (&value as *const i32).cast(),
-            size_of::<i32>() as u32,
-        ) >= 0
-    }
 }
 
 // On a regular popup DWM owns the rounded corners and the outside shadow.
@@ -66,7 +52,7 @@ pub(in crate::surface) fn shape(hwnd: HWND) {
     };
     unsafe {
         if previous.is_none() {
-            attribute(hwnd, DWMWA_TRANSITIONS_FORCEDISABLED, 1);
+            crate::chrome::frame::instant(hwnd);
         }
         if !layered {
             // Also remove a previous fallback region if the compositor has
@@ -74,16 +60,7 @@ pub(in crate::surface) fn shape(hwnd: HWND) {
             if previous.is_some() {
                 SetWindowRgn(hwnd, null_mut(), 0);
             }
-            let enabled = attribute(hwnd, DWMWA_NCRENDERING_POLICY, DWMNCRP_ENABLED);
-            let corners = attribute(hwnd, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND);
-            attribute(hwnd, DWMWA_BORDER_COLOR, DWMWA_COLOR_NONE as i32);
-            // One physical pixel requests a compositor shadow without
-            // adding a non-client border or changing the client origin.
-            let margin = MARGINS {
-                cyBottomHeight: 1,
-                ..Default::default()
-            };
-            if enabled && corners && DwmExtendFrameIntoClientArea(hwnd, &margin) >= 0 {
+            if crate::chrome::frame::compose(hwnd, 8) {
                 update(hwnd, |c| {
                     if c.editor.pin.frame == Some(next) {
                         c.editor.pin.frame = Some(Shape::Composited);

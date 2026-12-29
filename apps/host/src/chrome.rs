@@ -1,5 +1,8 @@
 //! Shared screen-only GDI chrome. Blend the four antialiased corners into
 //! the actual clipped destination. Long straight spans stay opaque.
+mod buffer;
+pub(crate) use buffer::PanelBuffer;
+pub(crate) mod frame;
 pub(crate) mod menu;
 use platform_win::appearance::colorref;
 use std::cell::RefCell;
