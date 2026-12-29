@@ -102,9 +102,14 @@ try {
         $filters += 'local_search::fixture::holding_'
         $filters += 'clipboard::fixture::image_menu_'
         $filters += 'todo::fixture::toolbar_menus_'
+        $filters += 'todo::fixture::widget_and_quick'
         $filters += 'todo::fixture::tag_and_sort_'
         $filters += 'todo::fixture::lists::composer_list_popup'
         $filters += 'todo::fixture::picker::'
+    }
+    if ($Suite -in 'Motion', 'All') {
+        $filters += 'todo::widget::dock::tests::'
+        $filters += 'todo::widget::slide::tests::'
     }
     if ($Suite -eq 'Motion') {
         $filters += 'home::controls::fixture::nested_page_transitions'

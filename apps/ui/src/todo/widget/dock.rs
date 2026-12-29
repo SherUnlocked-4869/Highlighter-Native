@@ -118,34 +118,35 @@ fn region(client: BoxPx, window: BoxPx, dpi: i32, edge: Edge, amount: f32) -> Bo
     BoxPx { x, y, w, h }
 }
 
-fn bounds(hwnd: HWND) -> Option<(BoxPx, BoxPx, BoxPx, i32)> {
+fn geometry(hwnd: HWND) -> Option<(BoxPx, BoxPx, i32)> {
     unsafe {
         let mut outside = RECT::default();
         let mut inside = RECT::default();
         let mut origin = POINT::default();
-        let mut info = MONITORINFO {
-            cbSize: std::mem::size_of::<MONITORINFO>() as u32,
-            ..Default::default()
-        };
-        let monitor = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
         if GetWindowRect(hwnd, &mut outside) == 0
             || GetClientRect(hwnd, &mut inside) == 0
             || ClientToScreen(hwnd, &mut origin) == 0
-            || GetMonitorInfoW(monitor, &mut info) == 0
         {
             return None;
         }
-        let c = BoxPx {
+        let client = BoxPx {
             x: origin.x,
             y: origin.y,
             ..inside.into()
         };
-        Some((
-            outside.into(),
-            c,
-            info.rcWork.into(),
-            GetDpiForWindow(hwnd).max(96) as i32,
-        ))
+        Some((outside.into(), client, GetDpiForWindow(hwnd).max(96) as i32))
+    }
+}
+
+fn bounds(hwnd: HWND) -> Option<(BoxPx, BoxPx, BoxPx, i32)> {
+    let (frame, client, dpi) = geometry(hwnd)?;
+    let mut info = MONITORINFO {
+        cbSize: std::mem::size_of::<MONITORINFO>() as u32,
+        ..Default::default()
+    };
+    unsafe {
+        let monitor = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+        (GetMonitorInfoW(monitor, &mut info) != 0).then(|| (frame, client, info.rcWork.into(), dpi))
     }
 }
 
@@ -197,14 +198,47 @@ pub(super) fn prepare(hwnd: HWND) -> Result<Option<Edge>, ()> {
     Ok(Some(edge))
 }
 
-pub(super) fn clip(hwnd: HWND, edge: Edge, amount: f32) -> Result<(), ()> {
-    let (frame, client, _, dpi) = bounds(hwnd).ok_or(())?;
+// Adjacent animation frames can round to the same physical pixels. Replacing
+// that region would ask Windows to repaint the window and its frame again.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) struct Clip {
+    window: usize,
+    rect: BoxPx,
+    diameter: i32,
+}
+
+impl Clip {
+    fn apply(
+        self,
+        active: &mut Option<Self>,
+        install: impl FnOnce() -> Result<(), ()>,
+    ) -> Result<(), ()> {
+        if *active != Some(self) {
+            install()?;
+            *active = Some(self);
+        }
+        Ok(())
+    }
+}
+
+pub(super) fn clip(
+    hwnd: HWND,
+    edge: Edge,
+    amount: f32,
+    active: &mut Option<Clip>,
+) -> Result<(), ()> {
+    let (frame, client, dpi) = geometry(hwnd).ok_or(())?;
     if client.w <= 0 || client.h <= 0 {
         return Err(());
     }
     let r = region(client, frame, dpi, edge, amount);
     let diameter = scaled(GRIP, dpi).min(r.w.min(r.h));
-    unsafe {
+    let next = Clip {
+        window: hwnd as usize,
+        rect: r,
+        diameter,
+    };
+    next.apply(active, || unsafe {
         let handle = CreateRoundRectRgn(r.x, r.y, r.right(), r.bottom(), diameter, diameter);
         if handle.is_null() {
             return Err(());
@@ -213,8 +247,8 @@ pub(super) fn clip(hwnd: HWND, edge: Edge, amount: f32) -> Result<(), ()> {
             DeleteObject(handle);
             return Err(());
         }
-    }
-    Ok(())
+        Ok(())
+    })
 }
 
 pub(super) fn unfold(hwnd: HWND) -> bool {
@@ -260,6 +294,49 @@ pub(super) fn transparency(hwnd: HWND, w: &Window, value: u8) -> Result<bool, ()
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn only_new_physical_clips_repaint_and_failed_updates_are_retried() {
+        let client = BoxPx {
+            x: -370,
+            y: 4,
+            w: 360,
+            h: 520,
+        };
+        let mask = |amount| Clip {
+            window: 1,
+            rect: region(client, client, 120, Edge::Left, amount),
+            diameter: scaled(GRIP, 120),
+        };
+        let mut active = None;
+        let mut updates = 0;
+        for amount in [0., 0.0001, 0.5, 0.9999, 1., 0.5, 0.5001] {
+            let frame = mask(amount);
+            frame
+                .apply(&mut active, || {
+                    updates += 1;
+                    Ok(())
+                })
+                .unwrap();
+            assert_eq!(active, Some(frame));
+        }
+        assert_eq!(updates, 4);
+
+        let changed = Clip {
+            diameter: scaled(GRIP, 144),
+            ..mask(0.5)
+        };
+        assert!(changed.apply(&mut active, || Err(())).is_err());
+        assert_eq!(active, Some(mask(0.5)));
+        changed.apply(&mut active, || Ok(())).unwrap();
+        assert_eq!(active, Some(changed));
+        let other = Clip {
+            window: 2,
+            ..changed
+        };
+        other.apply(&mut active, || Ok(())).unwrap();
+        assert_eq!(active, Some(other));
+    }
+
     #[test]
     fn edge_threshold_and_grip_follow_the_negative_monitor_work_area() {
         let work = BoxPx {

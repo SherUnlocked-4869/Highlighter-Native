@@ -30,6 +30,7 @@ pub(super) struct Motion {
     amount: f32,
     slide: Option<Slide>,
     scheduled: bool,
+    applied: Option<dock::Clip>,
 }
 
 impl Widget {
@@ -121,7 +122,7 @@ impl Page {
         if amount == 0. && self.widget.motion.slide.is_none() {
             self.reset_clip(cx);
         } else if let Some(hwnd) = self.handle()
-            && dock::clip(hwnd, edge, amount).is_err()
+            && dock::clip(hwnd, edge, amount, &mut self.widget.motion.applied).is_err()
         {
             self.reset_clip(cx);
             self.fail("暂时无法启用贴边收起", cx);
