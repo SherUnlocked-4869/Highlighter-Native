@@ -301,6 +301,7 @@ impl Canvas {
     // after the source, dimming, redactions and controls have all been drawn.
     fn paint_layers(&mut self, hwnd: HWND, dc: HDC, dirty: RECT) -> Option<&'static str> {
         let notice = self.paint_canvas(hwnd, dc, dirty);
+        editor::watermark::paint_shell(self, dc);
         if self.pinned && self.pass == pin::Mode::Through {
             locate::paint(hwnd, dc, self);
         }

@@ -14,6 +14,12 @@ struct Frame {
 pub(crate) struct PanelBuffer(RefCell<Option<Frame>>);
 
 impl PanelBuffer {
+    pub(crate) fn clear(&self) {
+        if let Ok(mut frame) = self.0.try_borrow_mut() {
+            *frame = None;
+        }
+    }
+
     pub(crate) fn paint(&self, target: HDC, area: RECT, dirty: RECT, draw: impl Fn(HDC)) {
         let (x, y) = (dirty.left.max(0), dirty.top.max(0));
         let (end, bottom) = (dirty.right.min(area.right), dirty.bottom.min(area.bottom));

@@ -1,12 +1,19 @@
 //! The non-modal panel is a child of the capture window. Only its preview
 //! is part of the scene. Native text controls provide IME, selection and paste.
 use super::*;
-use crate::settings::watermark::Watermark;
+use crate::{chrome::PanelBuffer, settings::watermark::Watermark};
+use platform_win::appearance::{ToolbarTheme, colorref};
 use windows_sys::Win32::UI::{
     Controls::{EM_SETCUEBANNER, EM_SETLIMITTEXT, EM_SETSEL, WM_MOUSELEAVE},
     Shell::{DefSubclassProc, SetWindowSubclass},
 };
 mod paint_panel;
+#[cfg(test)]
+mod tests;
+
+thread_local! {
+    static BUFFER: PanelBuffer = PanelBuffer::default();
+}
 const CLASS: *const u16 = w!("Highlighter.Native.Watermark");
 const PANEL: i32 = 4700;
 const WIDTH: i32 = 252;
@@ -20,9 +27,11 @@ const SIZE: u8 = 6;
 const ANGLE: u8 = 7;
 const CANCEL: u8 = 8;
 const APPLY: u8 = 9;
+const DATE_END: i32 = 230;
+const ACTIONS: [(u8, i32, i32, &str); 2] = [(CANCEL, 91, 57, "取消"), (APPLY, 156, 84, "添加水印")];
 const ROWS: [i32; 7] = [12, 46, 74, 104, 136, 166, 200];
 
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
 pub(super) struct Controls {
     focus: u8,
     pressed: u8,
@@ -43,7 +52,49 @@ impl Scale {
         (dip * self.0 + WIDTH / 2) / WIDTH
     }
     fn dip(self, px: i32) -> i32 {
-        (px * WIDTH).div_euclid(self.0)
+        // The unique inverse of the rounded left/top bounds, including
+        // the first and last physical pixel at fractional scaling.
+        (px * WIDTH + WIDTH / 2 - 1).div_euclid(self.0)
+    }
+    fn control_row(self, id: u8) -> Option<RECT> {
+        match id {
+            TEXT..=ANGLE => Some(self.rect(8, ROWS[usize::from(id - 1)], 232, 26)),
+            CANCEL | APPLY => Some(self.rect(91, 244, 149, 30)),
+            _ => None,
+        }
+    }
+    fn diameter(self, theme: ToolbarTheme) -> i32 {
+        if theme.tones.high_contrast() {
+            0
+        } else {
+            self.px(2 * theme.radius.min(9))
+        }
+    }
+    // A child HWND only supports a binary region. Leave four small squares
+    // to the parent, which composites them on top of the actual selection.
+    fn region(self, theme: ToolbarTheme) -> HRGN {
+        let d = self.diameter(theme);
+        if d <= 1 {
+            return null_mut();
+        }
+        let c = (d + 1) / 2;
+        let (w, h) = (self.0, self.px(HEIGHT));
+        unsafe {
+            let rows = CreateRectRgn(0, c, w, h - c);
+            let cols = CreateRectRgn(c, 0, w - c, h);
+            let ok =
+                !rows.is_null() && !cols.is_null() && CombineRgn(rows, rows, cols, RGN_OR) != 0;
+            if !cols.is_null() {
+                DeleteObject(cols);
+            }
+            if ok {
+                return rows;
+            }
+            if !rows.is_null() {
+                DeleteObject(rows);
+            }
+            null_mut()
+        }
     }
     fn rect(self, x: i32, y: i32, w: i32, h: i32) -> RECT {
         RECT {
@@ -67,22 +118,69 @@ pub(in crate::surface) fn bounds(c: &Canvas) -> Option<Area> {
     {
         return None;
     }
-    let bar = c.strip_bounds()?;
-    let width = ((WIDTH * c.editor.strip_dpi.max(96) + 48) / 96)
-        .min(c.screen.w - 12)
-        .min((c.screen.h - 12) * WIDTH / HEIGHT)
-        .max(1);
-    let scale = Scale(width);
-    let h = scale.px(HEIGHT);
-    let gap = scale.px(6);
-    let x = bar.x.min(c.screen.w - width - gap).max(gap);
-    let below = bar.y + bar.h + gap;
-    let y = if below + h + gap <= c.screen.h {
-        below
+    Some(layout(c.screen, c.strip_bounds()?, c.editor.strip_dpi))
+}
+
+fn layout(screen: Area, bar: Area, dpi: i32) -> Area {
+    let width = (WIDTH * dpi.max(96) + 48) / 96;
+    let gap = Scale(width)
+        .px(6)
+        .min((screen.w.min(screen.h) - 1).max(0) / 2);
+    let fit = |w: i32, h: i32| width.min(w - gap * 2).min((h - gap * 2) * WIDTH / HEIGHT);
+    // Prefer below, then above. Use the side with enough room before
+    // reducing the size of both the panel and its native edit controls.
+    let available = [
+        fit(screen.w, screen.h - bar.y - bar.h),
+        fit(screen.w, bar.y),
+        fit(screen.w - bar.x - bar.w, screen.h),
+        fit(bar.x, screen.h),
+    ];
+    let best = available.iter().copied().max().unwrap_or_default();
+    let w = if best > 0 {
+        best
     } else {
-        (bar.y - h - gap).max(gap)
+        fit(screen.w, screen.h).max(1)
     };
-    Some(Area { x, y, w: width, h })
+    let h = Scale(w).px(HEIGHT);
+    let x = bar.x.min(screen.w - w - gap).max(gap);
+    let y = bar.y.min(screen.h - h - gap).max(gap);
+    let (x, y) = match available.iter().position(|&v| v == w) {
+        Some(0) => (x, bar.y + bar.h + gap),
+        Some(1) => (x, bar.y - h - gap),
+        Some(2) => (bar.x + bar.w + gap, y),
+        Some(3) => (bar.x - w - gap, y),
+        _ => (x, y),
+    };
+    Area { x, y, w, h }
+}
+
+pub(in crate::surface) fn paint_shell(c: &Canvas, dc: HDC) {
+    let Some(a) = bounds(c) else { return };
+    let r = RECT {
+        left: a.x,
+        top: a.y,
+        right: a.x + a.w,
+        bottom: a.y + a.h,
+    };
+    unsafe {
+        if RectVisible(dc, &r) == 0 {
+            return;
+        }
+        let saved = SaveDC(dc);
+        if saved != 0 {
+            paint_panel::shell(dc, r, c.editor.toolbar_theme);
+            RestoreDC(dc, saved);
+        }
+    }
+}
+
+fn snapshot(panel: HWND) -> Option<(Controls, ToolbarTheme)> {
+    let owner = unsafe { GetParent(panel) };
+    CANVASES.with(|all| {
+        let all = all.try_borrow().ok()?;
+        let editor = &all.get(&owner)?.editor;
+        (editor.tool == Tool::Watermark).then_some((editor.water_controls, editor.toolbar_theme))
+    })
 }
 
 pub(in crate::surface) fn refresh_language(owner: HWND) {
@@ -95,10 +193,13 @@ pub(in crate::surface) fn refresh_language(owner: HWND) {
 }
 
 pub(in crate::surface) fn sync(owner: HWND) {
-    let bounds = CANVASES.with_borrow(|all| all.get(&owner).and_then(bounds));
+    let bounds = CANVASES.with_borrow(|all| {
+        let c = all.get(&owner)?;
+        Some((bounds(c)?, c.editor.toolbar_theme))
+    });
     unsafe {
         let child = GetDlgItem(owner, PANEL);
-        let Some(a) = bounds else {
+        let Some((a, theme)) = bounds else {
             if !child.is_null() {
                 let focus = GetFocus();
                 if focus == child || IsChild(child, focus) != 0 {
@@ -112,8 +213,40 @@ pub(in crate::surface) fn sync(owner: HWND) {
             let mut p = POINT::default();
             ClientToScreen(child, &mut p);
             ScreenToClient(owner, &mut p);
-            if (p.x, p.y) != (a.x, a.y) {
-                SetWindowPos(child, HWND_TOP, a.x, a.y, a.w, a.h, SWP_NOACTIVATE);
+            let mut r = RECT::default();
+            GetClientRect(child, &mut r);
+            let resized = (r.right, r.bottom) != (a.w, a.h);
+            if ((p.x, p.y) != (a.x, a.y) || resized)
+                && SetWindowPos(
+                    child,
+                    HWND_TOP,
+                    a.x,
+                    a.y,
+                    a.w,
+                    a.h,
+                    SWP_NOACTIVATE | SWP_NOREDRAW,
+                ) != 0
+            {
+                let old = RECT {
+                    left: p.x,
+                    top: p.y,
+                    right: p.x + r.right,
+                    bottom: p.y + r.bottom,
+                };
+                InvalidateRect(owner, &old, 0);
+                if resized {
+                    // Preserve the EDIT children, selection and IME state.
+                    layout_fields(child);
+                    position(owner, child, a, theme);
+                } else {
+                    invalidate_shell(owner, a);
+                }
+                RedrawWindow(
+                    child,
+                    null_mut(),
+                    null_mut(),
+                    RDW_INVALIDATE | RDW_NOERASE | RDW_ALLCHILDREN,
+                );
             }
             return;
         }
@@ -149,16 +282,18 @@ pub(in crate::surface) fn sync(owner: HWND) {
             });
             return;
         }
-        let radius = Scale(a.w).px(18);
-        let region = CreateRoundRectRgn(0, 0, a.w + 1, a.h + 1, radius, radius);
-        if !region.is_null() && SetWindowRgn(child, region, 0) == 0 {
-            DeleteObject(region);
-        }
+        position(owner, child, a, theme);
         ShowWindow(child, SW_SHOWNOACTIVATE);
         if session::foreground(owner) {
             focus(child, TEXT);
             SendMessageW(GetDlgItem(child, TEXT.into()), EM_SETSEL, 0, -1);
         }
+        RedrawWindow(
+            child,
+            null_mut(),
+            null_mut(),
+            RDW_INVALIDATE | RDW_NOERASE | RDW_UPDATENOW | RDW_ALLCHILDREN,
+        );
     }
 }
 
@@ -183,10 +318,30 @@ fn state(panel: HWND) -> Option<(Watermark, Controls)> {
     })
 }
 
-fn fields(panel: HWND) -> bool {
-    let Some((mark, _)) = state(panel) else {
-        return false;
+fn invalidate_shell(owner: HWND, a: Area) {
+    let r = RECT {
+        left: a.x,
+        top: a.y,
+        right: a.x + a.w,
+        bottom: a.y + a.h,
     };
+    unsafe {
+        InvalidateRect(owner, &r, 0);
+    }
+}
+
+fn position(owner: HWND, panel: HWND, a: Area, theme: ToolbarTheme) {
+    let region = Scale(a.w).region(theme);
+    unsafe {
+        if SetWindowRgn(panel, region, 0) == 0 && !region.is_null() {
+            DeleteObject(region);
+            SetWindowRgn(panel, null_mut(), 0);
+        }
+    }
+    invalidate_shell(owner, a);
+}
+
+fn layout_fields(panel: HWND) -> bool {
     let scale = Scale::for_window(panel);
     unsafe {
         let font = CreateFontW(
@@ -208,22 +363,48 @@ fn fields(panel: HWND) -> bool {
         if font.is_null() {
             return false;
         }
-        SetWindowLongPtrW(panel, GWLP_USERDATA, font as isize);
-        for (id, value, width, limit) in [
-            (TEXT, mark.content, 166, 200usize),
-            (SIZE, mark.grid.font_size.to_string(), 34, 3),
-            (ANGLE, mark.grid.rotation.to_string(), 40, 4),
-        ] {
+        let previous = SetWindowLongPtrW(panel, GWLP_USERDATA, font as isize) as HFONT;
+        for (id, width) in [(TEXT, 166), (SIZE, 34), (ANGLE, 40)] {
             let y = ROWS[usize::from(id - 1)] + 4;
+            let r = scale.rect(67, y, width, 19);
+            let edit = GetDlgItem(panel, id.into());
+            SetWindowPos(
+                edit,
+                null_mut(),
+                r.left,
+                r.top,
+                r.right - r.left,
+                r.bottom - r.top,
+                SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOREDRAW,
+            );
+            SendMessageW(edit, WM_SETFONT, font as usize, 0);
+        }
+        if !previous.is_null() {
+            DeleteObject(previous);
+        }
+    }
+    true
+}
+
+fn fields(panel: HWND) -> bool {
+    let Some((mark, _)) = state(panel) else {
+        return false;
+    };
+    unsafe {
+        for (id, value, limit) in [
+            (TEXT, mark.content, 200usize),
+            (SIZE, mark.grid.font_size.to_string(), 3),
+            (ANGLE, mark.grid.rotation.to_string(), 4),
+        ] {
             let edit = CreateWindowExW(
                 0,
                 w!("EDIT"),
                 wide(&value).as_ptr(),
                 WS_CHILD | WS_VISIBLE | WS_TABSTOP | ES_AUTOHSCROLL as u32,
-                scale.px(67),
-                scale.px(y),
-                scale.px(width),
-                scale.px(19),
+                0,
+                0,
+                1,
+                1,
                 panel,
                 id as usize as HMENU,
                 GetModuleHandleW(null_mut()),
@@ -232,14 +413,18 @@ fn fields(panel: HWND) -> bool {
             if edit.is_null() || SetWindowSubclass(edit, Some(edit_proc), usize::from(id), 0) == 0 {
                 return false;
             }
-            SendMessageW(edit, WM_SETFONT, font as usize, 0);
             SendMessageW(edit, EM_SETLIMITTEXT, limit, 0);
             if id == TEXT {
-                SendMessageW(edit, EM_SETCUEBANNER, 0, wide(tr("输入水印文字")).as_ptr() as isize);
+                SendMessageW(
+                    edit,
+                    EM_SETCUEBANNER,
+                    0,
+                    wide(tr("输入水印文字")).as_ptr() as isize,
+                );
             }
         }
     }
-    true
+    layout_fields(panel)
 }
 
 fn change(panel: HWND, f: impl FnOnce(&mut Watermark)) {
@@ -467,22 +652,21 @@ unsafe extern "system" fn edit_proc(
 
 fn hit(x: i32, y: i32) -> u8 {
     if (244..274).contains(&y) {
-        return match x {
-            91..=148 => CANCEL,
-            156..=240 => APPLY,
-            _ => 0,
-        };
+        return ACTIONS
+            .iter()
+            .find_map(|&(id, left, w, _)| (left..left + w).contains(&x).then_some(id))
+            .unwrap_or(0);
     }
     for (i, top) in ROWS.into_iter().enumerate() {
         if (top..top + 26).contains(&y) {
             let id = (i + 1) as u8;
             let right = match id {
-                DATE => 163,
+                DATE => DATE_END,
                 COLOR => 106,
                 SIZE | ANGLE => 128,
                 _ => 240,
             };
-            if (12..right).contains(&x) {
+            if (8..right).contains(&x) {
                 return id;
             }
         }
@@ -503,9 +687,34 @@ fn slide(panel: HWND, id: u8, x: i32) {
 
 fn controls(panel: HWND, f: impl FnOnce(&mut Controls)) {
     let owner = unsafe { GetParent(panel) };
-    update(owner, |c| f(&mut c.editor.water_controls));
-    unsafe {
-        InvalidateRect(panel, null_mut(), 0);
+    let mut change = None;
+    update(owner, |c| {
+        let ui = &mut c.editor.water_controls;
+        let prev = *ui;
+        f(ui);
+        if prev != *ui {
+            change = Some((prev, *ui));
+        }
+    });
+    let Some((before, after)) = change else {
+        return;
+    };
+    let scale = Scale::for_window(panel);
+    for (old, new) in [
+        (before.hover, after.hover),
+        (before.pressed, after.pressed),
+        (before.focus, after.focus),
+    ] {
+        if old == new {
+            continue;
+        }
+        for id in [old, new] {
+            if let Some(r) = scale.control_row(id) {
+                unsafe {
+                    InvalidateRect(panel, &r, 0);
+                }
+            }
+        }
     }
 }
 
@@ -525,16 +734,30 @@ unsafe extern "system" fn panel_proc(panel: HWND, msg: u32, wp: usize, lp: isize
             WM_PAINT => {
                 let mut ps = PAINTSTRUCT::default();
                 let dc = BeginPaint(panel, &mut ps);
-                if let Some((mark, ui)) = state(panel) {
-                    paint_panel::draw(panel, dc, &mark, ui);
+                if let Some((mark, ui)) = state(panel)
+                    && let Some((_, theme)) = snapshot(panel)
+                {
+                    let scale = Scale::for_window(panel);
+                    let area = scale.rect(0, 0, WIDTH, HEIGHT);
+                    let focus = GetFocus();
+                    let focused = focus == panel || IsChild(panel, focus) != 0;
+                    BUFFER.with(|slot| {
+                        slot.paint(dc, area, ps.rcPaint, |target| {
+                            paint_panel::draw(target, scale, &mark, ui, theme, focused)
+                        })
+                    });
                 }
                 EndPaint(panel, &ps);
             }
             WM_CTLCOLOREDIT => {
                 let dc = wp as HDC;
-                SetTextColor(dc, 0xf4f4f4);
-                SetBkColor(dc, paint_panel::FIELD);
-                SetDCBrushColor(dc, paint_panel::FIELD);
+                let t = snapshot(panel)
+                    .map(|(_, theme)| theme)
+                    .unwrap_or_default()
+                    .tones;
+                SetTextColor(dc, colorref(t.ink));
+                SetBkColor(dc, colorref(t.raised));
+                SetDCBrushColor(dc, colorref(t.raised));
                 return GetStockObject(DC_BRUSH) as isize;
             }
             WM_COMMAND if IsWindowVisible(panel) != 0 && lp != 0 => {
@@ -552,7 +775,7 @@ unsafe extern "system" fn panel_proc(panel: HWND, msg: u32, wp: usize, lp: isize
                 }
             }
             WM_MOUSEMOVE | WM_LBUTTONDOWN | WM_LBUTTONUP => {
-                let Some((_, ui)) = state(panel) else {
+                let Some((ui, _)) = snapshot(panel) else {
                     return 0;
                 };
                 let scale = Scale::for_window(panel);
@@ -565,6 +788,8 @@ unsafe extern "system" fn panel_proc(panel: HWND, msg: u32, wp: usize, lp: isize
                 if msg == WM_MOUSEMOVE {
                     if ui.hover != id {
                         controls(panel, |ui| ui.hover = id);
+                    }
+                    if ui.hover == 0 && id != 0 {
                         TrackMouseEvent(&mut TRACKMOUSEEVENT {
                             cbSize: size_of::<TRACKMOUSEEVENT>() as u32,
                             dwFlags: TME_LEAVE,
@@ -608,7 +833,7 @@ unsafe extern "system" fn panel_proc(panel: HWND, msg: u32, wp: usize, lp: isize
             WM_CAPTURECHANGED => controls(panel, |ui| ui.pressed = 0),
             WM_MOUSELEAVE => controls(panel, |ui| ui.hover = 0),
             WM_KEYDOWN => {
-                if let Some((_, ui)) = state(panel) {
+                if let Some((ui, _)) = snapshot(panel) {
                     key(panel, ui.focus.max(TEXT), wp as u16);
                 }
             }
@@ -616,6 +841,7 @@ unsafe extern "system" fn panel_proc(panel: HWND, msg: u32, wp: usize, lp: isize
                 InvalidateRect(panel, null_mut(), 0);
             }
             WM_NCDESTROY => {
+                BUFFER.with(PanelBuffer::clear);
                 let font = SetWindowLongPtrW(panel, GWLP_USERDATA, 0) as HFONT;
                 if !font.is_null() {
                     DeleteObject(font);

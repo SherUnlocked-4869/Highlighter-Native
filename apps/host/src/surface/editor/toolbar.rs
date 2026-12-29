@@ -992,10 +992,8 @@ impl Canvas {
             return Some(panel.cursor((x, y), &self.editor));
         }
         let inside = |a: Area| (a.x..a.x + a.w).contains(&x) && (a.y..a.y + a.h).contains(&y);
-        if self
-            .output_panel
-            .as_ref()
-            .is_some_and(|p| inside(p.bounds()))
+        if watermark::bounds(self).is_some_and(inside)
+            || self.output_panel.as_ref().is_some_and(|p| inside(p.bounds()))
         {
             return Some(IDC_ARROW);
         }
