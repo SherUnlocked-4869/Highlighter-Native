@@ -50,9 +50,24 @@ impl Drawing {
             start..end.min(self.grid)
         };
         let cols = span(a.0, b.0);
+        // For a diagonal, intersect this scanline with the infinite strip
+        // around the segment. The final distance test still draws round caps.
+        let band = if dx.abs() > width && dy.abs() > width {
+            Some((dx / dy, radius * length.sqrt() / dy.abs()))
+        } else {
+            None
+        };
         for row in span(a.1, b.1) {
             let v = (row as f32 + 0.5) * step - y;
-            for col in cols.clone() {
+            let range = if let Some((slope, half)) = band {
+                let center = x + v * slope;
+                let left = ((center - half) * scale).floor() as usize;
+                let right = ((center + half) * scale).ceil() as usize;
+                cols.start.max(left)..cols.end.min(right)
+            } else {
+                cols.clone()
+            };
+            for col in range {
                 let u = (col as f32 + 0.5) * step - x;
                 let t = ((u * dx + v * dy) / length).clamp(0., 1.);
                 let (i, j) = (u - t * dx, v - t * dy);
@@ -484,8 +499,17 @@ impl Drawing {
             }
             Action::PinCopy => {
                 // Leave the bottom-right quadrant for the overlapping sheets.
-                self.path(&[(8, 1), (12, 5), (10, 5), (7, 8), (7, 11),
-                            (2, 6), (5, 6), (8, 3), (8, 1)]);
+                self.path(&[
+                    (8, 1),
+                    (12, 5),
+                    (10, 5),
+                    (7, 8),
+                    (7, 11),
+                    (2, 6),
+                    (5, 6),
+                    (8, 3),
+                    (8, 1),
+                ]);
                 self.path(&[(1, 12), (4, 9)]);
                 self.frame(11, 8, 16, 13);
                 self.path(&[(9, 11), (9, 16), (14, 16)]);
@@ -582,25 +606,38 @@ impl Drawing {
     }
 
     fn resolve(&self, color: u32, accent: u32, pixels: &mut [u32]) {
-        let n = self.samples;
-        let samples = (n * n) as u32;
-        for (index, pixel) in pixels.iter_mut().enumerate() {
-            let start = (index / self.side * self.grid + index % self.side) * n;
-            let mut counts = [0u32; 3];
-            for row in 0..n {
-                let at = start + row * self.grid;
-                for &ink in &self.mask[at..at + n] {
-                    counts[ink as usize] += 1;
+        match self.samples {
+            8 => self.resolve_at::<8>(color, accent, pixels),
+            4 => self.resolve_at::<4>(color, accent, pixels),
+            _ => unreachable!(),
+        }
+    }
+
+    // A new menu needs dozens of different icons on its first paint. Fixed
+    // blocks let the compiler sum the two inks without a histogram lookup
+    // per sample, keeping the original subpixel coverage and rounding.
+    fn resolve_at<const N: usize>(&self, color: u32, accent: u32, pixels: &mut [u32]) {
+        let samples = (N * N) as u32;
+        for (y, row) in pixels.chunks_exact_mut(self.side).enumerate() {
+            for (x, pixel) in row.iter_mut().enumerate() {
+                let start = y * self.grid * N + x * N;
+                let (mut foreground, mut swatch) = (0u32, 0u32);
+                for line in 0..N {
+                    let at = start + line * self.grid;
+                    for &ink in &self.mask[at..at + N] {
+                        foreground += u32::from(ink == 1);
+                        swatch += u32::from(ink == 2);
+                    }
                 }
+                // Win32 COLORREF is 00BBGGRR. The top-down DIB expects AARRGGBB.
+                let channel = |shift: u32| {
+                    let a = ((color >> shift) & 255) * foreground;
+                    let b = ((accent >> shift) & 255) * swatch;
+                    (a + b + samples / 2) / samples
+                };
+                let alpha = ((foreground + swatch) * 255 + samples / 2) / samples;
+                *pixel = (alpha << 24) | (channel(0) << 16) | (channel(8) << 8) | channel(16);
             }
-            // Win32 COLORREF is 00BBGGRR. The top-down DIB expects AARRGGBB.
-            let channel = |shift: u32| {
-                let a = ((color >> shift) & 255) * counts[1];
-                let b = ((accent >> shift) & 255) * counts[2];
-                (a + b + samples / 2) / samples
-            };
-            let alpha = ((counts[1] + counts[2]) * 255 + samples / 2) / samples;
-            *pixel = (alpha << 24) | (channel(0) << 16) | (channel(8) << 8) | channel(16);
         }
     }
 }
@@ -722,4 +759,56 @@ fn render(dc: HDC, rect: RECT, key: Key, dpi: i32) -> bool {
             ) != 0
         }
     })
+}
+
+#[test]
+fn diagonal_bands_match_full_strokes_including_both_round_caps() {
+    for side in [18, 23, 27, 31, 36, 90] {
+        let mut d = Drawing::new(side);
+        let step = 1. / (d.grid as f32 / DESIGN as f32);
+        for (a, b, width) in [
+            ((1, 1), (16, 16), 1.4),
+            ((0, 17), (15, 6), 1.4),
+            ((10, 15), (7, 1), 2.2),
+            ((17, 8), (0, 5), 1.9),
+            ((5, 8), (13, 2), 5.),
+        ] {
+            d.mask.fill(0);
+            d.stroke(a, b, width, 1);
+            let (dx, dy) = ((b.0 - a.0) as f32, (b.1 - a.1) as f32);
+            for (i, &actual) in d.mask.iter().enumerate() {
+                let x = (i % d.grid) as f32;
+                let y = (i / d.grid) as f32;
+                let u = (x + 0.5) * step - (a.0 as f32 + 0.5);
+                let v = (y + 0.5) * step - (a.1 as f32 + 0.5);
+                let t = ((u * dx + v * dy) / (dx * dx + dy * dy)).clamp(0., 1.);
+                let r = width * 0.5;
+                let inside = (u - t * dx).powi(2) + (v - t * dy).powi(2) <= r * r;
+                assert_eq!(actual, u8::from(inside), "{side} {a:?} {b:?} at {x},{y}");
+            }
+        }
+    }
+}
+
+#[test]
+fn icon_pixels_keep_both_inks_and_transparent_samples_at_each_scale() {
+    for side in [18, 23, 27, 30, 31, 36, 90] {
+        let mut d = Drawing::new(side);
+        let n = d.samples;
+        let weight = |count: usize| ((255 * count + n * n / 2) / (n * n)) as u32;
+        let mut expected = vec![0; side * side];
+        for (i, pixel) in expected.iter_mut().enumerate() {
+            let fg = i % (n * n + 1);
+            let accent = (i / (n * n + 1) * 17) % (n * n - fg + 1);
+            for j in 0..fg + accent {
+                let y = (i / side) * n + j / n;
+                let x = (i % side) * n + j % n;
+                d.mask[y * d.grid + x] = if j < fg { 1 } else { 2 };
+            }
+            *pixel = weight(fg + accent) << 24 | weight(fg) << 16 | weight(accent);
+        }
+        let mut actual = vec![0; side * side];
+        d.resolve(0x0000ff, 0xff0000, &mut actual);
+        assert_eq!(actual, expected, "icon size {side}");
+    }
 }
