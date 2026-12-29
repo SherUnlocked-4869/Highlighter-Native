@@ -135,16 +135,7 @@ impl Usage {
             header = header.child(more);
             root = root.child(header).child(metrics);
         }
-        root.child(self.animated_plot(&rows[start..], false, start != 0, w, cx))
-    }
-
-    pub(super) fn animated_plot(
-        &self, rows: &[DailyRow], detail: bool, truncated: bool, w: &Window, cx: &mut Context<Self>,
-    ) -> impl IntoElement + use<> {
-        let start = rows.first().map_or("", |r| r.day.as_str());
-        let end = rows.last().map_or("", |r| r.day.as_str());
-        let id = format!("plot-{detail}-{start}-{end}-{}-{}", self.trend_metric.label(), self.include_cache);
-        enter(self.trend_plot(rows, detail, truncated, w, cx), id, Effect::Chart)
+        root.child(self.trend_plot(&rows[start..], false, start != 0, w, cx))
     }
 
     pub(super) fn trend_metrics(&self, detail: bool, cx: &mut Context<Self>) -> Div {
@@ -254,7 +245,7 @@ impl Usage {
                 .priority(if self.modal.is_some() { 10 } else { 0 }))
     }
 
-    fn trend_plot(
+    pub(super) fn trend_plot(
         &self,
         rows: &[DailyRow],
         detail: bool,

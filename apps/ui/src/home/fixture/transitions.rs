@@ -6,6 +6,53 @@ mod dashboard;
 mod host;
 
 #[test]
+fn static_forms_do_not_replay_content_effects_on_return() {
+    let mut app = TestAppContext::single();
+    app.update(|cx| {
+        input::bind(cx);
+        cx.set_reduce_motion(false);
+    });
+    let (home, cx) = app.add_window_view(sample);
+    cx.simulate_resize(size(px(1024.), px(730.)));
+    cx.update(|w, cx| {
+        w.activate_window();
+        home.read(cx)
+            .usage
+            .clone()
+            .unwrap()
+            .update(cx, |u, _| u.synthetic_dashboard(true));
+    });
+    cx.run_until_parked();
+    let mut issues = Vec::new();
+    for (Route(page, tab), label) in navigation::pages() {
+        cx.update(|_, cx| {
+            home.update(cx, |h, cx| {
+                h.page = page;
+                h.tab = tab;
+                cx.notify();
+            })
+        });
+        cx.run_until_parked();
+        CONTROLS.set(Some(Vec::new()));
+        cx.executor()
+            .advance_clock(std::time::Duration::from_millis(16));
+        cx.update(|w, cx| w.simulate_next_frame(cx));
+        cx.run_until_parked();
+        let repeats: Vec<_> = CONTROLS
+            .take()
+            .unwrap()
+            .into_iter()
+            .filter(|(id, _)| id != "home-back")
+            .map(|(id, _)| id)
+            .collect();
+        if !repeats.is_empty() {
+            issues.push((label, repeats.len(), repeats[0].clone()));
+        }
+    }
+    assert!(issues.is_empty(), "{issues:?}");
+}
+
+#[test]
 fn moving_the_nav_indicator_reuses_the_page_until_its_content_changes() {
     let mut app = TestAppContext::single();
     app.update(|cx| {

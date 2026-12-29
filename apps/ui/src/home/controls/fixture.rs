@@ -159,7 +159,7 @@ fn nested_page_transitions_never_move_controls_or_popup_anchors() {
                     move |bounds, _, _| samples.borrow_mut().push(bounds),
                     |_, _, _, _| {},
                 ).size_full());
-            let section = enter(div().child(anchor), "test-section", Effect::Section);
+            let section = enter(div().child(anchor), "test-menu", Effect::Menu);
             div().size_full().pt(px(52.)).pl(px(16.)).when(self.showing, |root| {
                 root.child(enter(div().child(section), "test-overlay", Effect::Overlay))
             })

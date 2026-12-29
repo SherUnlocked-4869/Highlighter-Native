@@ -750,11 +750,7 @@ impl Editor {
                 block = block.child(detail::tags(m, &url).px_2().pb_2());
             }
             if let Some(d) = detail {
-                block = block.child(enter(
-                    d.view(i, &url, hit, picker, narrow, cx),
-                    ("model-detail", j),
-                    Effect::Section,
-                ));
+                block = block.child(d.view(i, &url, hit, picker, narrow, cx));
             }
             list = list.child(block);
         }

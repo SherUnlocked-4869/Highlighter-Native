@@ -198,7 +198,7 @@ impl Usage {
             }
             state.into_any_element()
         } else {
-            self.animated_plot(rows, true, false, w, cx).into_any_element()
+            self.trend_plot(rows, true, false, w, cx).into_any_element()
         };
         let mut content = div().flex().flex_col().flex_none().gap(px(10.))
             .child(controls)
