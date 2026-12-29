@@ -28,7 +28,6 @@ pub(crate) fn refresh(cx: &mut App) {
 
 #[derive(Clone, Copy)]
 pub(crate) enum Effect {
-    Page,
     Section,
     Chart,
     Drawer,
@@ -98,7 +97,6 @@ impl Effect {
     // Returning None after the deadline also stops new frame requests.
     fn opacity(self, elapsed: Duration) -> Option<f32> {
         let (ms, start) = match self {
-            Self::Page => (125., 0.88),
             Self::Section => (110., 0.90),
             Self::Chart => (120., 0.84),
             Self::Drawer => (110., 0.84),
@@ -114,7 +112,7 @@ impl Effect {
 
 #[test]
 fn transitions_are_monotonic_and_stop_requesting_frames_after_the_deadline() {
-    for effect in [Effect::Page, Effect::Section, Effect::Chart, Effect::Drawer,
+    for effect in [Effect::Section, Effect::Chart, Effect::Drawer,
                    Effect::Search, Effect::Overlay, Effect::Menu, Effect::Feedback] {
         let mut previous = 0.8;
         for ms in 0..=125 {

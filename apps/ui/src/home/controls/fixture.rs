@@ -161,7 +161,7 @@ fn nested_page_transitions_never_move_controls_or_popup_anchors() {
                 ).size_full());
             let section = enter(div().child(anchor), "test-section", Effect::Section);
             div().size_full().pt(px(52.)).pl(px(16.)).when(self.showing, |root| {
-                root.child(enter(div().child(section), "test-page", Effect::Page))
+                root.child(enter(div().child(section), "test-overlay", Effect::Overlay))
             })
         }
     }

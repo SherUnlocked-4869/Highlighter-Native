@@ -2,6 +2,83 @@
 //! between the action and the first assertion.
 use super::*;
 
+// TestPlatform records the painted geometry and color before rasterization.
+// Exclude the rail, the title bar and small moving highlights. When data is
+// unchanged, the large solid surfaces in the page must already be final.
+fn surfaces(cx: &mut VisualTestContext) -> Vec<(Bounds<gpui::ScaledPixels>, gpui::Hsla)> {
+    let page = bounds(cx, "home-page");
+    cx.update(|w, _| {
+        let scale = w.scale_factor();
+        let rect = page.scale(scale);
+        w.painted_quads()
+            .into_iter()
+            .filter(|q| {
+                rect.contains(&q.bounds.center())
+                    && q.bounds.size.width.0 >= 108. * scale
+                    && q.bounds.size.height.0 >= 24. * scale
+            })
+            .filter_map(|q| {
+                let fill = q.background.as_solid()?;
+                (fill.a > 0.).then_some((q.bounds, fill))
+            })
+            .collect()
+    })
+}
+
+#[test]
+fn all_page_surfaces_have_their_final_contrast_and_geometry_on_entry() {
+    let mut failures = Vec::new();
+    let mut visits = 0;
+    for (width, theme) in [(680., 1), (1024., 2)] {
+        let mut app = TestAppContext::single();
+        app.update(|cx| input::bind(cx));
+        let (home, cx) = app.add_window_view(sample);
+        cx.simulate_resize(size(px(width), px(600.)));
+        cx.update(|w, _| w.activate_window());
+        cx.run_until_parked();
+        let routes: Vec<_> = navigation::pages().collect();
+        assert_eq!(routes.len(), 20);
+        // Visit once in each direction, starting with a different page.
+        for &(Route(page, tab), label) in routes.iter().rev().chain(routes.iter().skip(1)) {
+            cx.update(|w, cx| {
+                assert!(w.is_window_active());
+                cx.set_reduce_motion(false);
+                home.update(cx, |h, cx| {
+                    h.page = page;
+                    h.tab = tab;
+                    h.general.appearance.theme = theme;
+                    cx.notify();
+                })
+            });
+            cx.run_until_parked();
+            let first = surfaces(cx);
+            assert!(!first.is_empty(), "{width} {label}");
+            cx.update(|w, cx| {
+                cx.set_reduce_motion(true);
+                w.simulate_next_frame(cx);
+                w.refresh();
+            });
+            cx.run_until_parked();
+            let settled = surfaces(cx);
+            if first != settled {
+                let change = first
+                    .iter()
+                    .zip(&settled)
+                    .find(|(a, b)| a != b)
+                    .map(|(a, b)| (a.1.a, b.1.a));
+                failures.push(format!("{width} {label} {change:?}"));
+            }
+            visits += 1;
+        }
+    }
+    assert_eq!(visits, 78);
+    assert!(
+        failures.is_empty(),
+        "{} of {visits}: {failures:?}",
+        failures.len()
+    );
+}
+
 #[test]
 fn a_search_hit_is_in_view_on_the_first_frame_and_does_not_scroll_again() {
     for language in Language::ALL {

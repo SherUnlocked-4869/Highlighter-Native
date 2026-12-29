@@ -726,11 +726,7 @@ impl Render for Models {
         stack()
             .w_full()
             .child(tabs)
-            .child(enter(
-                content,
-                ("model-tab", usize::from(features)),
-                Effect::Section,
-            ))
+            .child(content.id(("model-tab", usize::from(features))))
             .when(!self.notice.is_empty(), |v| {
                 v.child(
                     search::mark(

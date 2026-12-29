@@ -70,7 +70,7 @@ fn reduced_motion_skips_nested_transitions_and_immediately_settles_existing_ones
             div().size_full().when(self.0, |root| {
                 let menu = enter(div().size_full(), "motion-menu", Effect::Menu);
                 let overlay = enter(div().child(menu), "motion-overlay", Effect::Overlay);
-                root.child(enter(div().child(overlay), "motion-root", Effect::Page))
+                root.child(enter(div().child(overlay), "motion-root", Effect::Drawer))
             })
         }
     }
