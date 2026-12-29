@@ -85,6 +85,13 @@ try {
         $filters += 'home::local_search::fixture::missing_names_and_long_rules'
         $filters += 'home::ocr::fixture::runtime_hints_coalesce'
         $filters += 'home::shots::fixture::history_entry_'
+        $filters += 'local_search::fixture::opening_keeps_the_initial_answer'
+        $filters += 'local_search::fixture::identical_service_retries'
+        $filters += 'local_search::fixture::query_and_footer_targets'
+        $filters += 'clipboard::fixture::archive_startup_'
+        $filters += 'clipboard::fixture::archive_failure_and_disconnection'
+        $filters += 'clipboard::fixture::replacing_a_quick_filter'
+        $filters += 'clipboard::fixture::slow_search_reports_work'
     }
     if ($Suite -eq 'Motion') {
         $filters += 'home::controls::fixture::nested_page_transitions'
