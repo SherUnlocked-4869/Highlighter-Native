@@ -6,7 +6,7 @@
 [CmdletBinding()]
 param(
     [switch]$AllowFetch,
-    [ValidateSet('Todo', 'Recording', 'QR', 'Search', 'Clipboard', 'Gallery', 'Inspection', 'Review', 'Shortcuts', 'Motion', 'Transitions', 'Controls', 'All')]
+    [ValidateSet('Todo', 'Recording', 'QR', 'Search', 'Clipboard', 'Gallery', 'Inspection', 'Review', 'Shortcuts', 'Motion', 'Transitions', 'FrameTime', 'Controls', 'All')]
     [string]$Suite = 'Todo'
 )
 
@@ -56,7 +56,13 @@ try {
     Set-Content -LiteralPath (Join-Path $scratch 'view-tests.rs') -Encoding utf8NoBOM -Value 'fn main() { println!("cargo:rustc-cfg=todo_view_tests"); }'
     $flags = @()
     if (!$AllowFetch) { $flags += '--offline' }
+    $testFlags = @()
     $filters = @()
+    if ($Suite -eq 'FrameTime') {
+        $flags += '--release', '--no-default-features'
+        $testFlags += '--ignored', '--nocapture'
+        $filters += 'home::fixture::latency::page_frame_times'
+    }
     if ($Suite -in 'Todo', 'All') { $filters += 'todo::fixture::' }
     if ($Suite -in 'QR', 'All') { $filters += 'qr::fixture::' }
     if ($Suite -in 'Search', 'All') { $filters += 'local_search::fixture::' }
@@ -99,13 +105,19 @@ try {
         & $ffmpeg -hide_banner -loglevel error -nostdin -n -f lavfi -i 'color=c=blue:s=96x64:r=12:d=8' -f lavfi -i 'sine=frequency=1000:duration=0.1,adelay=3000:all=1,apad=whole_dur=8' -c:a aac -c:v mpeg4 -t 8 $env:HN_RECORDING_TEST_CLIP
         if ($LASTEXITCODE -ne 0) { throw 'Could not create synthetic recording fixture.' }
     }
-    & cargo test --manifest-path $path --target-dir $target -j 5 @flags --bin todo-view-tests -- @filters --test-threads=1 --format pretty |
+    & cargo test --manifest-path $path --target-dir $target -j 5 @flags --bin todo-view-tests -- @filters @testFlags --test-threads=1 --format pretty |
         Tee-Object -Variable results
     if ($LASTEXITCODE -ne 0) {
         throw 'GPUI checks failed. Check the test output and optional test dependencies.'
     }
     # Cargo succeeds if a renamed module no longer matches its filter. A
     # missing suite must also be visible when other suites in All passed.
+    if ($Suite -eq 'FrameTime') {
+        if (($results -like 'frame_us,[0-9]*').Count -ne 20 -or !($results -like 'test result: ok. 1 passed*')) {
+            throw 'Expected a complete timing table for 20 pages.'
+        }
+        return
+    }
     foreach ($filter in $filters) {
         if (-not ($results -like "test $filter* ... ok*")) {
             throw "No passing GPUI checks found for $filter"
