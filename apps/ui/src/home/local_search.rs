@@ -105,7 +105,7 @@ pub(super) struct Page {
     language: platform_win::locale::Language,
     message: Option<String>,
     receipt: motion::Receipt,
-    hit: Option<search::Highlight>,
+    pub(super) hit: Option<search::Highlight>,
     focus: FocusHandle,
 }
 

@@ -167,7 +167,7 @@ pub(super) struct Usage {
     sources_open: bool,
     pricing_open: bool,
     scroll: gpui::ScrollHandle,
-    hit: Option<search::Highlight>,
+    pub(super) hit: Option<search::Highlight>,
     prices: Vec<husage::PriceVersion>,
     snapshots: Vec<husage::exchange::SnapshotMeta>,
     import_text: Option<String>,
@@ -190,6 +190,13 @@ pub(super) struct Usage {
 impl Usage {
     pub(super) fn save_receipt(&self) -> Option<&motion::Receipt> {
         self.pricing_open.then_some(&self.price_receipt)
+    }
+
+    #[cfg(all(test, todo_view_tests))]
+    pub(super) fn synthetic_loading(&mut self) {
+        self.enabled = true;
+        self.loaded = false;
+        self.summary = None;
     }
 
     #[cfg(all(test, todo_view_tests))]

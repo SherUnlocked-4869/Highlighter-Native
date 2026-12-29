@@ -1238,8 +1238,8 @@ impl Render for Home {
                     .when_some(rail, |v, message| {
                         v.child(self.status_banner(message, cx))
                     })
-                    .child(enter(page, ("page-in", self.page * 8 + self.tab),
-                        if self.current_route().settings() { Effect::Section } else { Effect::Page }))
+                    .child(self.position_hit(enter(page, ("page-in", self.page * 8 + self.tab),
+                        if self.current_route().settings() { Effect::Section } else { Effect::Page }), cx))
                     .child(self.status_rail(w, cx))),
             )
             .children(self.receipt.view(w, cx).or_else(|| self.page_receipt(cx)?.view(w, cx)))

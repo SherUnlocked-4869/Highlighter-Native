@@ -75,9 +75,11 @@ fn bottom_click(page: &Entity<Page>, cx: &mut VisualTestContext, name: &'static 
     let target = cx.debug_bounds(name).unwrap();
     cx.simulate_click(target.center(), Default::default());
     cx.run_until_parked();
-    // The shared search highlight positions the row on the next display frame.
+    // Validation and the alert must appear at the same position on both frames.
+    let initial = cx.debug_bounds("local-search-category-error");
     cx.update(|w, cx| w.simulate_next_frame(cx));
     cx.run_until_parked();
+    assert_eq!(initial, cx.debug_bounds("local-search-category-error"));
 }
 
 fn replace(editor: &Entity<input::TextInput>, text: &str, cx: &mut VisualTestContext) {

@@ -2,6 +2,7 @@
 //! navigating to it, including the two clipboard deletion controls.
 use super::*;
 use std::{cell::Cell, time::Duration};
+mod position;
 
 pub(super) const RESULT_PAGE: usize = 12;
 pub(super) const ROW_HEIGHT: f32 = 34.;
@@ -692,6 +693,7 @@ impl Home {
 }
 
 struct Marker {
+    layout: Cell<Option<gpui::LayoutId>>,
     start: Cell<Option<std::time::Instant>>,
     done: Cell<bool>,
     ready: async_channel::Sender<bool>,
@@ -713,7 +715,9 @@ impl Highlight {
         cx: &mut Context<T>,
     ) -> Self {
         let (ready, rx) = async_channel::bounded::<bool>(1);
-        let marker = Rc::new(Marker { start: Cell::new(None), done: Cell::new(false), ready });
+        let marker = Rc::new(Marker {
+            layout: Cell::new(None), start: Cell::new(None), done: Cell::new(false), ready,
+        });
         let weak = Rc::downgrade(&marker);
         let executor = cx.background_executor().clone();
         let expiry = cx.spawn(async move |owner, cx| {
@@ -746,29 +750,14 @@ pub(super) fn mark<D: gpui::Styled + gpui::ParentElement>(
     let Some(hit) = hit.filter(|h| h.matches(labels)) else { return row };
     let marker = Rc::downgrade(&hit.marker);
     let live = marker.clone();
-    let scroll = hit.scroll.clone();
     let ink = gpui::rgb(general::colors().link);
     let radius = general::edge(6.);
-    row.relative().child(gpui::canvas(
-        move |bounds, w, _| {
-            if !marker.upgrade().is_some_and(|m| m.start.get().is_none()) { return; }
-            w.on_next_frame(move |w, cx| {
-                let Some(marker) = marker.upgrade() else { return };
-                if marker.start.get().is_some() { return; }
-                if let Some(scroll) = scroll {
-                    let area = scroll.bounds();
-                    let mut offset = scroll.offset();
-                    offset.y += if bounds.size.height + px(24.) >= area.size.height {
-                        area.origin.y + px(12.) - bounds.origin.y
-                    } else {
-                        area.center().y - bounds.center().y
-                    };
-                    scroll.set_offset(offset);
-                }
+    let paint = gpui::canvas(
+        move |_, _, cx| {
+            if let Some(marker) = marker.upgrade() && marker.start.get().is_none() {
                 marker.start.set(Some(std::time::Instant::now()));
                 let _ = marker.ready.try_send(cx.reduce_motion());
-                w.refresh();
-            });
+            }
         },
         move |bounds, _, w, cx| {
             let Some(marker) = live.upgrade().filter(|m| !m.done.get()) else { return };
@@ -788,7 +777,8 @@ pub(super) fn mark<D: gpui::Styled + gpui::ParentElement>(
             w.paint_quad(gpui::quad(bounds, radius, ink.alpha(alpha * fill),
                 px(2.), ink.alpha(alpha), Default::default()));
         },
-    ).absolute().top_0().left_0().size_full())
+    ).absolute().top_0().left_0().size_full();
+    row.relative().child(position::target(hit, paint))
 }
 
 impl Home {

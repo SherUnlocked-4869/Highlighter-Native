@@ -6,6 +6,7 @@ use highlighter_host::recording as record;
 use highlighter_host::settings::search::default_settings;
 use platform_win::locale::{Language, with_test_language};
 use std::cell::RefCell;
+mod transitions;
 
 type Rect = Bounds<gpui::Pixels>;
 thread_local! {

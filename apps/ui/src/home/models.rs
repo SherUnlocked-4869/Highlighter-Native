@@ -22,7 +22,7 @@ const PROTOCOLS: [(&str, &str); 2] = [
 ];
 
 pub(super) struct Models {
-    hit: Option<search::Highlight>,
+    pub(super) hit: Option<search::Highlight>,
     picker: filter_popup::Picker,
     receipt: motion::Receipt,
     hit_provider: Option<String>,

@@ -252,7 +252,7 @@ pub(super) struct Page {
     visible: bool,
     status_sync: status_sync::StatusSync,
     window: gpui::AnyWindowHandle,
-    hit: Option<search::Highlight>,
+    pub(super) hit: Option<search::Highlight>,
     focus: FocusHandle,
     picker: filter_popup::Picker,
 }

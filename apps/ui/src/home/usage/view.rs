@@ -1164,6 +1164,7 @@ impl Usage {
         let available = !self.jobs.busy();
         let mut wrapper = card();
         let header = div().id("usage-pricing-toggle").role(Role::Button).tab_index(0).cursor_pointer()
+            .debug_selector(|| "usage-pricing-toggle".into())
             .flex().flex_wrap().min_h(px(32.)).items_center().justify_between().gap(px(8.))
             .child(div().text_size(px(14.)).font_weight(gpui::FontWeight::SEMIBOLD).child(u("config.usage.dashboard.pricing")))
             .child(div().text_size(px(11.)).text_color(muted()).child(u("config.usage.dashboard.price-unit")))

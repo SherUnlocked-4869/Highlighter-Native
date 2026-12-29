@@ -6,7 +6,7 @@
 [CmdletBinding()]
 param(
     [switch]$AllowFetch,
-    [ValidateSet('Todo', 'Recording', 'QR', 'Search', 'Clipboard', 'Gallery', 'Inspection', 'Review', 'Shortcuts', 'Motion', 'Controls', 'All')]
+    [ValidateSet('Todo', 'Recording', 'QR', 'Search', 'Clipboard', 'Gallery', 'Inspection', 'Review', 'Shortcuts', 'Motion', 'Transitions', 'Controls', 'All')]
     [string]$Suite = 'Todo'
 )
 
@@ -68,8 +68,12 @@ try {
     }
     if ($Suite -in 'Review', 'All') { $filters += 'review::fixture::' }
     if ($Suite -in 'Shortcuts', 'All') { $filters += 'home::recorder::diagnostics::fixture::' }
-    if ($Suite -in 'Motion', 'Controls', 'All') {
+    if ($Suite -in 'Motion', 'Transitions', 'Controls', 'All') {
         $filters += 'motion::fixture::'
+    }
+    if ($Suite -eq 'Transitions') {
+        $filters += 'home::fixture::transitions::'
+        $filters += 'home::local_search::fixture::missing_names_and_long_rules'
     }
     if ($Suite -eq 'Motion') {
         $filters += 'home::controls::fixture::nested_page_transitions'
