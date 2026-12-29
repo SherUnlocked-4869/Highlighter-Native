@@ -33,6 +33,7 @@ const PERIOD_TABS: [(Period, &str); 6] = [
     (Period::All, "config.usage.tab.total"),
     (Period::Custom, "config.usage.tab.custom"),
 ];
+const METRIC_HEIGHT: f32 = 112.;
 
 fn u(key: &str) -> String { usage_text(key).to_owned() }
 fn uf(key: &str, args: &[(&str, String)]) -> String {
@@ -109,8 +110,11 @@ impl Usage {
     }
 
     fn refresh_button(&self, cx: &mut Context<Self>) -> Stateful<Div> {
-        let text = if self.scanning { u("config.usage.state.scanning-title") } else { u("config.usage.refresh") };
+        let text = if self.scanning {
+            platform_win::locale::pick("扫描中", "Scanning", "掃描中").to_owned()
+        } else { u("config.usage.refresh") };
         button("usage-refresh", text, false, !self.scanning)
+            .flex_none().w(px(platform_win::locale::pick(76., 94., 88.)))
             .when(!self.scanning, |d| d.on_click(cx.listener(|this, _, w, cx| this.request_scan(w, cx))))
     }
 
@@ -141,11 +145,25 @@ impl Usage {
     }
 
     pub(super) fn loading_page(&mut self, w: &mut Window, cx: &mut Context<Self>, show_wait: bool) -> Div {
-        let offset = (-self.scroll.offset().y).max(px(0.));
-        div().w_full().flex().flex_col().gap(px(10.)).child(self.toolbar(w, cx))
-            .child(div().mt(offset).flex().items_center().justify_center().min_h(px(180.)).rounded(general::edge(12.)).border_1().border_color(line()).bg(rgb(0xffffff))
-                .when(!show_wait, |d| d.opacity(0.))
-                .text_size(px(12.5)).text_color(muted()).child(u("config.usage.state.loading")))
+        // The report was discarded on leave. Keep just the scroll extent
+        // until the replacement has its own measured height. Re-reading the
+        // clamped offset on each layout would walk the reader up the page.
+        let offset = *self.loading_offset.get_or_insert_with(|| (-self.scroll.offset().y).max(px(0.)));
+        let cols = Self::kpi_columns(w);
+        let slots = (0..6).map(|_| {
+            div().flex_1().min_w_0().min_h(px(METRIC_HEIGHT)).p(px(13.)).flex().flex_col().gap(px(12.))
+                .child(div().w(px(60.)).h(px(8.)).rounded_full().bg(line()))
+                .child(div().w(px(94.)).h(px(18.)).rounded(general::edge(5.)).bg(rgb(0xf3f6fa)))
+        });
+        let skeleton = Self::metric_rows(cols, slots).relative().mt(offset)
+            .when(show_wait, |d| d.child(div().absolute().top_0().left_0().w_full()
+                .flex().justify_center().pt(px(66.))
+                .child(div().id("usage-wait").role(Role::Status).debug_selector(|| "usage-wait".into())
+                    .text_size(px(12.5)).text_color(muted()).bg(rgb(0xffffff))
+                    .px(px(10.)).child(u("config.usage.state.loading")))));
+        div().w_full().flex().flex_col().gap(px(10.))
+            .when(offset > px(0.), |d| d.min_h(offset + w.viewport_size().height))
+            .child(self.toolbar(w, cx)).child(skeleton)
     }
 
     pub(super) fn load_error_page(&mut self, cx: &mut Context<Self>) -> Div {
@@ -162,23 +180,19 @@ impl Usage {
 
     fn state_banner(&self, state: ViewState, cx: &mut Context<Self>) -> Option<Div> {
         let (title, body) = match state {
-            ViewState::Scanning => ("config.usage.state.scanning-title", "config.usage.state.scanning-body"),
             ViewState::Empty => ("config.usage.state.empty-title", "config.usage.state.empty-body"),
             ViewState::Absent => ("config.usage.state.absent-title", "config.usage.state.absent-body"),
             ViewState::Unreadable => ("config.usage.state.unreadable-title", "config.usage.state.unreadable-body"),
             ViewState::Error => ("config.usage.state.error-title", "config.usage.state.error-body"),
             _ => return None,
         };
-        let mut banner = div().flex().items_center().justify_between().gap(px(12.)).flex_wrap().p(px(12.))
+        let banner = div().flex().items_center().justify_between().gap(px(12.)).flex_wrap().p(px(12.))
             .rounded(general::edge(12.)).border_1().border_color(line()).bg(rgb(0xf6f9fd))
             .child(div().flex_1().min_w(px(220.)).flex().flex_col().gap(px(2.))
                 .child(div().text_size(px(13.)).font_weight(gpui::FontWeight::SEMIBOLD).child(u(title)))
                 .child(div().text_size(px(12.)).text_color(muted()).child(u(body))));
-        if state != ViewState::Scanning {
-            banner = banner.child(button("usage-banner-refresh", u("config.usage.refresh"), false, !self.scanning)
-                .when(!self.scanning, |d| d.on_click(cx.listener(|this, _, w, cx| this.request_scan(w, cx)))));
-        }
-        Some(banner)
+        Some(banner.child(button("usage-banner-refresh", u("config.usage.refresh"), false, !self.scanning)
+            .when(!self.scanning, |d| d.on_click(cx.listener(|this, _, w, cx| this.request_scan(w, cx))))))
     }
 
     fn coverage_card(&mut self, cx: &mut Context<Self>, disabled: bool) -> Div {
@@ -344,16 +358,6 @@ impl Usage {
         let toolbar = self.toolbar(w, cx);
         root = root.child(toolbar);
         if let Some(banner) = self.state_banner(state, cx) { root = root.child(banner); }
-        let details_status = self.summary.as_ref().and_then(|s| s.details.as_ref()).map(|d| d.status);
-        if let Some(status) = details_status && status != husage::DetailStatus::Ready {
-            let key = if status == husage::DetailStatus::Pending { "config.usage.dashboard.detail-pending" } else { "config.usage.dashboard.detail-partial" };
-            root = root.child(div().text_size(px(12.)).text_color(muted()).child(u(key)));
-        }
-        if let Some(note) = self.transfer_status(cx) {
-            root = root.child(note);
-        } else if let Some(message) = &self.message {
-            root = root.child(div().text_size(px(11.5)).text_color(muted()).child(platform_win::locale::tr_error(message)));
-        }
         let mut dashboard = div().flex().flex_col().gap(px(10.)).w_full().min_w_0();
         dashboard = dashboard.child(self.kpi_grid(w, cx));
         let trend = self.trend_card(w, cx);
@@ -425,8 +429,28 @@ impl Usage {
         if self.custom_editing || self.period == Period::Custom {
             controls = controls.child(self.custom_range_row(w, cx));
         }
-        controls.child(self.filter_row(cx))
-            .child(div().text_size(px(10.5)).line_height(px(15.)).text_color(muted()).child(u("config.usage.dashboard.keyboard-hint")))
+        controls.child(self.filter_row(cx)).child(self.toolbar_status(cx))
+    }
+
+    fn toolbar_status(&self, cx: &Context<Self>) -> Div {
+        let detail = self.summary.as_ref().and_then(|s| s.details.as_ref()).and_then(|d| match d.status {
+            husage::DetailStatus::Ready => None,
+            husage::DetailStatus::Pending => Some("config.usage.dashboard.detail-pending"),
+            _ => Some("config.usage.dashboard.detail-partial"),
+        });
+        let action = self.transfer_status(cx).or_else(|| self.message.as_ref().map(|message|
+            div().child(platform_win::locale::tr_error(message))));
+        let mut row = div().flex().flex_col().justify_center().min_h(px(32.))
+            .text_size(px(11.5)).line_height(px(15.)).text_color(muted());
+        if action.is_none() && detail.is_none() {
+            return if self.scanning {
+                row.child(u("config.usage.state.scanning-body"))
+            } else {
+                row.text_size(px(10.5)).child(u("config.usage.dashboard.keyboard-hint"))
+            };
+        }
+        if let Some(key) = detail { row = row.child(u(key)); }
+        row.children(action)
     }
 
     fn filter_row(&mut self, cx: &mut Context<Self>) -> Div {
@@ -520,6 +544,11 @@ fn spark(samples: &[DailyRow], color: gpui::Rgba, read: impl Fn(&DailyRow) -> Op
 fn active_day(row: &DailyRow) -> bool { row.totals.active() }
 
 impl Usage {
+    fn kpi_columns(w: &Window) -> usize {
+        let width = Self::content_width(w);
+        if width >= px(1180.) { 6 } else if width >= px(555.) { 3 } else { 2 }
+    }
+
     fn kpi_grid(&self, w: &Window, cx: &mut Context<Self>) -> Div {
         let Some(summary) = self.summary.as_ref() else { return div(); };
         let details_ref = &summary.details;
@@ -527,19 +556,21 @@ impl Usage {
         let active_days = self.daily.as_ref().map(|d| d.rows.iter().filter(|r| active_day(r)).count()).unwrap_or(0);
         let active_hours: u64 = self.daily.as_ref().map(|d| d.rows.iter().map(|r| r.active_hours).sum()).unwrap_or(0);
         let width = Self::content_width(w);
-        let cols: usize = if width >= px(1180.) { 6 } else if width >= px(555.) { 3 } else { 2 };
+        let cols = Self::kpi_columns(w);
         let value_px = if width < px(419.) { 20. } else { 26. };
         let days = self.daily.as_ref().map(|d| d.rows.as_slice()).unwrap_or_default();
         let kpi = |family: usize, value: String, label: Div, detail: String, trend: Option<Div>| {
             let color = general::tool_ink(family);
-            div().flex_1().min_w_0().p(px(13.)).min_h(px(108.)).flex().flex_col().gap(px(4.))
-                .child(div().flex().items_center().gap(px(6.)).min_h(px(19.))
+            // Two lines of detail fit in the same slot on a narrow pane.
+            // Longer content can still grow instead of being clipped.
+            div().flex_1().min_w_0().px(px(13.)).py(px(10.)).min_h(px(METRIC_HEIGHT)).flex().flex_col().gap(px(4.))
+                .child(div().flex().items_center().gap(px(6.)).min_h(px(19.)).line_height(px(18.))
                     .child(div().flex_none().size(px(6.)).rounded_full().bg(color))
                     .child(label))
                 .child(div().flex().flex_wrap().items_center().justify_between().gap(px(4.))
-                    .child(div().text_size(px(value_px)).font_weight(gpui::FontWeight::MEDIUM)
+                    .child(div().text_size(px(value_px)).line_height(px(value_px + 6.)).font_weight(gpui::FontWeight::MEDIUM)
                         .text_color(ink()).child(value)).children(trend))
-                .child(div().text_size(px(12.)).text_color(muted()).line_height(px(17.)).child(detail))
+                .child(div().text_size(px(12.)).text_color(muted()).line_height(px(16.)).child(detail))
         };
         let trends = width >= px(cols as f32 * 238.);
         let mut tiles: Vec<Div> = Vec::new();
@@ -595,7 +626,12 @@ impl Usage {
         };
         tiles.push(kpi(4, project_value, div().text_size(px(11.5)).font_weight(gpui::FontWeight::SEMIBOLD).text_color(muted()).child(u("config.usage.dashboard.project")), project_detail,
             None));
-        let mut grid = card().p(px(0.)).flex().flex_col().w_full().overflow_hidden();
+        Self::metric_rows(cols, tiles)
+    }
+
+    fn metric_rows(cols: usize, tiles: impl IntoIterator<Item = Div>) -> Div {
+        let mut grid = card().debug_selector(|| "usage-metrics".into())
+            .p(px(0.)).flex_none().flex().flex_col().w_full().overflow_hidden();
         let mut remaining = tiles.into_iter();
         for index in 0..(6 / cols) {
             let mut band = div().flex().items_stretch().w_full()

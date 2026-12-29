@@ -2,6 +2,7 @@
 //! between the action and the first assertion.
 use super::*;
 use std::collections::BTreeMap;
+mod dashboard;
 mod host;
 
 #[test]

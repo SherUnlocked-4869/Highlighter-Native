@@ -149,6 +149,7 @@ pub(super) struct Usage {
     modal: Option<TrendDetail>,
     trail: motion::Trail,
     waiting: motion::Waiting,
+    loading_offset: Option<gpui::Pixels>,
     sorted: motion::Pulse,
     sessions_changed: motion::Pulse,
     price_receipt: motion::Receipt,
@@ -209,6 +210,14 @@ impl Usage {
             model: "synthetic-long-model-".repeat(10),
             input: 1.5, output: 3., ..Default::default()
         }];
+    }
+
+    #[cfg(all(test, todo_view_tests))]
+    pub(super) fn synthetic_scan(&mut self, running: bool, has_data: bool) {
+        self.scanning = running;
+        if let Some(summary) = self.summary.as_mut() {
+            summary.totals.totals.billable_total_tokens = if has_data { 1234 } else { 0 };
+        }
     }
 
     pub(super) fn new(w: &mut Window, cx: &mut Context<Self>) -> Self {
@@ -275,7 +284,7 @@ impl Usage {
             session_sort: SessionSort::Token,
             session_search, session_expanded: false, skills_expanded: false, tools_expanded: false,
             summary: None, daily: None, breakdown_scope: None, heatmap: None,
-            waiting: Default::default(), sorted: Default::default(),
+            waiting: Default::default(), loading_offset: None, sorted: Default::default(),
             sessions_changed: Default::default(), price_receipt: Default::default(),
             price_save_error: None,
             jobs: Default::default(),
@@ -423,6 +432,7 @@ impl Usage {
         self.daily_bar_hover = false;
         self.price_receipt.clear();
         self.waiting = Default::default();
+        self.loading_offset = None;
         self.trail.clear();
         self.stop_auto();
         self.filters.close();
@@ -585,6 +595,7 @@ impl Render for Usage {
     fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let state = self.state();
         let show_wait = self.waiting.visible(state == ViewState::Loading, cx);
+        if state != ViewState::Loading { self.loading_offset = None; }
         if state == ViewState::Disabled { return self.consent_page(w, cx); }
         if state == ViewState::Loading { return self.loading_page(w, cx, show_wait); }
         if state == ViewState::LoadError {
