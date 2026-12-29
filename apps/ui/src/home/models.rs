@@ -34,7 +34,6 @@ pub(super) struct Models {
     assignments: Option<Vec<Assignment>>,
     image_draft: Option<Assignment>,
     dialog: Option<dialog::Dialog>,
-    trail: motion::Trail,
     notice: String,
     load_error: Option<String>,
     loading: Option<loading::Read>,
@@ -246,7 +245,6 @@ impl Models {
             assignments: None,
             image_draft: None,
             dialog: None,
-            trail: Default::default(),
             notice: String::new(),
         }
     }
@@ -735,9 +733,8 @@ impl Render for Models {
                     .rounded(general::edge(6.)),
                 )
             })
-            .children(self.trail.exit(self.dialog.is_some(), 90., rgb(0xffffff)))
             .when_some(self.dialog.as_ref(), |v, d| {
-                v.child(d.view(&self.trail, w, &self.picker, cx))
+                v.child(d.view(w, &self.picker, cx))
             })
     }
 }

@@ -147,7 +147,6 @@ pub(super) struct Usage {
     breakdown_scope: Option<BreakdownPayload>,
     heatmap: Option<HeatmapPayload>,
     modal: Option<TrendDetail>,
-    trail: motion::Trail,
     waiting: motion::Waiting,
     loading_offset: Option<gpui::Pixels>,
     sorted: motion::Pulse,
@@ -289,7 +288,7 @@ impl Usage {
             price_save_error: None,
             jobs: Default::default(),
             folded_sources: Default::default(), folded_prices: Default::default(),
-            modal: None, trail: Default::default(), queries: Default::default(), snapshot_error: None, hourly_generation: 0, sources: Vec::new(), last_scan_at: None, db_size_bytes: 0,
+            modal: None, queries: Default::default(), snapshot_error: None, hourly_generation: 0, sources: Vec::new(), last_scan_at: None, db_size_bytes: 0,
             models: Vec::new(), projects: Vec::new(), sources_open: false, pricing_open: false,
             scroll: gpui::ScrollHandle::new(), hit: None, prices: Vec::new(), snapshots: Vec::new(), import_text: None,
             import_preview: None, import_error: None, price_editing: None,
@@ -433,7 +432,6 @@ impl Usage {
         self.price_receipt.clear();
         self.waiting = Default::default();
         self.loading_offset = None;
-        self.trail.clear();
         self.stop_auto();
         self.filters.close();
         self.hit = None;

@@ -467,7 +467,7 @@ impl Gallery {
                 .justify_center()
                 .on_click(cx.listener(|this, _, w, cx| this.close(w, cx)))
                 .child(
-                    self.trail.track(div())
+                    div()
                         .id("preview-dialog")
                         .occlude()
                         .size_full()
@@ -580,7 +580,7 @@ impl Gallery {
         gpui::deferred(
             gpui::anchored()
                 .position(gpui::point(px(0.), px(0.)))
-                .child(enter(root, "viewer-in", Effect::Overlay)),
+                .child(root),
         )
         .priority(2)
     }
@@ -936,7 +936,7 @@ impl Render for Gallery {
             .when(!self.message.is_empty(), |v| {
                 let message = note(platform_win::locale::tr_error(&self.message));
                 if self.message == "已删除" {
-                    v.child(enter(message.text_color(rgb(0x36865e)), "gallery-feedback", Effect::Feedback))
+                    v.child(motion::feedback(message.text_color(rgb(0x36865e)), "gallery-feedback"))
                 } else {
                     v.child(message)
                 }
@@ -991,7 +991,6 @@ impl Render for Gallery {
                     }),
             )
             .children(self.history_footer(cx))
-            .children(self.trail.exit(self.preview.is_some(), 90., rgb(0xffffff)))
             .when_some(self.preview.as_ref(), |v, p| v.child(self.viewer(p, w, cx)))
     }
 }

@@ -115,7 +115,6 @@ pub(super) struct Gallery {
     cleanup: Option<capacity::Review>,
     linked: Option<links::Inspector>,
     viewer: viewer::Viewer,
-    trail: motion::Trail,
     message: String,
 }
 fn tile(data: image::RgbaImage) -> Tile {
@@ -321,7 +320,6 @@ impl Gallery {
             cleanup: None,
             linked: None,
             viewer: Default::default(),
-            trail: Default::default(),
             message: String::new(),
         }
     }

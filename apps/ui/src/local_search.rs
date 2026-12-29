@@ -921,7 +921,7 @@ impl Render for Search {
             area = area.child(list);
         }
         if let Some(preview) = self.render_preview(cx) {
-            area = area.child(crate::motion::enter(preview, "file-preview-in", crate::motion::Effect::Overlay));
+            area = area.child(preview);
         }
         div()
             .id("local-search")

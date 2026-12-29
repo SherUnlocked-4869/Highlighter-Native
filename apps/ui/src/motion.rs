@@ -1,6 +1,6 @@
 //! Non-essential GPUI transitions only. Leave timing of capture, playback,
 //! hotkeys, transient messages and native menus to their existing owners.
-use gpui::{App, Bounds, Div, ElementId, EntityId, Pixels, Rgba, Stateful, Window, WindowId,
+use gpui::{App, Div, ElementId, EntityId, Pixels, Rgba, Stateful, Window, WindowId,
     div, px, prelude::*};
 use std::{cell::{Cell, RefCell}, rc::Rc, time::Instant};
 use highlighter_host::settings::{REDUCE_MOTION, enabled};
@@ -24,15 +24,6 @@ pub(crate) fn refresh(cx: &mut App) {
     cx.set_reduce_motion(!windows_allows_motion() || enabled(REDUCE_MOTION));
     crate::palette::invalidate();
     if cx.reduce_motion() { FRAMES.with_borrow_mut(Vec::clear); }
-}
-
-#[derive(Clone, Copy)]
-pub(crate) enum Effect {
-    Drawer,
-    Search,
-    Overlay,
-    Menu,
-    Feedback,
 }
 
 // Multiple visible rows often belong to the same view. Enqueue at most one
@@ -79,45 +70,32 @@ pub(crate) fn frame(w: &Window) -> bool {
 pub(crate) struct Reveal<E: Styled + IntoElement + 'static> {
     element: E,
     id: ElementId,
-    effect: Effect,
 }
 
-pub(crate) fn enter<E: Styled + IntoElement + 'static>(
-    element: E, id: impl Into<ElementId>, effect: Effect,
+// Interactive surfaces must be opaque and hittable on their very first
+// frame. Reserve the short reveal for non-interactive status messages.
+pub(crate) fn feedback<E: Styled + IntoElement + 'static>(
+    element: E, id: impl Into<ElementId>,
 ) -> Reveal<E> {
-    Reveal { element, id: id.into(), effect }
+    Reveal { element, id: id.into() }
 }
 
 struct Entered(Option<Instant>);
 
-impl Effect {
-    // Start with readable content, even on the first frame of a nested menu.
-    // Returning None after the deadline also stops new frame requests.
-    fn opacity(self, elapsed: Duration) -> Option<f32> {
-        let (ms, start) = match self {
-            Self::Drawer => (110., 0.84),
-            Self::Search => (90., 0.85),
-            Self::Overlay => (125., 0.84),
-            Self::Menu => (85., 0.88),
-            Self::Feedback => (100., 0.85),
-        };
-        let t = elapsed.as_secs_f32() * 1000. / ms;
-        (t < 1.).then(|| 1. - (1. - start) * (1. - t).powi(3))
-    }
+fn feedback_opacity(elapsed: Duration) -> Option<f32> {
+    let t = elapsed.as_secs_f32() * 10.;
+    (t < 1.).then(|| 1. - 0.15 * (1. - t).powi(3))
 }
 
 #[test]
 fn transitions_are_monotonic_and_stop_requesting_frames_after_the_deadline() {
-    for effect in [Effect::Drawer,
-                   Effect::Search, Effect::Overlay, Effect::Menu, Effect::Feedback] {
-        let mut previous = 0.8;
-        for ms in 0..=125 {
-            let opacity = effect.opacity(Duration::from_millis(ms)).unwrap_or(1.);
-            assert!((previous..=1.).contains(&opacity));
-            previous = opacity;
-        }
-        assert_eq!(effect.opacity(Duration::from_millis(125)), None);
+    let mut previous = 0.8;
+    for ms in 0..=100 {
+        let opacity = feedback_opacity(Duration::from_millis(ms)).unwrap_or(1.);
+        assert!((previous..=1.).contains(&opacity));
+        previous = opacity;
     }
+    assert_eq!(feedback_opacity(Duration::from_millis(100)), None);
 }
 
 impl<E: Styled + IntoElement + 'static> gpui::RenderOnce for Reveal<E> {
@@ -128,7 +106,7 @@ impl<E: Styled + IntoElement + 'static> gpui::RenderOnce for Reveal<E> {
                 let state = prev.unwrap_or_else(|| Entered(Some(Instant::now())));
                 if !cx.reduce_motion()
                     && let Some(at) = state.0
-                    && let Some(alpha) = self.effect.opacity(at.elapsed())
+                    && let Some(alpha) = feedback_opacity(at.elapsed())
                     && frame(w)
                 {
                     return (alpha, state);
@@ -137,40 +115,6 @@ impl<E: Styled + IntoElement + 'static> gpui::RenderOnce for Reveal<E> {
             })
         });
         self.element.opacity(opacity)
-    }
-}
-
-// Only retain geometry on dismissal. No old content, focus handles, passwords,
-// hitboxes or callbacks survive in the decorative exit layer.
-#[derive(Clone, Default)]
-pub(crate) struct Trail(Rc<Cell<Option<(Bounds<Pixels>, Option<Instant>)>>>);
-
-impl Trail {
-    pub(crate) fn track<D: Styled + ParentElement>(&self, panel: D) -> D {
-        let slot = self.0.clone();
-        panel.child(gpui::canvas(move |bounds, _, _| slot.set(Some((bounds, None))),
-            |_, _, _, _| {}).absolute().top_0().left_0().size_full())
-    }
-
-    pub(crate) fn clear(&self) { self.0.set(None); }
-
-    pub(crate) fn exit(&self, open: bool, ms: f32, color: Rgba) -> Option<gpui::Deferred> {
-        if open { return None; }
-        let (bounds, start) = self.0.get()?;
-        let at = start.unwrap_or_else(Instant::now);
-        self.0.set(Some((bounds, Some(at))));
-        let slot = self.0.clone();
-        let paint = gpui::canvas(|_, _, _| (), move |area, _, w, cx| {
-            let t = at.elapsed().as_secs_f32() * 1000. / ms;
-            if t >= 1. || cx.reduce_motion() || !frame(w) {
-                slot.set(None);
-                return;
-            }
-            let alpha = (1. - t * t) * 0.20;
-            w.paint_quad(gpui::quad(area, crate::home::general::edge(8.), color.alpha(alpha),
-                px(1.), color.alpha(alpha), Default::default()));
-        }).w(bounds.size.width).h(bounds.size.height);
-        Some(gpui::deferred(gpui::anchored().position(bounds.origin).child(paint)).priority(1))
     }
 }
 

@@ -10,13 +10,12 @@ pub(super) struct Dialog {
     ok: FocusHandle,
     cancel: FocusHandle,
     error: bool,
-    trail: motion::Trail,
 }
 
 impl gpui::EventEmitter<Finish> for Dialog {}
 
 impl Dialog {
-    pub(super) fn new(trail: motion::Trail, w: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub(super) fn new(w: &mut Window, cx: &mut Context<Self>) -> Self {
         let field = input::field(cx, w, "延迟秒数", "", 0, "3".into());
         field.update(cx, |field, cx| field.focus_and_select_all(w, cx));
         cx.observe(&field, |this, field, cx| {
@@ -31,7 +30,6 @@ impl Dialog {
             ok: cx.focus_handle().tab_stop(true),
             cancel: cx.focus_handle().tab_stop(true),
             error: false,
-            trail,
         }
     }
 
@@ -100,6 +98,7 @@ impl Render for Dialog {
             )
         };
         let panel = div()
+            .debug_selector(|| "capture-delay-panel".into())
             .w(px(376.).min(w.viewport_size().width - px(32.)))
             .p_4()
             .flex()
@@ -159,11 +158,11 @@ impl Render for Dialog {
             .flex()
             .items_center()
             .justify_center()
-            .child(self.trail.track(panel));
+            .child(panel);
         gpui::deferred(
             gpui::anchored()
                 .position(gpui::point(px(0.), px(0.)))
-                .child(enter(dialog, "delay-in", Effect::Overlay)),
+                .child(dialog),
         )
         .priority(2)
     }
@@ -178,7 +177,7 @@ mod fixture {
     fn tab_wraps_inside_dialog_and_enter_on_cancel_never_submits() {
         let mut app = TestAppContext::single();
         app.update(input::bind);
-        let (dialog, cx) = app.add_window_view(|w, cx| Dialog::new(Default::default(), w, cx));
+        let (dialog, cx) = app.add_window_view(|w, cx| Dialog::new(w, cx));
         let mut events = cx.events(&dialog);
         cx.simulate_resize(size(px(680.), px(450.)));
         cx.simulate_keystrokes("tab");
@@ -196,7 +195,7 @@ mod fixture {
     fn empty_or_invalid_input_never_starts_capture_and_zero_is_explicit() {
         let mut app = TestAppContext::single();
         app.update(input::bind);
-        let (dialog, cx) = app.add_window_view(|w, cx| Dialog::new(Default::default(), w, cx));
+        let (dialog, cx) = app.add_window_view(|w, cx| Dialog::new(w, cx));
         let mut events = cx.events(&dialog);
         cx.simulate_resize(size(px(680.), px(450.)));
         cx.run_until_parked();

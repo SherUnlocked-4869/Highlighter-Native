@@ -12,6 +12,8 @@ mod input;
 mod local_search;
 mod motion;
 mod palette;
+#[cfg(all(test, todo_view_tests))]
+mod popup_fixture;
 mod panel_chrome;
 mod qr;
 mod review;

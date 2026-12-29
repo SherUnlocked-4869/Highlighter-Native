@@ -159,9 +159,9 @@ fn nested_page_transitions_never_move_controls_or_popup_anchors() {
                     move |bounds, _, _| samples.borrow_mut().push(bounds),
                     |_, _, _, _| {},
                 ).size_full());
-            let section = enter(div().child(anchor), "test-menu", Effect::Menu);
+            let section = crate::motion::feedback(div().child(anchor), "test-message");
             div().size_full().pt(px(52.)).pl(px(16.)).when(self.showing, |root| {
-                root.child(enter(div().child(section), "test-overlay", Effect::Overlay))
+                root.child(crate::motion::feedback(div().child(section), "test-feedback"))
             })
         }
     }
@@ -196,6 +196,36 @@ fn nested_page_transitions_never_move_controls_or_popup_anchors() {
         for bounds in frames.iter() {
             assert_eq!(bounds.origin, gpui::point(px(16.), px(52.)));
             assert_eq!(bounds.size, size(px(148.), px(32.)));
+        }
+    }
+}
+
+#[test]
+fn popup_first_frame_is_opaque_and_dismissal_leaves_no_ghost() {
+    for (bottom, reduced) in [(false, false), (true, false), (false, true), (true, true)] {
+        let mut app = TestAppContext::single();
+        let (_view, cx) = panel(&mut app, bottom, bottom, 3);
+        cx.update(|w, cx| {
+            cx.set_reduce_motion(reduced);
+            w.activate_window();
+        });
+        cx.run_until_parked();
+        let trigger = bounds(cx, "sample-trigger");
+        for _ in 0..3 {
+            cx.simulate_click(trigger.center(), Default::default());
+            cx.run_until_parked();
+            let menu = bounds(cx, "filter-panel");
+            let alphas = |cx: &mut VisualTestContext| crate::popup_fixture::fills(cx, menu);
+            let first = alphas(cx);
+            cx.update(|w, cx| w.simulate_next_frame(cx));
+            cx.run_until_parked();
+            assert_eq!(bounds(cx, "filter-panel"), menu);
+            assert_eq!(bounds(cx, "sample-trigger"), trigger);
+            let second = alphas(cx);
+            press(cx, "escape");
+            assert!(cx.debug_bounds("filter-panel").is_none());
+            let closed = alphas(cx);
+            assert_eq!((first, second, closed), (vec![1.], vec![1.], vec![]));
         }
     }
 }

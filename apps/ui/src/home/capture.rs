@@ -333,7 +333,7 @@ impl Home {
         self.message = None;
         self.delay_toast = None;
         let previous = w.focused(cx).unwrap_or_else(|| self.focus.clone());
-        let dialog = cx.new(|cx| delay::Dialog::new(self.delay_trail.clone(), w, cx));
+        let dialog = cx.new(|cx| delay::Dialog::new(w, cx));
         cx.subscribe_in(&dialog, w, move |this, _, result: &delay::Finish, w, cx| {
             this.delay = None;
             w.focus(&previous, cx);

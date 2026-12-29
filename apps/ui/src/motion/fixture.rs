@@ -212,9 +212,9 @@ fn reduced_motion_skips_nested_transitions_and_immediately_settles_existing_ones
     impl Render for Overlay {
         fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
             div().size_full().when(self.0, |root| {
-                let menu = enter(div().size_full(), "motion-menu", Effect::Menu);
-                let overlay = enter(div().child(menu), "motion-overlay", Effect::Overlay);
-                root.child(enter(div().child(overlay), "motion-root", Effect::Drawer))
+                let message = feedback(div().size_full(), "motion-message");
+                let row = feedback(div().child(message), "motion-row");
+                root.child(feedback(div().child(row), "motion-root"))
             })
         }
     }

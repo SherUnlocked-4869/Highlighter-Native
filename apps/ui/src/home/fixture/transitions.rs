@@ -4,6 +4,7 @@ use super::*;
 use std::collections::BTreeMap;
 mod dashboard;
 mod host;
+mod popups;
 
 #[test]
 fn delayed_preferences_create_one_ready_window_with_the_requested_page() {

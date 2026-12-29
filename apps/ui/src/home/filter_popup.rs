@@ -96,8 +96,6 @@ struct Menu {
 
 pub(crate) struct Picker {
     menu: Session,
-    trail: crate::motion::Trail,
-    last: RefCell<Option<SharedString>>,
     focus: FocusHandle,
     triggers: RefCell<HashMap<SharedString, FocusHandle>>,
     search: Entity<input::TextInput>,
@@ -143,8 +141,6 @@ impl Picker {
         });
         Self {
             menu,
-            trail: Default::default(),
-            last: RefCell::new(None),
             focus,
             triggers: RefCell::default(),
             search,
@@ -154,7 +150,6 @@ impl Picker {
 
     pub(crate) fn close(&self) {
         self.menu.borrow_mut().take();
-        self.trail.clear();
     }
 
     /// A parent dialog can restore focus to the visible trigger after a
@@ -466,12 +461,8 @@ impl Picker {
                 let caption = if icon_only { format!("{label} · {caption}") } else { caption };
                 button = button.tooltip(move |_, cx| cx.new(|_| Tooltip(caption.clone().into())).into());
             }
-            if self.last.borrow().as_ref() == Some(&id) && self.menu.borrow().is_none() {
-                button = button.children(self.trail.exit(false, 70., rgb(0xffffff)));
-            }
             return button;
         }
-        self.last.replace(Some(id.clone()));
         let session = self.menu.clone();
         let restore = trigger.clone();
         let old = selected.clone();
@@ -692,7 +683,6 @@ impl Picker {
             }).track_scroll(&scroll).w_full().h(body_h.min(px(ROW * n as f32)));
             panel = panel.child(list);
         }
-        let panel = super::enter(self.trail.track(panel), "picker-in", super::Effect::Menu);
         // Above page overlays and dialogs (priority 2) because pickers can live inside them.
         deferred(anchored().position(origin).snap_to_window().child(panel)).with_priority(3)
     }

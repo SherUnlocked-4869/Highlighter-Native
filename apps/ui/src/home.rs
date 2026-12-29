@@ -115,7 +115,6 @@ pub(crate) use filter_popup::{Picker, PickerItems};
 pub(crate) mod general;
 mod output;
 use general::rgb;
-use crate::motion::{enter, Effect};
 use output::Folder;
 mod history;
 mod local_search;
@@ -298,9 +297,6 @@ struct Home {
     rail_indicator: [motion::Indicator; 2],
     tab_indicator: motion::Indicator,
     pointed: Option<(&'static str, usize)>,
-    drawer_trail: motion::Trail,
-    results_trail: motion::Trail,
-    delay_trail: motion::Trail,
     moved_tool: Option<(usize, motion::Pulse)>,
     receipt: motion::Receipt,
     extra_scroll: [gpui::ScrollHandle; 5],
@@ -741,9 +737,6 @@ impl Home {
             rail_indicator: Default::default(),
             tab_indicator: Default::default(),
             pointed: None,
-            drawer_trail: Default::default(),
-            results_trail: Default::default(),
-            delay_trail: Default::default(),
             moved_tool: None,
             receipt: Default::default(),
             extra_scroll: Default::default(),
@@ -1261,7 +1254,6 @@ impl Render for Home {
         let drawer = self.drawer;
         let results = !drawer && !self.search.read(cx).query().trim().is_empty()
             && !self.search.read(cx).composing() && self.search.focus_handle(cx).is_focused(w);
-        let surface = rgb(0xffffff);
         let rail = self.settings_sync.status(self.states, self.message);
         if self.message.is_some() { self.receipt.clear(); }
         let confirmation = self.receipt.view(w, cx).or_else(|| self.page_receipt(cx)?.view(w, cx));
@@ -1311,17 +1303,13 @@ impl Render for Home {
                         cx.stop_propagation();
                         cx.notify();
                     })))
-                .child(enter(self.drawer_trail.track(div().absolute().top(px(52.)).bottom_0().left_0().w(px(232.))
-                    .occlude().shadow_lg().bg(rgb(0xeef3f9)).child(self.regions.sidebar.clone())),
-                    "nav-drawer", Effect::Drawer))
+                .child(div().absolute().top(px(52.)).bottom_0().left_0().w(px(232.))
+                    .occlude().shadow_lg().bg(rgb(0xeef3f9)).child(self.regions.sidebar.clone()))
             )
-            .children(self.drawer_trail.exit(drawer, 90., rgb(0xeef3f9)))
-            .children(self.results_trail.exit(results, 70., surface))
-            .children(self.delay_trail.exit(self.delay.is_some(), 90., surface))
             .when(results, |v| {
                     let width = (w.viewport_size().width - px(16.)).min(px(440.));
-                    v.child(enter(
-                        self.results_trail.track(div()
+                    v.child(
+                        div()
                             .absolute()
                             .id("search-results")
                             .debug_selector(|| "home-search-results".into())
@@ -1412,9 +1400,8 @@ impl Render for Home {
                                         this.result_limit = this.hits.len();
                                         cx.notify();
                                     }))
-                            ))),
-                        "search-in", Effect::Search,
-                    ))
+                            )),
+                    )
                 },
             )
             .when_some(self.delay_toast.as_ref(), |v, (seconds, _)| {

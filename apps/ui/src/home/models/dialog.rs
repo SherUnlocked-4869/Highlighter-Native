@@ -207,7 +207,6 @@ impl Models {
 impl Dialog {
     pub(super) fn view(
         &self,
-        trail: &motion::Trail,
         w: &Window,
         picker: &crate::home::Picker,
         cx: &mut Context<Models>,
@@ -353,7 +352,7 @@ impl Dialog {
             .items_center()
             .justify_center()
             .bg(gpui::rgba(0x13263666))
-            .child(trail.track(body))
+            .child(body)
             .capture_key_down(cx.listener(move |this, event: &KeyDownEvent, w, cx| {
                 if picker_open {
                     return;
@@ -398,7 +397,7 @@ impl Dialog {
         gpui::deferred(
             gpui::anchored()
                 .position(gpui::point(px(0.), px(0.)))
-                .child(enter(shade, "models-dialog-in", Effect::Overlay)),
+                .child(shade),
         )
         .priority(2)
     }
