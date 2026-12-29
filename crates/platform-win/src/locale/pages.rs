@@ -96,6 +96,7 @@ pub(super) fn lookup(key: &str) -> Option<(&'static str, &'static str)> {
         "降低最低置信度" => ("Decrease minimum confidence", "降低最低信賴度"),
         "最低置信度请输入 0 到 1 之间的数字" => ("Enter a minimum confidence between 0 and 1.", "最低信賴度請輸入 0 到 1 之間的數字"),
         "无法保存文本识别设置" => ("Could not save text recognition settings", "無法儲存文字辨識設定"),
+        "文本识别设置已保存" => ("Text recognition settings saved", "文字辨識設定已儲存"),
         "设置已保存，托盘暂时无响应" => ("Settings saved. The tray is not responding.", "設定已儲存，系統匣暫時沒有回應"),
         "根据 Windows 首选语言在本机识别。" => ("Recognize text locally using Windows preferred languages.", "根據 Windows 慣用語言在本機辨識。"),
         "正在读取本机识别语言…" => ("Reading installed OCR languages…", "正在讀取本機辨識語言…"),

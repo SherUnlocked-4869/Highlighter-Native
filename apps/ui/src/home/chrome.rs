@@ -261,6 +261,8 @@ impl Home {
         };
         let (engine, engine_tone) = if !self.general.ocr_enabled() {
             ("已关闭", MUTED)
+        } else if self.capture_form.ocr.checking {
+            ("检查中", MUTED)
         } else {
             match &self.capture_form.ocr.engine {
                 ocr::Engine::Unknown | ocr::Engine::Paddle(_)
@@ -270,7 +272,6 @@ impl Home {
                 }
                 ocr::Engine::Unknown if self.capture_form.ocr.runtime == OCR_WARM => ("PaddleOCR v4", OK),
                 ocr::Engine::Unknown => ("本机识字", MUTED),
-                ocr::Engine::Checking => ("检查中", MUTED),
                 ocr::Engine::Paddle(_) => ("PaddleOCR v4", OK),
                 ocr::Engine::Windows(Some(names)) if !names.is_empty() => ("Windows OCR", OK),
                 ocr::Engine::Windows(_) => ("Windows OCR", WARN),

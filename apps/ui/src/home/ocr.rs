@@ -6,19 +6,36 @@ use highlighter_host::{
     local_ocr::{Backend, Options, backend},
     settings::AfterOcr,
 };
+#[cfg(all(test, todo_view_tests))]
+mod fixture;
 
 pub(super) enum Engine {
     Unknown,
-    Checking,
     Paddle(Options),
     Windows(Option<Vec<String>>),
 }
 
+const INVALID_CONFIDENCE: &str = "最低置信度请输入 0 到 1 之间的数字";
+const SAVE_FAILED: &str = "无法保存文本识别设置";
+
+fn confidence(text: &str, step: i32) -> Option<f32> {
+    let n = text.trim().parse::<f32>().ok()?;
+    if !(0.0..=1.0).contains(&n) {
+        return None;
+    }
+    // The backend stores hundredths. Clamp only an intentional arrow step.
+    let hundredths = (n * 100.).round() as i32;
+    Some((hundredths + step * 5).clamp(0, 100) as f32 / 100.)
+}
+
 pub(super) struct Settings {
     pub(super) engine: Engine,
+    pub(super) checking: bool,
     pub(super) runtime: usize,
     pub(super) pending_hit: Option<&'static str>,
     pub(super) confidence: Entity<input::TextInput>,
+    confidence_error: Option<&'static str>,
+    store: fn(Options) -> bool,
     after: AfterOcr,
 }
 
@@ -27,20 +44,38 @@ impl Settings {
     pub(super) fn synthetic(w: &mut Window, cx: &mut Context<Home>) -> Self {
         Self {
             engine: Engine::Windows(Some(vec!["Test".into()])),
+            checking: false,
             runtime: 0,
             pending_hit: None,
-            confidence: super::fixture::compact_field(cx, w, "最低置信度", "0.7"),
+            confidence: Self::editor(w, cx),
+            confidence_error: None,
+            store: |_| panic!("unexpected OCR settings write"),
             after: AfterOcr::Show,
         }
     }
 
-    pub(super) fn new(w: &mut Window, cx: &mut Context<Home>) -> Self {
-        let confidence = input::field(cx, w, "最低置信度", "0–1", 0, String::new());
-        confidence.update(cx, |field, _| field.compact = true);
-        cx.on_blur(&confidence.focus_handle(cx), w, |home, w, cx| {
+    fn editor(w: &mut Window, cx: &mut Context<Home>) -> Entity<input::TextInput> {
+        let field = input::field(cx, w, "最低置信度", "0–1", 0, String::new());
+        field.update(cx, |field, _| field.compact = true);
+        cx.on_blur(&field.focus_handle(cx), w, |home, w, cx| {
             home.edit_confidence(0, w, cx);
         })
         .detach();
+        cx.observe(&field, |home, field, cx| {
+            let settings = &mut home.capture_form.ocr;
+            if settings.confidence_error == Some(INVALID_CONFIDENCE)
+                && !field.read(cx).composing()
+                && confidence(field.read(cx).query(), 0).is_some()
+            {
+                settings.confidence_error = None;
+                cx.notify();
+            }
+        })
+        .detach();
+        field
+    }
+
+    pub(super) fn new(w: &mut Window, cx: &mut Context<Home>) -> Self {
         // Keep the status row current without polling or disturbing a
         // partially typed confidence value when the worker starts or expires.
         if let Some(window) = handle(w) {
@@ -54,15 +89,49 @@ impl Settings {
         }
         Self {
             engine: Engine::Unknown,
+            checking: false,
             runtime: Home::request(w, OCR_STATUS),
             pending_hit: None,
-            confidence,
+            confidence: Self::editor(w, cx),
+            confidence_error: None,
+            store: Options::save,
             after: AfterOcr::load(),
         }
     }
 
     fn show_confidence(&self, value: f32, w: &mut Window, cx: &mut Context<Home>) {
         input::sync_text(&self.confidence, &format!("{value:.2}"), w, cx);
+    }
+
+    fn options(&self) -> Option<Options> {
+        if let Engine::Paddle(options) = self.engine {
+            Some(options)
+        } else {
+            None
+        }
+    }
+
+    fn finish_check(
+        &mut self,
+        previous: Option<Options>,
+        engine: Engine,
+        w: &mut Window,
+        cx: &mut Context<Home>,
+    ) {
+        self.checking = false;
+        if let Engine::Paddle(options) = engine {
+            // A completed edit takes precedence over an in-flight preferences read.
+            if self.options() != previous {
+                return;
+            }
+            if self.confidence_error.is_none()
+                && !self.confidence.focus_handle(cx).is_focused(w)
+                && !self.confidence.read(cx).composing()
+            {
+                self.show_confidence(options.min_confidence, w, cx);
+            }
+        }
+        self.engine = engine;
     }
 }
 
@@ -105,20 +174,13 @@ impl Home {
     }
 
     pub(super) fn refresh_ocr_languages(&mut self, w: &mut Window, cx: &mut Context<Self>) {
-        if !self.general.ocr_enabled() || matches!(self.capture_form.ocr.engine, Engine::Checking) {
+        if !self.general.ocr_enabled() || self.capture_form.ocr.checking {
             return;
         }
-        // Reopening the active tab can start a new request before blur runs.
-        if self
-            .capture_form
-            .ocr
-            .confidence
-            .focus_handle(cx)
-            .is_focused(w)
-        {
-            self.edit_confidence(0, w, cx);
-        }
-        self.capture_form.ocr.engine = Engine::Checking;
+        // Keep the last rows visible. A focus change commits through the editor's
+        // blur callback, so a recheck alone must not commit a partial number.
+        let previous = self.capture_form.ocr.options();
+        self.capture_form.ocr.checking = true;
         cx.spawn_in(w, async move |home, cx| {
             let engine = cx
                 .background_spawn(async {
@@ -130,11 +192,8 @@ impl Home {
                 .await;
             let _ = home.update_in(cx, |home, w, cx| {
                 let settings = &mut home.capture_form.ocr;
-                settings.engine = engine;
+                settings.finish_check(previous, engine, w, cx);
                 settings.runtime = Home::request(w, OCR_STATUS);
-                if let Engine::Paddle(options) = settings.engine {
-                    settings.show_confidence(options.min_confidence, w, cx);
-                }
                 if let Some(name) = settings.pending_hit.take()
                     && home.page == 3
                     && home.tab == 1
@@ -150,56 +209,54 @@ impl Home {
         .detach();
     }
 
-    fn save_ocr_options(&mut self, options: Options, w: &Window, cx: &mut Context<Self>) {
-        let Engine::Paddle(previous) = self.capture_form.ocr.engine else {
-            return;
+    fn save_ocr_options(&mut self, options: Options, w: &Window, cx: &mut Context<Self>) -> bool {
+        let Some(previous) = self.capture_form.ocr.options() else {
+            return false;
         };
         if options == previous {
-            return;
+            return true;
         }
-        if options.save() {
-            self.capture_form.ocr.engine = Engine::Paddle(options);
-            self.message = None;
-            if previous.hot_start != options.hot_start {
-                self.notify_ocr_change(w);
-            }
-        } else {
-            self.message = Some("无法保存文本识别设置");
+        if !(self.capture_form.ocr.store)(options) {
+            self.receipt.clear();
+            return false;
         }
-        input::notify_after_edit(cx);
+        self.capture_form.ocr.engine = Engine::Paddle(options);
+        self.message = None;
+        if previous.hot_start != options.hot_start {
+            self.notify_ocr_change(w);
+        }
+        self.receipt.confirm("文本识别设置已保存", cx);
+        true
     }
 
     fn edit_confidence(&mut self, step: i32, w: &mut Window, cx: &mut Context<Self>) {
-        let Engine::Paddle(mut options) = self.capture_form.ocr.engine else {
+        let Some(mut options) = self.capture_form.ocr.options() else {
             return;
         };
         let field = self.capture_form.ocr.confidence.read(cx);
         if field.composing() {
             return;
         }
-        let n = field
-            .query()
-            .trim()
-            .parse::<f32>()
-            .ok()
-            .filter(|v| v.is_finite());
-        if let Some(n) = n {
-            // Use integer hundredths so repeated steps do not drift.
-            let hundredths = (n.clamp(0., 1.) * 100.).round() as i32;
-            options.min_confidence = (hundredths + step * 5).clamp(0, 100) as f32 / 100.;
-            self.save_ocr_options(options, w, cx);
+        let error = if let Some(value) = confidence(field.query(), step) {
+            options.min_confidence = value;
+            if self.save_ocr_options(options, w, cx) {
+                self.capture_form.ocr.show_confidence(value, w, cx);
+                None
+            } else {
+                Some(SAVE_FAILED)
+            }
         } else {
-            self.message = Some("最低置信度请输入 0 到 1 之间的数字");
-            input::notify_after_edit(cx);
+            Some(INVALID_CONFIDENCE)
+        };
+        self.capture_form.ocr.confidence_error = error;
+        if error.is_some() {
+            self.receipt.clear();
         }
-        if let Engine::Paddle(saved) = self.capture_form.ocr.engine {
-            self.capture_form
-                .ocr
-                .show_confidence(saved.min_confidence, w, cx);
-        }
+        input::notify_after_edit(cx);
     }
 
     fn confidence_row(&self, cx: &Context<Self>) -> Div {
+        let error = self.capture_form.ocr.confidence_error;
         let step = |id: &'static str, title: &'static str, glyph, delta| {
             div()
                 .id(id)
@@ -211,6 +268,11 @@ impl Home {
                 .justify_center()
                 .w(px(24.))
                 .h(px(14.))
+                .tooltip(move |_, cx| {
+                    cx.new(|_| crate::panel_chrome::Tooltip(tr(title).into()))
+                        .into()
+                })
+                .on_mouse_down(gpui::MouseButton::Left, |_, w, _| w.prevent_default())
                 .hover(|d| d.bg(rgb(0xe3edf7)))
                 .child(icon(glyph).text_size(px(9.)))
                 .on_click(cx.listener(move |home, _, w, cx| home.edit_confidence(delta, w, cx)))
@@ -222,7 +284,11 @@ impl Home {
             .flex_none()
             .rounded(general::edge(6.))
             .border_1()
-            .border_color(rgb(0xd7e1ec))
+            .border_color(gpui::rgb(if error.is_some() {
+                general::colors().danger
+            } else {
+                general::colors().divider
+            }))
             .bg(rgb(0xffffff))
             .overflow_hidden()
             .capture_key_down(cx.listener(|home, event: &KeyDownEvent, w, cx| {
@@ -230,7 +296,22 @@ impl Home {
                     return;
                 }
                 match event.keystroke.key.as_str() {
+                    "enter"
+                        if confidence(home.capture_form.ocr.confidence.read(cx).query(), 0)
+                            .is_none() =>
+                    {
+                        home.edit_confidence(0, w, cx)
+                    }
                     "enter" => w.focus(&home.focus, cx),
+                    "escape" => {
+                        let settings = &mut home.capture_form.ocr;
+                        if let Some(saved) = settings.options() {
+                            settings.show_confidence(saved.min_confidence, w, cx);
+                            settings.confidence_error = None;
+                            w.focus(&home.focus, cx);
+                            cx.notify();
+                        }
+                    }
                     "up" => home.edit_confidence(1, w, cx),
                     "down" => home.edit_confidence(-1, w, cx),
                     _ => return,
@@ -254,24 +335,41 @@ impl Home {
                     .child(step("confidence-down", "降低最低置信度", "\u{e70d}", -1)),
             );
         self.spot("最低置信度", entry(false))
-            .child(general::label("最低置信度", "低于该分值的文本块不显示"))
+            .child(
+                general::label("最低置信度", "").child(
+                    note(error.unwrap_or("低于该分值的文本块不显示"))
+                        .id("confidence-hint")
+                        .when(error.is_some(), |d| {
+                            d.role(Role::Alert)
+                                .text_color(gpui::rgb(general::colors().danger))
+                                .debug_selector(|| "confidence-error".into())
+                        }),
+                ),
+            )
             .child(input)
     }
 
     fn paddle_rows(&self, options: Options, cx: &mut Context<Self>) -> Div {
         const MODEL: &str = "PaddleOCR v4 中英移动版";
+        let tones = general::colors();
         let (state, detail, color) = match self.capture_form.ocr.runtime {
-            OCR_LOADING => ("加载中", "正在加载截图识别模型", 0x52667b),
-            OCR_WARM => ("准备就绪", "截图识别模型已加载", 0x36865e),
+            OCR_LOADING => ("加载中", "正在加载截图识别模型", tones.secondary),
+            OCR_WARM => ("准备就绪", "截图识别模型已加载", tones.success),
             OCR_FALLBACK => (
                 "已回退",
                 "上次加载或识别失败，截图暂用 Windows OCR。稍后识别时自动重试。",
-                0xa15d12,
+                tones.warning,
             ),
-            _ => ("可用", "本地模型资源已就绪", 0x36865e),
+            _ => ("可用", "本地模型资源已就绪", tones.success),
         };
         let model = self.picker.setting(
-            "ocr-model", "识别模型", [MODEL], 0, 220., true, cx,
+            "ocr-model",
+            "识别模型",
+            [MODEL],
+            0,
+            220.,
+            true,
+            cx,
             |_, _, _, _| {},
         );
         let toggle = |name: &'static str, hint: &'static str, on, hot_start| {
@@ -287,7 +385,10 @@ impl Home {
                         } else {
                             next.detect_angle = !next.detect_angle;
                         }
-                        home.save_ocr_options(next, w, cx);
+                        if !home.save_ocr_options(next, w, cx) {
+                            home.message = Some(SAVE_FAILED);
+                        }
+                        cx.notify();
                     },
                 )))
         };
@@ -299,11 +400,6 @@ impl Home {
                         "本地 PaddleOCR v4，支持简体中文与英文",
                     ))
                     .child(model),
-            )
-            .child(
-                self.spot("运行状态", entry(false))
-                    .child(general::label("运行状态", detail))
-                    .child(note(state).text_color(rgb(color))),
             )
             .child(toggle(
                 "文字方向检测",
@@ -318,12 +414,17 @@ impl Home {
                 true,
             ))
             .child(self.confidence_row(cx))
+            .child(
+                self.spot("运行状态", entry(true))
+                    .child(general::label("运行状态", detail))
+                    .child(note(state).flex_none().text_color(gpui::rgb(color))),
+            )
     }
 
     fn engine_rows(&self, cx: &mut Context<Self>) -> Div {
         match &self.capture_form.ocr.engine {
-            Engine::Unknown | Engine::Checking => group().child(
-                self.spot("运行状态", entry(false))
+            Engine::Unknown => group().child(
+                self.spot("运行状态", entry(true))
                     .child(general::label("运行状态", "正在检查本地组件"))
                     .child(note("检查中")),
             ),
@@ -350,7 +451,7 @@ impl Home {
                             .child(note("Windows OCR")),
                     )
                     .child(
-                        self.spot("运行状态", entry(false)).child(
+                        self.spot("运行状态", entry(true)).child(
                             general::label(
                                 "运行状态",
                                 "PaddleOCR 资源不可用，已回退到 Windows OCR。",
@@ -366,7 +467,13 @@ impl Home {
         const LABELS: [&str; 3] = ["显示识别结果", "复制全部文本", "复制文本并关闭截图"];
         let current = self.capture_form.ocr.after as usize;
         let select = self.picker.setting(
-            "ocr-after-action", "识别后操作", LABELS, current, 192., true, cx,
+            "ocr-after-action",
+            "识别后操作",
+            LABELS,
+            current,
+            192.,
+            true,
+            cx,
             |home, index, _, cx| {
                 let mode = AfterOcr::ALL[index];
                 if mode.save() {
@@ -380,20 +487,25 @@ impl Home {
         );
         let after = self
             .spot("识别后操作", entry(true))
+            .id("ocr-after-row")
+            .debug_selector(|| "ocr-after-row".into())
             .child(general::label(
                 "识别后操作",
                 "仅用于新截图的文本识别。复制失败时保留识别结果。",
             ))
             .child(select);
-        if self.general.ocr_enabled() {
-            return self.engine_rows(cx).child(after);
-        }
         div()
             .flex()
             .flex_col()
             .gap(px(8.))
-            .child(self.spot("运行状态", entry(true))
-                .child(general::label("运行状态", "文字识别已关闭，开启后可配置引擎。")))
             .child(group().child(after))
+            .child(if self.general.ocr_enabled() {
+                self.engine_rows(cx)
+            } else {
+                self.spot("运行状态", entry(true)).child(general::label(
+                    "运行状态",
+                    "文字识别已关闭，开启后可配置引擎。",
+                ))
+            })
     }
 }

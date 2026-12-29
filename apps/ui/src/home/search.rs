@@ -889,7 +889,8 @@ impl Home {
         if page == 3
             && tab == 1
             && self.general.ocr_enabled()
-            && matches!(self.capture_form.ocr.engine, ocr::Engine::Checking)
+            && self.capture_form.ocr.checking
+            && name != "识别后操作"
         {
             self.capture_form.ocr.pending_hit = Some(name);
             return;
