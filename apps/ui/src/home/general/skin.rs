@@ -156,14 +156,14 @@ impl Home {
         if path.len() > settings::MAX_PATH_BYTES {
             skin.requested = skin.saved.clone();
             skin.error = Some("图片路径过长");
-            cx.notify();
+            input::notify_after_edit(cx);
             return;
         }
         input::sync_text(&skin.field, &path, w, cx);
         if path.is_empty() && (!skin.saved.is_empty() || skin.error.is_some()) {
             if !settings::set_path("") {
                 skin.error = Some("无法清除皮肤图片");
-                cx.notify();
+                input::notify_after_edit(cx);
                 return;
             }
             skin.saved.clear();

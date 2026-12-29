@@ -120,7 +120,7 @@ impl Editor {
                     e.protocol = index;
                 }
                 input::sync_text(&e.url, &prefix.to_owned(), w, cx);
-                cx.notify();
+                input::notify_after_edit(cx);
             }
         });
         let c = &base.connection;

@@ -892,6 +892,13 @@ pub fn bind(cx: &mut App) {
         KeyBinding::new("ctrl-shift-space", ShowCharacterPalette, Some("TextInput")),
     ]);
 }
+/// GPUI delivers blur near the end of a frame. Queue feedback after the focus
+/// pass so validation and save results are visible without another key press.
+pub(crate) fn notify_after_edit<T: 'static>(cx: &mut Context<T>) {
+    let owner = cx.entity_id();
+    cx.defer(move |cx| cx.notify(owner));
+}
+
 /// Sync a saved value without moving the caret when the text is unchanged.
 pub(crate) fn sync_text(field: &Entity<TextInput>, text: &str, w: &mut Window, cx: &mut App) {
     field.update(cx, |field, cx| {

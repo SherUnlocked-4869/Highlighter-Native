@@ -226,7 +226,7 @@ impl Home {
             self.message = None;
             self.receipt.confirm("翻译服务设置已保存", cx);
         }
-        cx.notify();
+        input::notify_after_edit(cx);
         saved.is_ok()
     }
 

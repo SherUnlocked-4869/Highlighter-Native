@@ -593,8 +593,9 @@ impl Home {
                 this.message = highlighter_host::settings::mask::save(value).err();
                 if this.message.is_none() {
                     this.receipt.confirm("已保存，下一次截图生效", cx);
+                } else {
+                    input::notify_after_edit(cx);
                 }
-                cx.notify();
             }
         })
         .detach();
@@ -1120,7 +1121,7 @@ impl Home {
             Some(10..=1000) => Some("无法保存历史数量上限"),
             _ => Some("请输入 10 到 1000 之间的整数"),
         };
-        cx.notify();
+        input::notify_after_edit(cx);
     }
     fn setting(
         &self,
@@ -1182,6 +1183,20 @@ impl Home {
             _ => box_
                 .child(title("Highlighter"))
                 .child(note(format!("Highlighter Native  {VERSION}"))),
+        }
+    }
+}
+
+impl Home {
+    // Resolve only the displayed page. Keeping the feedback above the page's
+    // scroll mask also keeps it out of the focus order and the layout flow.
+    fn page_receipt<'a>(&'a self, cx: &'a App) -> Option<&'a motion::Receipt> {
+        match self.page {
+            4 => self.models.as_ref()?.read(cx).save_receipt(),
+            9 => self.usage.as_ref()?.read(cx).save_receipt(),
+            10 => self.local_search.as_ref()?.read(cx).save_receipt(),
+            11 => self.video_page.as_ref()?.read(cx).save_receipt(),
+            _ => None,
         }
     }
 }
@@ -1285,8 +1300,7 @@ impl Render for Home {
                         if self.current_route().settings() { Effect::Section } else { Effect::Page }))
                     .child(self.status_rail(w, cx))),
             )
-            .when_some(self.receipt.view(w, cx), |d, status| d.child(status.absolute().right(px(24.)).bottom(px(20.))
-                .bg(rgb(0xffffff)).border_1().border_color(rgb(0xd8e1eb)).rounded(general::edge(8.))))
+            .children(self.receipt.view(w, cx).or_else(|| self.page_receipt(cx)?.view(w, cx)))
             .when(drawer, |d| d
                 .child(div().absolute().left_0().right_0().bottom_0().top(px(52.)).occlude().bg(gpui::rgba(0x14212e40))
                     .on_mouse_down(MouseButton::Left, cx.listener(|this, _, w, cx| {

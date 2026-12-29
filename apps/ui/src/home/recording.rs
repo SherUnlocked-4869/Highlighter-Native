@@ -288,6 +288,11 @@ fn size_text(bytes: u64) -> String {
 }
 
 impl Page {
+    pub(super) fn save_receipt(&self) -> Option<&motion::Receipt> {
+        (!self.status.active() && self.message.is_none() && self.player.is_none())
+            .then_some(&self.settings_receipt)
+    }
+
     #[cfg(all(test, todo_view_tests))]
     pub(super) fn synthetic_phase(&mut self, phase: u8) {
         self.status = host_recording::Status { phase, ..idle_status() };
@@ -1494,7 +1499,6 @@ impl Render for Page {
                         )
                         .child(note(self.source_summary()).truncate()),
                 )
-                .children(self.settings_receipt.view(_w, cx))
                 .when(
                     self.player.is_none()
                         && !self.status.active()

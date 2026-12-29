@@ -1185,7 +1185,7 @@ impl Usage {
             .rounded(general::edge(6.)).hover(|d| d.bg(rgb(0xe3edf7))).focus_visible(|d| d.border_color(ink()))
             .child(motion::chevron(self.pricing_open, muted()));
         if !self.pricing_open { return wrapper.child(header).child(self.folded_prices.panel(None, false)); }
-        wrapper = wrapper.child(header.children(self.price_receipt.view(w, cx)));
+        wrapper = wrapper.child(header);
         let mut inner = div().flex().flex_col().gap(px(6.)).mt(px(8.)).w_full();
         inner = inner.child(div().text_size(px(12.)).text_color(muted()).child(u("config.usage.dashboard.price-help")));
         if !self.prices.is_empty() || self.price_editing.is_some() {

@@ -99,7 +99,7 @@ impl Home {
             _ => {
                 let Ok(n) = text.parse::<i64>() else {
                     self.message = Some("水印不透明度请输入 0 到 100 之间的整数");
-                    cx.notify();
+                    input::notify_after_edit(cx);
                     return;
                 };
                 let mut mark = Watermark::read();
@@ -109,7 +109,7 @@ impl Home {
             }
         };
         self.message = result.err();
-        cx.notify();
+        input::notify_after_edit(cx);
     }
 
     fn capture_field(

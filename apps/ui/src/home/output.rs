@@ -126,7 +126,7 @@ impl Home {
             }
             Err(message) => folder.error = Some(message),
         }
-        cx.notify();
+        input::notify_after_edit(cx);
     }
 
     fn choose_output(&mut self, kind: Folder, w: &mut Window, cx: &mut Context<Self>) {

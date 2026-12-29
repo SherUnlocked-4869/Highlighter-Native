@@ -132,6 +132,10 @@ fn value<'a>(field: &'a Field, cx: &'a App) -> &'a str {
 }
 
 impl Models {
+    pub(super) fn save_receipt(&self) -> Option<&motion::Receipt> {
+        self.notice.is_empty().then_some(&self.receipt)
+    }
+
     pub(super) fn rail_model(&self) -> Option<String> {
         self.load_error
             .is_none()
@@ -727,9 +731,6 @@ impl Render for Models {
                 ("model-tab", usize::from(features)),
                 Effect::Section,
             ))
-            .when(self.notice.is_empty(), |d| {
-                d.children(self.receipt.view(w, cx))
-            })
             .when(!self.notice.is_empty(), |v| {
                 v.child(
                     search::mark(

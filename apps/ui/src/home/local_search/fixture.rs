@@ -87,6 +87,61 @@ fn invalid_limit_does_not_write_escape_restores_and_enter_saves_exactly_once() {
 }
 
 #[test]
+fn save_receipt_stays_inside_the_window_without_moving_downstream_controls() {
+    let mut app = TestAppContext::single();
+    let (page, cx) = window(&mut app);
+    cx.simulate_resize(size(px(680.), px(450.)));
+    cx.update(|_, cx| {
+        page.update(cx, |p, cx| {
+            p.status = Some(host_search::Status {
+                running: false,
+                ipc_available: false,
+                db_loaded: false,
+                query_answered: false,
+                version: None,
+                instance: None,
+                probe_total: 0,
+                bundled_available: false,
+            });
+            cx.notify();
+        })
+    });
+    cx.run_until_parked();
+    let help = cx.debug_bounds("local-search-help").unwrap();
+    let scroll = cx.read(|cx| page.read(cx).scroll_handle());
+    let max = scroll.max_offset();
+    assert!(max.y > px(0.));
+    edit(&page, cx, "200", "enter");
+    cx.update(|w, cx| {
+        let p = page.read(cx);
+        assert_eq!(p.settings.max_results, 200);
+        assert!(p.save_receipt().unwrap().view(w, cx).is_some());
+    });
+    let receipt = cx.debug_bounds("save-confirmed").unwrap();
+    assert!(
+        receipt.top() > px(0.) && receipt.bottom() <= px(450.),
+        "{receipt:?}"
+    );
+    assert_eq!(cx.debug_bounds("local-search-help"), Some(help));
+    assert_eq!(scroll.max_offset(), max);
+    cx.update(|w, _| {
+        scroll.set_offset(gpui::point(px(0.), -max.y));
+        w.refresh();
+    });
+    cx.run_until_parked();
+    assert_eq!(cx.debug_bounds("save-confirmed"), Some(receipt));
+    cx.update(|_, cx| {
+        page.update(cx, |p, cx| {
+            p.receipt.clear();
+            cx.notify();
+        })
+    });
+    cx.run_until_parked();
+    assert_eq!(cx.debug_bounds("save-confirmed"), None);
+    assert_eq!(scroll.max_offset(), max);
+}
+
+#[test]
 fn first_probe_and_all_following_statuses_keep_the_same_form_origin() {
     for language in Language::ALL {
         with_test_language(language, || {

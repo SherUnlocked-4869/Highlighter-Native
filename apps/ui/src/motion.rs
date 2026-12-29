@@ -148,7 +148,7 @@ impl Trail {
                 return;
             }
             let alpha = (1. - t * t) * 0.20;
-            w.paint_quad(gpui::quad(area, px(8.), color.alpha(alpha),
+            w.paint_quad(gpui::quad(area, crate::home::general::edge(8.), color.alpha(alpha),
                 px(1.), color.alpha(alpha), Default::default()));
         }).w(bounds.size.width).h(bounds.size.height);
         Some(gpui::deferred(gpui::anchored().position(bounds.origin).child(paint)).priority(1))
@@ -169,7 +169,7 @@ impl Pulse {
         row.relative().child(gpui::canvas(|_, _, _| (), move |bounds, _, w, cx| {
             let t = at.elapsed().as_secs_f32() * 1000. / ms;
             if t < 1. && !cx.reduce_motion() && frame(w) {
-                w.paint_quad(gpui::quad(bounds, px(6.), color.alpha(0.15 * (1. - t)),
+                w.paint_quad(gpui::quad(bounds, crate::home::general::edge(6.), color.alpha(0.15 * (1. - t)),
                     px(1.), color.alpha(0.6 * (1. - t)), Default::default()));
             }
         }).absolute().top_0().left_0().size_full())
@@ -253,11 +253,13 @@ impl Receipt {
             wait.await;
             let _ = owner.update(cx, |_, cx| cx.notify());
         })));
-        cx.notify();
+        crate::input::notify_after_edit(cx);
     }
 
     pub(crate) fn clear(&mut self) { self.0 = None; }
 
+    /// A confirmation must not resize a form, displace the action that triggered
+    /// it, or become invisible when that form is scrolled away from its header.
     pub(crate) fn view(&self, w: &Window, cx: &App) -> Option<Stateful<Div>> {
         let (label, at, _) = self.0.as_ref()?;
         let ms = at.elapsed().as_secs_f32() * 1000.;
@@ -274,10 +276,17 @@ impl Receipt {
             return None;
         };
         let text = platform_win::locale::tr(*label);
-        Some(div().id("save-confirmed").role(gpui::Role::Status).aria_label(text)
+        let size = w.viewport_size();
+        let t = crate::home::general::colors();
+        let notice = div().id("save-confirmed").debug_selector(|| "save-confirmed".into())
+            .role(gpui::Role::Status).aria_label(text)
+            .max_w((size.width - px(48.)).clamp(px(1.), px(460.)))
             .opacity(opacity).flex().items_center().gap(px(8.)).px(px(10.)).py(px(6.))
-            .text_size(px(13.)).text_color(crate::home::panel_color(0x36865e))
-            .child(crate::home::fluent("\u{e73e}", 12.)).child(text))
+            .rounded(crate::home::general::edge(8.)).border_1().border_color(gpui::rgb(t.divider))
+            .bg(gpui::rgb(t.surface)).shadow_sm().text_size(px(13.)).text_color(gpui::rgb(t.success))
+            .child(crate::home::fluent("\u{e73e}", 12.).flex_none())
+            .child(div().min_w_0().child(text));
+        Some(notice.absolute().right(px(24.)).bottom(px(20.)))
     }
 }
 

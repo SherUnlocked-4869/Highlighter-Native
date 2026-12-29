@@ -83,6 +83,10 @@ pub(super) struct Page {
 }
 
 impl Page {
+    pub(super) fn save_receipt(&self) -> Option<&motion::Receipt> {
+        self.message.is_none().then_some(&self.receipt)
+    }
+
     pub(super) fn new(
         w: &mut Window,
         cx: &mut Context<Self>,
@@ -268,7 +272,7 @@ impl Page {
             }
         };
         if self.limit_error.is_some() { self.receipt.clear(); }
-        cx.notify();
+        input::notify_after_edit(cx);
     }
 
     fn toggle(&mut self, which: &'static str, cx: &mut Context<Self>) {
@@ -686,7 +690,6 @@ impl Render for Page {
             .child(settings_group)
             .child(toolbar::order_heading(toolbar::heading("搜索分类")))
             .child(category_group)
-            .when(self.message.is_none(), |v| v.children(self.receipt.view(_w, cx)))
             .when_some(self.message.clone(), |page, message| {
                 page.child(div().px(px(4.)).child(note(tr(&message).to_owned()).text_color(rgb(0xb42318))))
             })

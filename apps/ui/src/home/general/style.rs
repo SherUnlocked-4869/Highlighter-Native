@@ -190,7 +190,7 @@ impl Home {
             return;
         }
         editor.error = editor.save(field.query()).err();
-        cx.notify();
+        input::notify_after_edit(cx);
     }
 
     pub(super) fn style_row(&self, cx: &Context<Self>) -> Div {

@@ -166,7 +166,7 @@ impl Home {
         } else {
             self.message = Some("无法保存文本识别设置");
         }
-        cx.notify();
+        input::notify_after_edit(cx);
     }
 
     fn edit_confidence(&mut self, step: i32, w: &mut Window, cx: &mut Context<Self>) {
@@ -190,7 +190,7 @@ impl Home {
             self.save_ocr_options(options, w, cx);
         } else {
             self.message = Some("最低置信度请输入 0 到 1 之间的数字");
-            cx.notify();
+            input::notify_after_edit(cx);
         }
         if let Engine::Paddle(saved) = self.capture_form.ocr.engine {
             self.capture_form
