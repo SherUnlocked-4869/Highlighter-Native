@@ -67,6 +67,7 @@ try {
     if ($Suite -in 'QR', 'All') { $filters += 'qr::fixture::' }
     if ($Suite -in 'Search', 'All') { $filters += 'local_search::fixture::' }
     if ($Suite -in 'Clipboard', 'All') { $filters += 'clipboard::fixture::' }
+    if ($Suite -in 'Clipboard', 'Popups', 'All') { $filters += 'clipboard::paste::feedback::tests::' }
     if ($Suite -in 'Gallery', 'All') { $filters += 'home::shots::fixture::' }
     if ($Suite -in 'Inspection', 'All') {
         $filters += 'home::shots::index::inspection::fixture::'

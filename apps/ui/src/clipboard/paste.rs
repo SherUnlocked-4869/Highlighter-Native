@@ -208,19 +208,19 @@ impl Panel {
                         && this.session
                         && this.options & prefs::ENABLED != 0
                         && let Some(hwnd) = home::handle(w)
-                        && let Some(popup) =
+                        && let Some(mut popup) =
                             feedback::Popup::show(hwnd, result == CANCELLED, this.nav.palette)
                     {
                         // Owned by this presentation, immediately retired on
                         // reopening. Only the two-pixel countdown is animated.
                         this.paste_feedback = Some(cx.spawn(async move |_, cx| {
                             let start = Instant::now();
-                            while start.elapsed() < Duration::from_secs(4) {
+                            while start.elapsed() < Duration::from_millis(feedback::DURATION.into()) {
                                 cx.background_executor()
                                     .timer(Duration::from_millis(80))
                                     .await;
                                 popup.remaining(
-                                    4000u32.saturating_sub(start.elapsed().as_millis() as u32),
+                                    feedback::DURATION.saturating_sub(start.elapsed().as_millis() as u32),
                                 );
                             }
                         }));

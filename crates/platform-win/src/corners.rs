@@ -76,8 +76,9 @@ impl Corner {
 /// Finish a top-down, previously opaque RGB frame. Apply once to a fresh
 /// drawing. Pixels outside the rounded corners are opaque, even after GDI
 /// rendered text and left the unused byte zero.
-pub fn premultiply(pixels: &mut [u32], width: usize, radius: usize) {
-    if width == 0 || !pixels.len().is_multiple_of(width) {
+/// Optionally render a single physical pixel outline with the same coverage.
+pub fn premultiply(pixels: &mut [u32], width: usize, radius: usize, edge: Option<u32>) {
+    if pixels.is_empty() || width == 0 || !pixels.len().is_multiple_of(width) {
         return;
     }
     let height = pixels.len() / width;
@@ -85,16 +86,26 @@ pub fn premultiply(pixels: &mut [u32], width: usize, radius: usize) {
     for pixel in pixels.iter_mut() {
         *pixel |= 0xff000000;
     }
+    if let Some(rgb) = edge {
+        let ink = 0xff000000 | rgb;
+        for y in [0, height - 1] {
+            pixels[y * width + radius..(y + 1) * width - radius].fill(ink);
+        }
+        for y in radius..height - radius {
+            pixels[y * width] = ink;
+            pixels[(y + 1) * width - 1] = ink;
+        }
+    }
     for y in 0..radius {
         for x in 0..radius {
             let coverage = Corner::at((radius * 2) as i32, x as i32, y as i32);
-            if coverage.covered == COUNT {
+            if coverage.body == COUNT || (edge.is_none() && coverage.covered == COUNT) {
                 break;
             }
             for row in [y, height - 1 - y] {
                 for col in [x, width - 1 - x] {
                     let p = &mut pixels[row * width + col];
-                    *p = coverage.pixel(*p, *p);
+                    *p = coverage.pixel(*p, edge.unwrap_or(*p));
                 }
             }
         }
@@ -106,7 +117,7 @@ fn symmetric_premultiplied_edges_keep_content_opaque_and_respect_zero_radius() {
     for r in [0, 1, 4, 7, 10, 13, 15, 24, 40, 60] {
         let (w, h) = (131, 137);
         let mut frame = vec![0xd660ba; w * h];
-        premultiply(&mut frame, w, r);
+        premultiply(&mut frame, w, r, None);
         assert_eq!(frame[h / 2 * w], 0xffd660ba);
         if r == 0 {
             assert!(frame.iter().all(|&p| p == 0xffd660ba));

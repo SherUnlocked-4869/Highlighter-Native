@@ -91,7 +91,7 @@ impl Canvas<'_> {
     }
 
     fn alpha(&mut self, radius: usize) {
-        platform_win::corners::premultiply(self.pixels, self.width, radius);
+        platform_win::corners::premultiply(self.pixels, self.width, radius, None);
     }
 }
 
