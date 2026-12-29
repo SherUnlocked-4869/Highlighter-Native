@@ -15,7 +15,7 @@ DIAGNOSTICS = {
     "highlighter-host": {"session-probe", "ui-test-fixtures", "selection-timing"},
     "highlighter-native": {"input-probe", "frame-probe"},
     "paste-lab": {"overlap-probe", "selection-timing"},
-    "platform-win": {"selection-timing"},
+    "platform-win": {"selection-timing", "ui-test-fixtures"},
 }
 
 
@@ -95,12 +95,15 @@ class ProcessBoundaries(unittest.TestCase):
             "wrapper v1.0.0|default\n"
             "gpui v0.3.0|windows-manifest\n"
             "ort-sys v1.0.0|load-dynamic\n"
-            "platform-win v1.0.0|selection-timing (*)\n"
+            "platform-win v1.0.0|selection-timing,ui-test-fixtures (*)\n"
             "unrelated v1.0.0|selection-timing\n"
         )
         self.assertEqual(
             violations(tree, GUI | INFERENCE),
-            {"highlighter-host/ui-test-fixtures", "platform-win/selection-timing", "gpui", "ort-sys"},
+            {
+                "highlighter-host/ui-test-fixtures", "platform-win/selection-timing",
+                "platform-win/ui-test-fixtures", "gpui", "ort-sys",
+            },
         )
 
 
