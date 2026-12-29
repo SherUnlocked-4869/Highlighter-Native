@@ -4,6 +4,7 @@ use super::*;
 use std::{cell::Cell, time::Duration};
 
 pub(super) const RESULT_PAGE: usize = 12;
+pub(super) const ROW_HEIGHT: f32 = 34.;
 
 const PROXY_TERMS: &str = "翻译服务 代理 Index-Translate proxy";
 const ARCHIVE_TERMS: &str = "备份 恢复 加密 密码 備份 還原 密碼 password archive backup encrypted hnbackup";
@@ -557,8 +558,32 @@ fn initials(anchor: Anchor, name: &str) -> &'static str {
 }
 
 impl Home {
-    pub(super) fn find_hits(&self, query: &str) -> Vec<Hit> {
-        Self::search_catalog(query, &self.keys, &self.key_labels)
+    pub(super) fn refresh_hits(&mut self, preserve_selection: bool) {
+        let previous = self.hits.get(self.active).copied().filter(|_| preserve_selection);
+        self.hits = if self.search_query.is_empty() {
+            Vec::new()
+        } else {
+            Self::search_catalog(&self.search_query, &self.keys, &self.key_labels)
+        };
+        if let Some(hit) = previous
+            && let Some(i) = self.hits.iter().position(|v| v.route == hit.route && v.anchor == hit.anchor)
+        {
+            if self.active != i {
+                self.select_hit(i);
+            }
+            return;
+        }
+        self.active = 0;
+        self.result_limit = RESULT_PAGE;
+        self.results_scroll.set_offset(gpui::point(px(0.), px(0.)));
+    }
+
+    pub(super) fn select_hit(&mut self, index: usize) {
+        if index >= self.result_limit {
+            self.result_limit = self.hits.len();
+        }
+        self.active = index;
+        self.results_scroll.scroll_to_item(index);
     }
 
     fn search_catalog(

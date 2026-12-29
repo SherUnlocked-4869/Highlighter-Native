@@ -294,6 +294,8 @@ struct Home {
     page: usize,
     tab: usize,
     search: Entity<input::TextInput>,
+    search_query: String,
+    search_return: Option<gpui::WeakFocusHandle>,
     hits: Vec<search::Hit>,
     result_limit: usize,
     active: usize,
@@ -572,13 +574,6 @@ impl Home {
         });
         let search = input::field(cx, w, "搜索功能或设置", "搜索功能或设置", 1, String::new());
         search.update(cx, |field, _| field.compact = true);
-        cx.on_blur(&search.focus_handle(cx), w, |_: &mut Home, _, cx| {
-            cx.notify();
-        }).detach();
-        cx.on_focus(&search.focus_handle(cx), w, |this: &mut Home, _, cx| {
-            this.drawer = false;
-            cx.notify();
-        }).detach();
         let mask = input::field(
             cx,
             w,
@@ -686,17 +681,33 @@ impl Home {
     }
 
     fn assemble(initial: Initial, search: Entity<input::TextInput>, focus: FocusHandle, w: &mut Window, cx: &mut Context<Self>) -> Self {
-        cx.observe(&search, |this, input, cx| {
+        cx.on_blur(&search.focus_handle(cx), w, |this, _, cx| {
+            this.search_return = None;
+            cx.notify();
+        }).detach();
+        cx.on_focus(&search.focus_handle(cx), w, |this, _, cx| {
+            this.drawer = false;
+            cx.notify();
+        }).detach();
+        let mut composing = false;
+        cx.observe(&search, move |this, input, cx| {
+            // Selection, caret and IME notifications also come through here.
+            // Hide stale hits during composition, keeping the last committed list.
+            let next = input.read(cx).composing();
+            if next != composing {
+                composing = next;
+                cx.notify();
+            }
             let field = input.read(cx);
-            if field.composing() {
+            if composing || field.query().trim() == this.search_query {
                 return;
             }
             let query = field.query().trim().to_lowercase();
-            this.active = usize::MAX;
-            this.results_scroll.set_offset(gpui::point(px(0.), px(0.)));
-            this.result_limit = search::RESULT_PAGE;
-            this.hits = if query.is_empty() { Vec::new() } else { this.find_hits(&query) };
-            cx.notify();
+            if this.search_query != query {
+                this.search_query = query;
+                this.refresh_hits(false);
+                cx.notify();
+            }
         })
         .detach();
         let Initial { general, folders, capture_form, mask, shot_limit, double_copy, keep_shots, favorites, manual_selection } = initial;
@@ -765,8 +776,10 @@ impl Home {
             search,
             focus,
             hits: vec![],
+            search_query: String::new(),
+            search_return: None,
             result_limit: search::RESULT_PAGE,
-            active: usize::MAX,
+            active: 0,
             keys: [0; KEY_COMMANDS.len()],
             shortcut_issues: false,
             key_labels: std::array::from_fn(|_| "未设置".into()),
@@ -1295,6 +1308,7 @@ impl Render for Home {
                         self.results_trail.track(div()
                             .absolute()
                             .id("search-results")
+                            .debug_selector(|| "home-search-results".into())
                             .top(px(46.))
                             .role(Role::List)
                             .occlude()
@@ -1325,6 +1339,7 @@ impl Render for Home {
                                     let path = hit.path();
                                     div()
                                         .id(("result", i))
+                                        .when(i == self.active, |d| d.debug_selector(|| "home-selected-hit".into()))
                                         .role(Role::ListItem)
                                         .aria_label(format!("{} · {path} {}", tr(hit.caption), hit.action().map(tr).unwrap_or("")))
                                         .aria_selected(i == self.active)
@@ -1337,7 +1352,7 @@ impl Render for Home {
                                         .flex()
                                         .items_center()
                                         .gap(px(8.))
-                                        .h(px(34.))
+                                        .h(px(search::ROW_HEIGHT))
                                         .px(px(10.))
                                         .rounded(general::edge(6.))
                                         .cursor_pointer()

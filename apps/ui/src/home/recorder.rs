@@ -83,6 +83,9 @@ impl Home {
         if answer != 0 {
             self.keys[index] = answer & !SHORTCUT_REJECTED;
             self.key_labels[index] = chord(answer as u32).into();
+            if !self.search_query.is_empty() {
+                self.refresh_hits(true);
+            }
         }
         self.settings_sync.edited();
         self.refresh(w, cx);
@@ -176,6 +179,9 @@ impl Home {
             return;
         }
         if key == "k" && m == gpui::Modifiers::control() {
+            if !self.search.focus_handle(cx).is_focused(w) {
+                self.search_return = w.focused(cx).map(|focus| focus.downgrade());
+            }
             self.drawer = false;
             if self.page == 9 && let Some(usage) = &self.usage {
                 usage.update(cx, |usage, cx| {
@@ -192,22 +198,22 @@ impl Home {
         } else if self.search.focus_handle(cx).is_focused(w) {
             match key {
                 "escape" => {
-                    if self.editing_video(cx) { w.focus(&self.focus, cx); }
-                    self.hits.clear();
                     self.search.update(cx, |field, cx| field.replace_all("", w, cx));
+                    let target = self.search_return.take().and_then(|handle| handle.upgrade())
+                        .filter(|focus| focus.is_rendered(w));
+                    w.focus(target.as_ref().unwrap_or(&self.focus), cx);
                 }
-                "up" | "down" if !self.hits.is_empty() => {
+                "up" | "down" | "pageup" | "pagedown" if !self.hits.is_empty() => {
                     let n = self.hits.len();
-                    self.active = match (self.active, key) {
-                        (usize::MAX, "up") => n - 1,
-                        (usize::MAX, _) => 0,
-                        (i, "up") => (i + n - 1) % n,
-                        (i, _) => (i + 1) % n,
+                    let height = f32::from(self.results_scroll.bounds().size.height);
+                    let step = ((height - 14.) / search::ROW_HEIGHT).floor().max(1.) as usize;
+                    let next = match key {
+                        "up" => (self.active + n - 1) % n,
+                        "down" => (self.active + 1) % n,
+                        "pageup" => self.active.saturating_sub(step),
+                        _ => (self.active + step).min(n - 1),
                     };
-                    if self.active >= self.result_limit {
-                        self.result_limit = self.hits.len();
-                    }
-                    self.results_scroll.scroll_to_item(self.active);
+                    self.select_hit(next);
                 }
                 "enter" if !self.hits.is_empty() => {
                     let hit = self.hits.get(self.active).copied().unwrap_or(self.hits[0]);

@@ -129,6 +129,91 @@ fn bounds(cx: &mut VisualTestContext, name: &'static str) -> Bounds<gpui::Pixels
         .unwrap_or_else(|| panic!("missing {name}"))
 }
 
+fn search_window(app: &mut TestAppContext) -> (Entity<Home>, &mut VisualTestContext) {
+    app.update(|cx| {
+        input::bind(cx);
+        cx.set_reduce_motion(true);
+    });
+    let (home, cx) = app.add_window_view(sample);
+    cx.simulate_resize(size(px(680.), px(450.)));
+    cx.run_until_parked();
+    cx.update(|w, cx| w.focus(&home.read(cx).quick_focus[0].clone(), cx));
+    cx.simulate_keystrokes("ctrl-k");
+    cx.simulate_input("设置");
+    cx.run_until_parked();
+    (home, cx)
+}
+
+#[test]
+fn search_pages_without_resetting_on_caret_changes_and_restores_focus() {
+    let mut app = TestAppContext::single();
+    let (home, cx) = search_window(&mut app);
+    let list = bounds(cx, "home-search-results");
+    let first = bounds(cx, "home-selected-hit");
+    assert!(list.contains(&first.center()));
+    let n = cx.read(|cx| home.read(cx).hits.len());
+    assert!(n > search::RESULT_PAGE);
+    cx.simulate_keystrokes("pagedown pagedown");
+    cx.run_until_parked();
+    let index = cx.read(|cx| home.read(cx).active);
+    assert!(index >= search::RESULT_PAGE && index < n);
+    let selected = bounds(cx, "home-selected-hit");
+    assert!(
+        list.contains(&selected.center()),
+        "{selected:?} outside {list:?}"
+    );
+    cx.simulate_keystrokes("left right ctrl-k");
+    cx.run_until_parked();
+    assert_eq!(cx.read(|cx| home.read(cx).active), index);
+    assert_eq!(bounds(cx, "home-selected-hit"), selected);
+    cx.simulate_keystrokes("pageup pageup up");
+    cx.run_until_parked();
+    assert_eq!(cx.read(|cx| home.read(cx).active), n - 1);
+    cx.simulate_keystrokes("down");
+    cx.run_until_parked();
+    assert_eq!(cx.read(|cx| home.read(cx).active), 0);
+    cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("home-search-results").is_none());
+    cx.update(|w, cx| {
+        let h = home.read(cx);
+        assert!(h.search.read(cx).query().is_empty() && h.hits.is_empty());
+        assert!(h.quick_focus[0].is_focused(w));
+    });
+}
+
+#[test]
+fn search_hides_stale_hits_during_composition_and_resets_only_on_commit() {
+    use gpui::EntityInputHandler;
+    let mut app = TestAppContext::single();
+    let (home, cx) = search_window(&mut app);
+    let input = cx.read(|cx| home.read(cx).search.clone());
+    cx.simulate_keystrokes("down");
+    cx.run_until_parked();
+    assert_eq!(cx.read(|cx| home.read(cx).active), 1);
+    cx.update(|w, cx| {
+        input.update(cx, |v, cx| {
+            v.replace_and_mark_text_in_range(Some(0..2), "jietu", Some(5..5), w, cx);
+        })
+    });
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("home-search-results").is_none());
+    assert_eq!(cx.read(|cx| home.read(cx).active), 1);
+    cx.update(|w, cx| {
+        input.update(cx, |v, cx| {
+            v.replace_text_in_range(None, "截图", w, cx);
+        })
+    });
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("home-selected-hit").is_some());
+    cx.read(|cx| {
+        let h = home.read(cx);
+        assert_eq!(h.search_query, "截图");
+        assert_eq!(h.active, 0);
+        assert_eq!(h.result_limit, search::RESULT_PAGE);
+    });
+}
+
 #[test]
 fn every_page_fits_between_caption_navigation_and_status() {
     let mut issues = std::collections::BTreeSet::new();

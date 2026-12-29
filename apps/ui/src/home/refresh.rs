@@ -224,7 +224,12 @@ impl Home {
                             home.key_labels[i] = chord(key as u32).into();
                         }
                     }
-                    home.keys = settings.keys;
+                    if home.keys != settings.keys {
+                        home.keys = settings.keys;
+                        if !home.search_query.is_empty() {
+                            home.refresh_hits(true);
+                        }
+                    }
                     cx.notify();
                 }
                 if recover_notice && home.message == Some(UNAVAILABLE) {
