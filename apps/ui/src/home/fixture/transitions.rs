@@ -1,6 +1,96 @@
 //! Frame boundaries matter here. Do not advance TestPlatform's frame clock
 //! between the action and the first assertion.
 use super::*;
+use std::collections::BTreeMap;
+
+fn quick_frame(
+    home: &Entity<Home>,
+    cx: &mut VisualTestContext,
+    tab: usize,
+    ready: bool,
+) -> BTreeMap<String, Rect> {
+    CONTROLS.set(Some(Vec::new()));
+    cx.update(|_, cx| {
+        home.update(cx, |h, cx| {
+            h.tab = tab;
+            h.states = if ready { 64 } else { 0 };
+            h.settings_sync = refresh::SettingsSync::synthetic_reading(!ready);
+            h.models = None;
+            h.rail_model = if ready {
+                chrome::RailModel::Read(Some("test-model-".repeat(12)))
+            } else {
+                chrome::RailModel::Loading
+            };
+            h.capture_form.ocr.checking = !ready;
+            for (i, key) in h.keys.iter_mut().enumerate() {
+                *key = if ready { (1 << 33) | 65 } else { 0 };
+                h.key_labels[i] = if i % 2 == 0 {
+                    "Ctrl+Shift+F10"
+                } else {
+                    "Ctrl+Alt+S"
+                }
+                .into();
+            }
+            cx.notify();
+        });
+    });
+    cx.run_until_parked();
+    CONTROLS
+        .take()
+        .unwrap()
+        .into_iter()
+        .filter(|(id, _)| id.starts_with("quick-"))
+        .collect()
+}
+
+#[test]
+fn quick_actions_and_status_columns_stay_put_when_the_host_answers() {
+    for language in Language::ALL {
+        with_test_language(language, || {
+            let mut app = TestAppContext::single();
+            app.update(|cx| {
+                input::bind(cx);
+                cx.set_reduce_motion(true);
+            });
+            let (home, cx) = app.add_window_view(sample);
+            let mut issues = Vec::new();
+            for width in [680., 800., 959., 960., 1024., 1440.] {
+                cx.simulate_resize(size(px(width), px(730.)));
+                cx.run_until_parked();
+                for tab in [0, 1, FAVORITES_TAB] {
+                    let first = quick_frame(&home, cx, tab, false);
+                    let status = [
+                        "home-status-文字识别",
+                        "home-status-模型",
+                        "home-status-快捷键",
+                    ];
+                    let before = status.map(|id| bounds(cx, id).origin);
+                    let last = quick_frame(&home, cx, tab, true);
+                    let after = status.map(|id| bounds(cx, id).origin);
+                    assert!(!first.is_empty());
+                    if first != last {
+                        let delta = first
+                            .iter()
+                            .filter_map(|(id, r)| {
+                                Some(f32::from(last.get(id)?.top() - r.top()).abs())
+                            })
+                            .fold(0_f32, f32::max);
+                        issues.push(format!("{width} tab {tab} buttons, max dy {delta}"));
+                    }
+                    if before != after {
+                        issues.push(format!("{width} tab {tab} status {before:?} -> {after:?}"));
+                    }
+                }
+            }
+            assert!(
+                issues.is_empty(),
+                "{language:?} {} changes: {:?}",
+                issues.len(),
+                &issues[..issues.len().min(6)]
+            );
+        });
+    }
+}
 
 // TestPlatform records the painted geometry and color before rasterization.
 // Exclude the rail, the title bar and small moving highlights. When data is

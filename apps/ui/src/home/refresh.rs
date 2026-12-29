@@ -25,6 +25,11 @@ enum Outcome {
 }
 
 impl SettingsSync {
+    #[cfg(all(test, todo_view_tests))]
+    pub(super) fn synthetic_reading(reading: bool) -> Self {
+        Self { running: reading, ..Default::default() }
+    }
+
     // A zero snapshot while waiting for the first reply is not an error.
     // Explicit action errors must still be visible even during a read.
     pub(super) fn status(&self, states: usize, message: Option<&'static str>) -> Option<&'static str> {

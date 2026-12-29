@@ -32,26 +32,42 @@ impl Home {
         self.shows_command(TOGGLE_PROXY)
     }
 
-    pub(super) fn favorite_key(&self, cmd: usize) -> Div {
+    pub(super) fn favorite_key(&self, cmd: usize, tile: bool) -> Div {
         let Some(index) = KEY_COMMANDS.iter().position(|&id| id == cmd) else {
             return div();
         };
+        // Reserve exactly the same space before the first settings reply and
+        // for unbound actions. A long chord must not resize its click target.
+        let slot = div().flex_none().flex().items_center().h(px(24.))
+            .when(tile, |d| d.w_full().justify_center().px(px(4.)))
+            .when(!tile, |d| d.w(gpui::relative(0.33)).max_w(px(160.)).justify_end());
         let key = self.keys[index];
         if self.states == 0 || key as u32 == 0 {
-            return div();
+            return slot;
         }
         let conflict = key & (1 << 32) != 0 || self.states & 128 != 0;
-        div()
-            .flex_none()
+        let value = self.key_labels[index].clone();
+        let label = if conflict {
+            let mark = if self.states & 128 != 0 { "Ⅱ" } else { "!" };
+            format!("{mark} {value}").into()
+        } else {
+            value
+        };
+        slot.child(div()
+            .id(("quick-chord", cmd))
+            .min_w_0()
+            .max_w_full()
             .px(px(7.))
-            .py(px(3.))
+            .py(px(2.))
             .rounded(general::edge(5.))
             .font_family("Cascadia Mono")
             .text_size(px(12.))
+            .line_height(px(18.))
+            .text_ellipsis()
             .bg(rgb(if conflict { 0xffedeb } else { 0xf3f6fa }))
             .text_color(rgb(if conflict { 0xad342f } else { 0x244363 }))
-            .when(conflict, |d| d.child(if self.states & 128 != 0 { "Ⅱ " } else { "! " }))
-            .child(self.key_labels[index].clone())
+            .child(label.clone())
+            .tooltip(move |_, cx| cx.new(|_| crate::panel_chrome::Tooltip(label.clone())).into()))
     }
 
     pub(super) fn finish_favorites(&mut self, save: bool, w: &mut Window, cx: &mut Context<Self>) {

@@ -292,9 +292,12 @@ impl Home {
             .bg(self.general.surface(0xfafcfe))
             .border_t_1()
             .border_color(rgb(LINE))
-            .child(cell("文字识别", tr(engine), engine_tone, gap).flex_none())
-            .child(cell("模型", model, tone, gap))
-            .child(cell("快捷键", keys, key_tone, 0.).flex_none())
+            // The engine, assigned model and key snapshot arrive independently.
+            // Only the middle column should grow when the pane itself widens.
+            .child(cell("文字识别", tr(engine), engine_tone, gap).flex_none()
+                .w(px(platform_win::locale::pick(174., 216., 174.) + gap)))
+            .child(cell("模型", model, tone, gap).flex_1())
+            .child(cell("快捷键", keys, key_tone, 0.).flex_none().w(px(164.)))
     }
 
     fn quick_tabs(&self, cx: &Context<Self>) -> Div {
@@ -486,9 +489,9 @@ impl Home {
                 this.open_hit(0, SHORTCUTS_TAB, name, w, cx);
             }));
             return self.spot(name, if self.tab == FAVORITES_TAB {
-                row.child(launch.child(self.favorite_key(cmd)))
+                row.child(launch.child(self.favorite_key(cmd, false)))
             } else {
-                row.child(launch).child(self.favorite_key(cmd))
+                row.child(launch).child(self.favorite_key(cmd, tile))
             });
         }
         // This is the only page with editable shortcut fields.
