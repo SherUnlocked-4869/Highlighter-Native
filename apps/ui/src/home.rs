@@ -1297,15 +1297,17 @@ impl Render for Home {
                     .child(self.status_rail(w, cx))),
             )
             .when(drawer, |d| d
-                .child(div().absolute().left_0().right_0().bottom_0().top(px(52.)).occlude().bg(gpui::rgba(0x14212e40))
+                .child(div().absolute().left_0().right_0().bottom_0().top(px(52.)).occlude().bg(popup::scrim())
                     .on_mouse_down(MouseButton::Left, cx.listener(|this, _, w, cx| {
                         this.drawer = false;
                         w.focus(&this.focus, cx);
                         cx.stop_propagation();
                         cx.notify();
                     })))
-                .child(div().absolute().top(px(52.)).bottom_0().left_0().w(px(232.))
-                    .occlude().shadow_lg().bg(rgb(0xeef3f9)).child(self.regions.sidebar.clone()))
+                .child(popup::sheet(div()).absolute().top(px(52.)).bottom_0().left_0().w(px(232.))
+                    .debug_selector(|| "navigation-drawer".into())
+                    .occlude().bg(rgb(0xeef3f9)).child(self.regions.sidebar.clone())
+                    .child(div().absolute().right_0().top_0().bottom_0().w(px(1.)).bg(rgb(0xe0e6ee))))
             )
             .when(results, |v| {
                     let width = (w.viewport_size().width - px(16.)).min(px(440.));

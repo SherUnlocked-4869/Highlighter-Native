@@ -330,7 +330,7 @@ impl Panel {
 
     pub(super) fn detail(&self, item: &Item, cx: &mut Context<Self>) -> Stateful<Div> {
         let p = self.nav.palette;
-        div()
+        crate::home::popup::sheet(div())
             .id(("detail-sheet", self.preview_revision))
             .absolute()
             .bottom_0()
@@ -350,7 +350,6 @@ impl Panel {
             .bg(p.panel)
             .border_t_1()
             .border_color(p.divider)
-            .shadow_lg()
             .child(
                 div()
                     .flex()

@@ -315,7 +315,7 @@ impl Page {
                         cx.notify();
                     }),
                 ))
-                .child(detail.absolute().right_0().top_0().occlude().shadow_lg())
+                .child(crate::home::popup::dialog(detail).absolute().right_0().top_0().occlude())
             };
         }
         let rail = self.rail_width(l);
@@ -460,7 +460,7 @@ impl Render for Page {
                 87.
             };
             root = root.child(
-                row()
+                crate::home::popup::menu(row())
                     .absolute()
                     .bottom(px(y))
                     .left(px(10.))
@@ -468,13 +468,8 @@ impl Render for Page {
                     .id("todo-receipt")
                     .role(Role::Status)
                     .occlude()
-                    .shadow_md()
-                    .rounded(edge(7.))
                     .px(px(10.))
                     .py(px(5.))
-                    .bg(rgb(c.surface))
-                    .border_1()
-                    .border_color(rgb(c.divider))
                     .gap(px(7.))
                     .child(glyph("\u{e73e}", 12., rgb(c.success)))
                     .child(text(platform_win::locale::tr_error(

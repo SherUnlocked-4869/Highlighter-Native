@@ -29,7 +29,12 @@ pub(crate) fn menu<T: Styled>(body: T) -> T {
 }
 
 pub(crate) fn dialog<T: Styled>(body: T) -> T {
-    let body = surface(body, 12.);
+    sheet(surface(body, 12.))
+}
+
+/// Drawers and sheets are flush with a window edge and provide their own
+/// border. In system contrast there is no drop shadow over adjacent content.
+pub(crate) fn sheet<T: Styled>(body: T) -> T {
     if high_contrast() {
         body
     } else {
