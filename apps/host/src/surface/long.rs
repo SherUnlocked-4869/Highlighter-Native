@@ -701,11 +701,7 @@ fn open(area: Area, source: HWND, skip_history: bool) -> Result<(), &'static str
                 return None;
             }
             let theme = platform_win::appearance::ToolbarTheme::load();
-            let radius = if theme.tones.high_contrast() {
-                0
-            } else {
-                theme.radius
-            };
+            let radius = theme.radius;
             crate::chrome::frame::instant(hwnd);
             let region = !crate::chrome::frame::compose(hwnd, radius) && radius > 0;
             if !panel::create_inputs(hwnd, region, theme) {

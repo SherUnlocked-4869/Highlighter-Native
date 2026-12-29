@@ -295,6 +295,7 @@ impl ToolbarTheme {
     }
 
     pub fn new(tones: Tones, radius: u32, compact: bool) -> Self {
+        let radius = if tones.high_contrast() { 0 } else { radius };
         Self {
             tones,
             radius: radius.min(12) as i32,
@@ -464,6 +465,7 @@ mod tests {
     fn windows_contrast_colors_override_hover_and_primary_shading() {
         let t = Tones::from_system(0, 0xffffff, 0xffff00, 0x101010, 0x999999);
         let bar = ToolbarTheme::new(t, 6, false);
+        assert_eq!((bar.radius, bar.button_radius), (0, 0));
         assert_eq!(bar.button(false, false, false, false, true).ink, 0x999999);
         for b in [
             bar.button(true, false, true, true, false),

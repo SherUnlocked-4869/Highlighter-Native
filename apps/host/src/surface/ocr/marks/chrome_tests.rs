@@ -75,7 +75,22 @@ fn toolbar_follows_the_theme_but_neither_quickbar_nor_selection_is_exported() {
             let result = pixels(a, &view, true);
             assert!(result == reference);
             let ui = pixels(a, &view, false);
-            assert_eq!(ui[0], 0x9a9a9a);
+            // The system contrast outline reaches all four corners of the rail.
+            let corner = if t.high_contrast() {
+                t.divider
+            } else {
+                0x9a9a9a
+            };
+            let (_, _, end) = view
+                .controls(a)
+                .take_while(|(_, _, r)| r.top == 0)
+                .last()
+                .unwrap();
+            for y in [0, end.bottom - 1] {
+                for x in [0, end.right - 1] {
+                    assert_eq!(ui[(y * w + x) as usize], corner, "{key}: ({x}, {y})");
+                }
+            }
             assert_eq!(ui[2 * w as usize + 20], t.surface);
             for c in COLORS {
                 assert!(ui.contains(&c), "{key}: missing marker {c:x}");

@@ -48,7 +48,7 @@ impl Hud {
                 b.fill = t.raised;
                 b.edge = if t.high_contrast() { t.ink } else { t.divider };
             }
-            let radius = if t.high_contrast() || self.theme.button_radius == 0 {
+            let radius = if self.theme.button_radius == 0 {
                 0
             } else {
                 px(self.theme.button_radius * 2)

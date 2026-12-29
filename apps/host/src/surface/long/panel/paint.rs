@@ -25,11 +25,7 @@ impl Paint {
         if !self.visible(rect) {
             return;
         }
-        let diameter = if self.theme.tones.high_contrast() {
-            0
-        } else {
-            self.dpi.px(2 * radius.min(self.theme.radius))
-        };
+        let diameter = self.dpi.px(2 * radius.min(self.theme.radius));
         round(self.dc, rect, color(fill), color(edge), diameter);
     }
 
@@ -253,7 +249,7 @@ impl Paint {
             FillRect(self.dc, &area, GetStockObject(DC_BRUSH));
             SetBkMode(self.dc, TRANSPARENT as _);
         }
-        if s.region || t.high_contrast() || self.theme.radius == 0 {
+        if s.region || self.theme.radius == 0 {
             self.surface(
                 FRAME,
                 self.theme.radius,

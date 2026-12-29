@@ -35,7 +35,7 @@ pub(super) fn draw(
         }
     };
     let rounded = |x, y, w, h, d: i32, fill, border| {
-        let diameter = if t.high_contrast() || theme.button_radius == 0 {
+        let diameter = if theme.button_radius == 0 {
             0
         } else {
             px(d.min(theme.button_radius * 2))

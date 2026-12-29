@@ -64,11 +64,7 @@ impl Scale {
         }
     }
     fn diameter(self, theme: ToolbarTheme) -> i32 {
-        if theme.tones.high_contrast() {
-            0
-        } else {
-            self.px(2 * theme.radius.min(9))
-        }
+        self.px(2 * theme.radius.min(9))
     }
     // A child HWND only supports a binary region. Leave four small squares
     // to the parent, which composites them on top of the actual selection.

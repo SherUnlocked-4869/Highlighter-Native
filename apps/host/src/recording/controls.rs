@@ -842,11 +842,7 @@ pub(super) fn open(target: &RunTarget, settings: &RecordingSettings) -> bool {
         }
     }
     let theme = ToolbarTheme::load();
-    let radius = if theme.tones.high_contrast() {
-        0
-    } else {
-        theme.radius
-    };
+    let radius = theme.radius;
     frame::instant(bar);
     if !frame::compose(bar, radius) && radius > 0 {
         unsafe {

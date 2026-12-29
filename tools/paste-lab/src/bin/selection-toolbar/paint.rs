@@ -314,16 +314,8 @@ fn paint(
     let physical = |n: i32| (n + scale - 1) / scale;
     let single = DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS;
     let tones = theme.tones;
-    let radius = if tones.high_contrast() {
-        0
-    } else {
-        px(theme.radius).min(width / 2).min(height / 2)
-    };
-    let button_radius = if tones.high_contrast() {
-        0
-    } else {
-        px(theme.button_radius)
-    };
+    let radius = px(theme.radius).min(width / 2).min(height / 2);
+    let button_radius = px(theme.button_radius);
     let font = face(view.layout, FW_MEDIUM as i32);
     let emphasis = face(view.layout, FW_SEMIBOLD as i32);
     let old_font = unsafe { SelectObject(dc, font) };
