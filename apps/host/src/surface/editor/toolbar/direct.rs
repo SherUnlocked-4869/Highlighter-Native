@@ -33,10 +33,12 @@ pub(super) fn folded_width(side: i32) -> i32 {
 }
 
 impl Editor {
+    pub(super) fn interactive_capture(&self) -> bool {
+        Mode::from_editor(self) == Mode::Capture && self.auto_action.is_none()
+    }
+
     pub(in crate::surface) fn direct_toolbar(&self) -> bool {
-        self.simple_toolbar
-            && Mode::from_editor(self) == Mode::Capture
-            && self.auto_action.is_none()
+        self.simple_toolbar && self.interactive_capture()
     }
 
     // Only explicit button activation toggles the current tool. Repeated

@@ -201,7 +201,9 @@ impl Panel {
                     return self.choose(id);
                 }
             }
-            VK_F1 if first && self.page == Page::More => return self.choose(Key::Help),
+            VK_F1 if first && self.page == Page::More && self.source.simple => {
+                return self.choose(Key::Help);
+            }
             VK_PRIOR => return self.choose(Key::Previous),
             VK_NEXT => return self.choose(Key::Next),
             VK_DELETE if self.page == Page::More && self.focus == Some(Key::Search) => {
@@ -516,7 +518,7 @@ pub(in crate::surface) fn event(hwnd: HWND, msg: u32, wp: usize, lp: isize, p: P
         if !matches!(effect, Effect::Stay) {
             e.copy_start = None;
             e.swallow_up = msg == WM_LBUTTONDOWN;
-            if matches!(effect, Effect::Close(true)) && keyboard {
+            if matches!(effect, Effect::Close(true)) && keyboard && e.direct_toolbar() {
                 e.keyboard_tool = Some(panel.trigger);
             }
             c.invalidate_hover(hwnd, Some(panel.trigger));
@@ -562,7 +564,7 @@ pub(in crate::surface) fn event(hwnd: HWND, msg: u32, wp: usize, lp: isize, p: P
                 || !c.editing
                 || c.editor.composing
                 || c.editor.busy()
-                || !c.editor.direct_toolbar()
+                || !c.editor.interactive_capture()
             {
                 return None;
             }
@@ -570,7 +572,9 @@ pub(in crate::surface) fn event(hwnd: HWND, msg: u32, wp: usize, lp: isize, p: P
                 Effect::Execute(a) if !c.editor.disabled(a) => {
                     Some(Effect::Execute(c.editor.activate_button(a)))
                 }
-                Effect::Save(old, new) if old == c.editor.pinned_tools => {
+                Effect::Save(old, new)
+                    if c.editor.simple_toolbar && old == c.editor.pinned_tools =>
+                {
                     Some(Effect::Save(old, new))
                 }
                 _ => None,

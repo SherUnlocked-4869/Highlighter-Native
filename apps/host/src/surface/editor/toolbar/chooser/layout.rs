@@ -4,8 +4,23 @@ use super::*;
 type List = Vec<(Key, &'static str)>;
 
 impl Source {
-    fn scale(self, v: i32) -> i32 {
+    pub(super) fn scale(self, v: i32) -> i32 {
         px(v, self.dpi)
+    }
+
+    fn row(self) -> i32 {
+        self.scale(if self.compact { 30 } else { 32 })
+    }
+
+    fn fixed(self, groups: bool) -> i32 {
+        // Include one row of section labels and the separated pin footer
+        // only for the grouped, customizable capture menu.
+        let header = 2 * self.scale(8) + self.scale(32) + self.scale(4);
+        if groups {
+            header + self.scale(30) + self.scale(32) + self.scale(12)
+        } else {
+            header
+        }
     }
 
     fn room(self, bar: Area) -> i32 {
@@ -14,7 +29,8 @@ impl Source {
 
     // Keep the Win32 menu as a fallback on unusually small work areas.
     pub(super) fn fits(self) -> bool {
-        self.screen.w >= self.scale(250) && self.room(self.anchor) >= self.scale(158)
+        self.screen.w >= self.scale(250)
+            && self.room(self.anchor) >= self.fixed(self.simple) + self.row()
     }
 
     fn anchor_for(self, height: i32) -> Area {
@@ -76,12 +92,16 @@ impl Panel {
                 let query = self.query.trim().to_lowercase();
                 for &(action, label) in &self.commands {
                     let lane = group(action);
-                    if !wide && query.is_empty() && lane != self.tab {
+                    if self.source.simple && !wide && query.is_empty() && lane != self.tab {
                         continue;
                     }
                     if matches_query(action, label, &query) {
-                        lanes[if wide { lane } else { 0 }]
-                            .push((Key::Run(action), short(action, label)));
+                        let name = if !self.source.simple && action == Action::ConvertMenu {
+                            tr(label)
+                        } else {
+                            short(action, label)
+                        };
+                        lanes[if wide { lane } else { 0 }].push((Key::Run(action), name));
                     }
                 }
             }
@@ -101,7 +121,7 @@ impl Panel {
                     lanes[1] = lanes[0].split_off(n);
                 }
             }
-            Page::Document => add(document_actions(true)),
+            Page::Document => add(document_actions(self.source.simple)),
             Page::Layers => add(LAYERS),
             Page::Options(kind) => add(&direct::options(kind, self.source.tool)),
             Page::Help => lanes[0].extend(help().map(|s| (Key::Label, s))),
@@ -122,13 +142,16 @@ impl Panel {
         let s = self.source;
         let p = |v| s.scale(v);
         let more = self.page == Page::More;
+        // The full bar already exposes the common commands. A single list
+        // keeps the remaining items in strip order, without empty groups.
+        let groups = more && s.simple;
         let margin = p(8);
         let gap = p(4);
         // Round each margin exactly as place() does at fractional DPI.
         let available = s.screen.w - 2 * p(7);
-        let column = p(pick(204, 258, 210));
+        let column = p(pick(212, 266, 216));
         let wide =
-            matches!(self.page, Page::More | Page::Pins(_)) && available >= 3 * column + 2 * margin;
+            (groups || matches!(self.page, Page::Pins(_))) && available >= 3 * column + 2 * margin;
         let lanes = self.contents(wide);
         let max = lanes.iter().map(Vec::len).max().unwrap_or(0).max(1);
         let cols = if wide { 3 } else { 1 };
@@ -144,21 +167,22 @@ impl Panel {
             .min(available)
         };
         let head = p(32);
-        let row = p(30);
-        let tabs = more && (wide || self.query.trim().is_empty());
-        let headings = if more { p(27) } else { 0 };
-        let footer = if more { p(37) } else { 0 };
-        let fixed = 2 * margin + head + gap + headings + footer;
+        let row = s.row();
+        let tabs = groups && (wide || self.query.trim().is_empty());
+        let headings = if groups { p(30) } else { 0 };
+        let fixed = s.fixed(groups);
         // Prefer to clear both strips. If that leaves too little room,
         // anchor on the trigger itself and scroll the command rows.
         // The search field, tabs and pins stay put when the results
         // shrink, even when the flyout is positioned above its trigger.
-        let reserved = if more {
+        let reserved = if groups {
             let mut lengths = [0; 3];
             for &(a, _) in &self.commands {
                 lengths[group(a)] += 1;
             }
             lengths.into_iter().max().unwrap_or(1)
+        } else if more {
+            self.commands.len().max(1)
         } else {
             max
         };
@@ -186,7 +210,7 @@ impl Panel {
             if back { "←" } else { "×" },
         );
         right = close.x - gap;
-        if self.limit != 0 || (more && (!wide || self.rows < reserved)) {
+        if self.limit != 0 || (groups && !wide) || self.rows < reserved {
             for (key, arrow) in [(Key::Next, "↓"), (Key::Previous, "↑")] {
                 right -= head;
                 self.push(
@@ -261,7 +285,7 @@ impl Panel {
                 self.push(if wide { Key::Label } else { Key::Tab(col) }, r, label);
             }
         }
-        if more && !tabs {
+        if groups && !tabs {
             self.push(
                 Key::Label,
                 Area {
@@ -303,7 +327,7 @@ impl Panel {
                 self.push(key, rect, label);
             }
         }
-        if more {
+        if groups {
             let y = self.area.y + h - margin - head;
             let small = inner < p(360);
             let button = if small { p(31) } else { p(82) };

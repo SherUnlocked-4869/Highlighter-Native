@@ -46,6 +46,8 @@ struct Source {
     strip: Area,
     info: Option<Area>,
     dpi: i32,
+    simple: bool,
+    compact: bool,
     slots: Slots,
     picker: bool,
     tool: Tool,
@@ -224,7 +226,8 @@ fn help() -> [&'static str; 12] {
 impl Panel {
     fn new(c: &Canvas, trigger: Action, shortcuts: bool) -> Option<Self> {
         let editor = &c.editor;
-        if !editor.direct_toolbar()
+        if !editor.interactive_capture()
+            || (!editor.simple_toolbar && shortcuts)
             || c.pinned
             || !c.editing
             || editor.hide_tools
@@ -248,6 +251,8 @@ impl Panel {
             info: layout.info.filter(|_| editor.sampling.is_none()),
             screen: c.screen,
             dpi: c.toolbar_dpi(),
+            simple: editor.simple_toolbar,
+            compact: editor.toolbar_theme.side == 30,
             slots: editor.pinned_tools,
             picker: editor.show_picker,
             tool: editor.current().map_or(editor.tool, |v| v.tool),
@@ -257,6 +262,7 @@ impl Panel {
             Action::More => Page::More,
             Action::Options(which) => Page::Options(which),
             Action::ConvertMenu => Page::Document,
+            Action::Arrange => Page::Layers,
             _ => return None,
         };
         if !source.fits() {

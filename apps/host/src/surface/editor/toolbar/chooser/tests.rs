@@ -348,6 +348,69 @@ fn pages_stay_on_screen_clear_their_trigger_and_reach_all_commands() {
 }
 
 #[test]
+fn full_capture_more_uses_the_strip_commands_without_direct_mode_controls() {
+    let mut c = canvas(1280, 800, 96);
+    c.editor.simple_toolbar = false;
+    for (w, h, dpi) in [
+        (1920, 1080, 96),
+        (1280, 720, 120),
+        (1280, 800, 144),
+        (950, 600, 168),
+        (640, 480, 96),
+    ] {
+        c.screen = Area { x: -w, y: -h, w, h };
+        c.selection = Area {
+            x: w / 6,
+            y: h / 6,
+            w: w * 2 / 3,
+            h: h / 2,
+        };
+        c.editor.strip_dpi = dpi;
+        let bar = c.strip();
+        let mut panel = Panel::new(&c, Action::More, false).unwrap();
+        assert!(panel.cell(Key::Slot(0)).is_none());
+        assert!(panel.cell(Key::Reset).is_none());
+        assert!(panel.cell(Key::Help).is_none());
+        let mut actions = Vec::new();
+        loop {
+            verify(&panel);
+            actions.extend(panel.cells.iter().filter_map(|cell| match cell.key {
+                Key::Run(action) => Some(action),
+                _ => None,
+            }));
+            if panel.offset == panel.limit {
+                break;
+            }
+            panel.choose(Key::Next);
+        }
+        for &(action, label) in &bar.overflow {
+            assert!(
+                actions.contains(&action),
+                "{label} missing at {w}x{h} {dpi}"
+            );
+        }
+        let menu = Key::Run(Action::ConvertMenu);
+        panel.choose(menu);
+        assert!(panel.cell(Key::Run(Action::Document)).is_none());
+        assert!(panel.cell(Key::Run(Action::Convert(false))).is_some());
+        panel.choose(Key::Back);
+        for unit in "ocr".encode_utf16() {
+            panel.character(unit);
+        }
+        assert!(panel.cell(Key::Run(Action::Recognize)).is_some());
+        assert!(matches!(
+            panel.choose(Key::Run(Action::Recognize)),
+            Effect::Execute(Action::Recognize)
+        ));
+    }
+    c.editor.whiteboard = true;
+    assert!(Panel::new(&c, Action::More, false).is_none());
+    c.editor.whiteboard = false;
+    c.editor.auto_action = Some(Action::Ocr);
+    assert!(Panel::new(&c, Action::More, false).is_none());
+}
+
+#[test]
 fn native_capture_bar_and_flyout_do_not_change_exported_pixels() {
     for (name, w, h, dpi, tool, menu, dark) in [
         ("direct", 900, 510, 96, Tool::Select, None, false),
