@@ -127,6 +127,100 @@ fn query_focused(view: &Entity<Search>, cx: &mut VisualTestContext) {
     });
 }
 
+fn service(ready: bool) -> Status {
+    Status {
+        running: true,
+        ipc_available: true,
+        db_loaded: ready,
+        query_answered: ready,
+        version: Some("1.2.3".into()),
+        instance: None,
+        probe_total: 0,
+        bundled_available: false,
+    }
+}
+
+#[test]
+fn opening_keeps_the_initial_answer_and_only_slow_checks_show_progress() {
+    let samples = Samples::new();
+    let mut app = TestAppContext::single();
+    let (panel, cx) = samples.panel(&mut app);
+    let buttons = |cx: &mut VisualTestContext| {
+        [
+            "search-query-box",
+            "search-recheck",
+            "search-path",
+            "search-sort",
+        ]
+        .map(|id| cx.debug_bounds(id).unwrap())
+    };
+    let initial = buttons(cx);
+    let hint = "search-service-checking";
+    cx.update(|w, cx| {
+        panel.update(cx, |s, cx| {
+            assert!(s.begin_status_check(cx));
+            assert!(!s.begin_status_check(cx));
+            s.accept_status(service(true), false, cx);
+            assert!(s.initial_activation);
+            s.on_activate(w, cx);
+            assert!(!s.initial_activation);
+            assert!(!s.status_busy && s.status_task.is_none());
+            assert_eq!(s.status.as_ref(), Some(&service(true)));
+        });
+    });
+    cx.run_until_parked();
+    query_focused(&panel, cx);
+    for elapsed in [149, 151] {
+        cx.update(|_, cx| {
+            panel.update(cx, |s, cx| {
+                assert!(s.begin_status_check(cx));
+                assert_eq!(s.status.as_ref(), Some(&service(true)));
+            });
+        });
+        cx.run_until_parked();
+        cx.executor().advance_clock(Duration::from_millis(elapsed));
+        cx.run_until_parked();
+        assert_eq!(cx.debug_bounds(hint).is_some(), elapsed > 150);
+        assert_eq!(buttons(cx), initial);
+        cx.update(|_, cx| panel.update(cx, |s, cx| s.accept_status(service(true), false, cx)));
+        cx.run_until_parked();
+        assert!(cx.debug_bounds(hint).is_none());
+        assert_eq!(buttons(cx), initial);
+        query_focused(&panel, cx);
+    }
+}
+
+#[test]
+fn identical_service_retries_do_not_redraw_or_keep_the_checking_timer_alive() {
+    let samples = Samples::new();
+    let mut app = TestAppContext::single();
+    let (panel, cx) = samples.panel(&mut app);
+    cx.update(|_, cx| {
+        panel.update(cx, |s, cx| {
+            assert!(s.begin_status_check(cx));
+            s.accept_status(service(false), true, cx);
+            assert!(s.status_text(false).1);
+        });
+    });
+    cx.run_until_parked();
+    let notifications = Rc::new(std::cell::Cell::new(0));
+    let _observer = cx.update(|_, cx| {
+        let count = notifications.clone();
+        cx.observe(&panel, move |_, _| count.set(count.get() + 1))
+    });
+    for _ in 0..3 {
+        cx.executor().advance_clock(Duration::from_millis(800));
+        cx.update(|_, cx| panel.update(cx, |s, cx| s.accept_status(service(false), true, cx)));
+        cx.run_until_parked();
+    }
+    assert_eq!(notifications.get(), 0);
+    cx.update(|_, cx| panel.update(cx, |s, cx| s.accept_status(service(true), false, cx)));
+    cx.run_until_parked();
+    assert_eq!(notifications.get(), 1);
+    assert!(cx.debug_bounds("search-service-checking").is_none());
+    query_focused(&panel, cx);
+}
+
 #[test]
 fn query_and_footer_targets_stay_in_place_for_empty_busy_long_count_and_error() {
     use platform_win::locale::{Language, with_test_language};
@@ -140,17 +234,22 @@ fn query_and_footer_targets_stay_in_place_for_empty_busy_long_count_and_error() 
             for width in [620., 739., 740., 781., 782., 840., 911., 912., 1100.] {
                 cx.simulate_resize(size(px(width), px(HEIGHT)));
                 let mut initial = None;
-                for phase in 0..4 {
+                for phase in 0..6 {
                     cx.update(|w, cx| {
                         view.update(cx, |s, cx| {
-                            s.keyword = if phase == 0 {
+                            // Check both button labels when the initial service
+                            // probe returns with the field still empty.
+                            let empty = matches!(phase, 0 | 4 | 5);
+                            s.status = (phase != 0).then(|| service(phase != 4));
+                            s.status_busy = phase == 0;
+                            s.keyword = if empty {
                                 String::new()
                             } else {
                                 "合同".into()
                             };
                             input::sync_text(&s.input, &s.keyword, w, cx);
                             s.searching = phase == 1;
-                            s.results = if phase == 0 {
+                            s.results = if empty {
                                 Rc::default()
                             } else {
                                 data.clone()

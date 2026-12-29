@@ -97,11 +97,42 @@ fn translate_search_error(message: &str) -> String {
 }
 
 impl Search {
-    pub(super) fn refresh_status(&mut self, cx: &mut Context<Self>) {
-        if self.status_busy { return; }
+    pub(super) fn begin_status_check(&mut self, cx: &mut Context<Self>) -> bool {
+        if self.status_busy {
+            return false;
+        }
+        // Keep the last answer visible while a warm check is still quick.
+        // Busy state and recheck availability update independently of this hint.
         self.status_busy = true;
-        self.status = None;
+        self.status_wait = Some(Default::default());
         cx.notify();
+        true
+    }
+
+    pub(super) fn accept_status(
+        &mut self,
+        status: search::Status,
+        retry: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let recovered = status.ready() && self.retry_query && !self.searching;
+        let changed = self.status_wait.take().is_some()
+            || self.status_busy != retry
+            || self.status.as_ref() != Some(&status);
+        self.status = Some(status);
+        self.status_busy = retry;
+        if recovered && !self.keyword.trim().is_empty() {
+            self.enqueue(Mode::Refresh, true, cx);
+        }
+        if changed {
+            cx.notify();
+        }
+    }
+
+    pub(super) fn refresh_status(&mut self, cx: &mut Context<Self>) {
+        if !self.begin_status_check(cx) {
+            return;
+        }
         let bundled_enabled = self.settings.use_bundled_everything;
         self.status_task = Some(cx.spawn(async move |this, cx| {
             let start = Instant::now();
@@ -110,15 +141,13 @@ impl Search {
                 let retry = !status.ready() && start.elapsed() < Duration::from_secs(30)
                     && (status.running || (bundled_enabled && status.bundled_available
                         && start.elapsed() < Duration::from_secs(8)));
-                if this.update(cx, |this, cx| {
-                    let recovered = status.ready() && this.retry_query && !this.searching;
-                    this.status = Some(status);
-                    this.status_busy = retry;
-                    if recovered && !this.keyword.trim().is_empty() {
-                        this.enqueue(Mode::Refresh, true, cx);
-                    }
-                    cx.notify();
-                }).is_err() || !retry { break; }
+                if this
+                    .update(cx, |this, cx| this.accept_status(status, retry, cx))
+                    .is_err()
+                    || !retry
+                {
+                    break;
+                }
                 cx.background_executor().timer(Duration::from_millis(800)).await;
             }
         }));
@@ -229,6 +258,7 @@ impl Search {
                         }
                     } else if let Some(status) = live {
                         // A real reply supersedes the earlier startup check.
+                        this.status_wait = None;
                         if status.ready() {
                             this.status_task = None;
                             this.status_busy = false;

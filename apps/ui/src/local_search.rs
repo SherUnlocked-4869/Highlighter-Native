@@ -117,8 +117,10 @@ pub(super) struct Search {
     categories: Vec<search_settings::Category>,
     active_category: usize,
     indicator: crate::motion::Indicator,
+    initial_activation: bool,
     status: Option<Status>,
     status_busy: bool,
+    status_wait: Option<crate::motion::Waiting>,
     status_task: Option<gpui::Task<()>>,
     results: Rc<Vec<SearchItem>>,
     total: u32,
@@ -210,6 +212,7 @@ impl Search {
                 true
             });
             home::updates::listen(w, search::PRESENT_PANEL, cx, move |this, cx| {
+                this.initial_activation = false;
                 this.reclaim_task = None;
                 cx.defer(move |_| present(hwnd));
             });
@@ -279,8 +282,10 @@ impl Search {
             categories,
             active_category,
             indicator: Default::default(),
+            initial_activation: true,
             status: None,
             status_busy: false,
+            status_wait: None,
             status_task: None,
             results: Rc::default(),
             total: 0,
@@ -406,8 +411,10 @@ impl Search {
         self.close_preview(cx);
         self.searching = false;
         self.queries.invalidate();
+        self.initial_activation = false;
         self.status_task = None;
         self.status_busy = false;
+        self.status_wait = None;
         self.press = None;
         if let Some(hwnd) = home::handle(w)
             && placement::hide(hwnd)
@@ -445,6 +452,12 @@ impl Search {
     fn on_activate(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         search::CacheGeneration::changed();
         self.reclaim_task = None;
+        // The hidden window already loaded its palette, settings and service
+        // probe before present(). A fast probe may even have finished.
+        if std::mem::take(&mut self.initial_activation) {
+            w.focus(&self.input.focus_handle(cx), cx);
+            return;
+        }
         self.palette = Palette::load(w);
         let previous = self.settings.clone();
         let previous_rule = self.current_rule();
@@ -539,9 +552,12 @@ impl Search {
         cx.stop_propagation();
     }
 
-    fn status_text(&self) -> (String, bool) {
-        let Some(status) = &self.status else {
+    fn status_text(&self, checking: bool) -> (String, bool) {
+        if checking {
             return (tr("正在检测 Everything...").to_owned(), false);
+        }
+        let Some(status) = &self.status else {
+            return ("Everything".to_owned(), false);
         };
         if status.ready() {
             let text = match &status.version {
@@ -729,10 +745,14 @@ impl Search {
             .child(items)
     }
 
-    fn footer(&self, narrow: bool, waiting: bool, cx: &mut Context<Self>) -> Div {
+    fn footer(&mut self, narrow: bool, waiting: bool, cx: &mut Context<Self>) -> Div {
         let p = self.palette;
-        let (status, mut failed) = self.status_text();
-        let status = if self.retry_query && self.status_busy {
+        let checking = self
+            .status_wait
+            .as_mut()
+            .is_some_and(|wait| wait.visible(true, cx));
+        let (status, mut failed) = self.status_text(checking);
+        let status = if self.retry_query && self.status_busy && self.status_wait.is_none() {
             status
         } else if let Some(error) = &self.error {
             failed = true;
@@ -743,7 +763,7 @@ impl Search {
             status
         };
         let match_on = self.settings.match_path;
-        let ready = self.status.as_ref().is_some_and(Status::ready);
+        let ready = !checking && self.status.as_ref().is_some_and(Status::ready);
         let tone = if failed { p.danger } else if ready { p.positive } else { p.muted };
         let total = self.total.max(self.results.len() as u32);
         let count_text = if waiting && !self.results.is_empty() {
@@ -763,7 +783,9 @@ impl Search {
         };
         let sort_mode = self.settings.sort_mode.as_str();
         let can_refresh = !self.searching && (!self.status_busy || !self.keyword.trim().is_empty());
-        let refresh_label = if !ready && self.keyword.trim().is_empty() {
+        let refresh_label = if self.status.as_ref().is_some_and(|s| !s.ready())
+            && self.keyword.trim().is_empty()
+        {
             tr("重新检查")
         } else {
             platform_win::locale::pick("刷新 F5", "Refresh F5", "重新整理 F5")
@@ -821,6 +843,9 @@ impl Search {
                     .when(narrow, |d| d.flex_col())
                     .when(!narrow, |d| d.items_center().gap(px(10.)))
                     .child(div().min_w_0().text_ellipsis()
+                        .when(checking && self.error.is_none() && self.notice.is_none(), |d| {
+                            d.debug_selector(|| "search-service-checking".into())
+                        })
                         .when(!narrow, |d| d.flex_1())
                         .text_color(if failed { p.danger } else { p.muted })
                         .child(status))

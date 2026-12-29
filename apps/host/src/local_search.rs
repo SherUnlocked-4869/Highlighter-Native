@@ -193,7 +193,7 @@ pub fn shutdown() {
     }
 }
 
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct Status {
     pub running: bool,
     pub ipc_available: bool,
